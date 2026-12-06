@@ -2687,8 +2687,11 @@ const scenario=async()=>{
       state.projectChatLayout=mode;state.showRecentPinned=area==='pinned';target.codexPinned=area==='pinned';state.allChatsOpen=area==='all';render();
       const selector=area==='structure'?(mode==='inline'?'.inline-project-chats':'.project-chat-structure'):area==='pinned'?'.recent-pinned-items':'.recent-regular-list';
       const row=()=>qs(selector+' [data-chat="ops-2"]');
-      menuFor(row());const conversationMenu=qs('#context-menu').firstElementChild,pinEntry=conversationMenu.querySelector('[data-codexaction="pin"]');
-      check(conversationMenu.querySelector('.context-submenu-trigger span').textContent==='对话'&&pinEntry?.textContent===(area==='pinned'?'取消置顶':'置顶')&&pinEntry.nextElementSibling?.dataset.codexaction==='archive'&&!row().querySelector('.codex-action-pin'),'conversation actions come first and place Pin immediately above Archive '+mode+'/'+area);
+      menuFor(row());
+      const [rename,link,title,conversationMenu]=qs('#context-menu').children;
+      check(rename?.dataset.id===target.id&&[rename,link,title].map(item=>item.textContent).join(',')==='重命名,复制链接,复制标题','first three actions target the right-clicked chat in the requested order '+mode+'/'+area);
+      const pinEntry=conversationMenu.querySelector('[data-codexaction="pin"]');
+      check(conversationMenu.querySelector('.context-submenu-trigger span').textContent==='对话'&&pinEntry?.textContent===(area==='pinned'?'取消置顶':'置顶')&&pinEntry.nextElementSibling?.dataset.codexaction==='archive'&&!row().querySelector('.codex-action-pin'),'conversation submenu follows the direct actions and places Pin immediately above Archive '+mode+'/'+area);
       hideContextMenu();
       for(const [label,value] of [['复制标题',target.title],['复制链接','codex://threads/ops-2'],['复制诊断信息',diagnosticTooltip(target)]]){
         menuFor(row());const copy=all('#context-menu [data-menu-action="copy"]').find(button=>button.textContent===label);check(!!copy&&((copy.parentElement.id==='context-menu')===(label!=='复制诊断信息'))&&!all('#context-menu button').some(button=>button.textContent==='复制 ID'),'title/link are direct top-level actions without Copy ID '+mode+'/'+area+'/'+label);await click(copy);check(clipboard.at(-1)===value,'production copy click uses the actual right-click target '+mode+'/'+area+'/'+label);
@@ -2699,8 +2702,11 @@ const scenario=async()=>{
     const previewAction=showConversationPreview,detailAction=openChatMetrics,menuHits=[];
     showConversationPreview=async id=>menuHits.push('preview:'+id);openChatMetrics=async id=>menuHits.push('details:'+id);
     displayMenu(itemMenu(target,projects.find(project=>project.id===p),'project-chat',['ops-1',target.id]),30,30);
+    check(qs('#context-menu').firstElementChild.getAttribute('aria-disabled')==='true'&&!qs('#context-menu > [data-menu-action="copy"]'),'multiple selection keeps rename disabled and copy actions hidden');
     for(const action of ['chat-preview','chat-metrics']){const entry=qs('#context-menu > [data-menu-action="'+action+'"]');check(entry.getAttribute('aria-disabled')==='true','multiple selection keeps the original single-chat limit '+action);await click(entry);}
     check(menuHits.length===0,'disabled multi-chat preview/details do not dispatch actions');hideContextMenu();
+    displayMenu(itemMenu({...target,sourceArchived:true},projects.find(project=>project.id===p),'project-chat'),30,30);
+    check(all('#context-menu > [data-menu-action]').map(entry=>entry.textContent).join(',')==='恢复对话,对话预览','archived menu still offers only restore and preview');hideContextMenu();
     for(const width of [320,650])for(const height of [180,260,420]){
       document.defaultView.frameElement.style.width=width+'px';document.defaultView.frameElement.style.height=height+'px';
       for(const action of ['chat-preview','chat-metrics']){
@@ -2759,8 +2765,6 @@ const scenario=async()=>{
       menuFor(row);const groups=all('#context-menu > .context-submenu');
       check(groups.map(item=>item.querySelector('.context-submenu-trigger span').textContent).join(',')==='对话,对话文件夹,对话树,动态区','shared chat menu group order in '+mode);
       check([...groups[0].querySelectorAll('[data-menu-action]')].slice(0,5).map(item=>item.textContent).join(',')==='移动到项目…,移出项目,置顶,归档,删除'&&!groups[0].querySelector('[data-codexaction="rename"], [data-menu-action="chat-preview"], [data-menu-action="chat-metrics"]'),'remaining chat operations keep their order without duplicate top-level actions in '+mode);
-      const rename=qs('#context-menu > [data-codexaction="rename"]');
-      check(rename?.dataset.id==='ops-0'&&rename.nextElementSibling.textContent==='复制标题','rename targets the right-clicked chat and directly precedes Copy title in '+mode);
       const danger=document.createElement('span');danger.style.color='var(--danger)';document.body.append(danger);
       check(getComputedStyle(groups[0].querySelector('[data-codexaction="delete"]')).color===getComputedStyle(danger).color,'delete uses the actual theme danger color in '+mode);danger.remove();hideContextMenu();
       const viewport=qs(scope+' .scroll')||qs('.project-structure .scroll');viewport.scrollTop=130;const top=viewport.scrollTop;check(top>0,'fixture has a real scroll range in '+mode);
@@ -2935,6 +2939,8 @@ const scenario=async()=>{
     menuFor(heading(p));
     const hideProject=qs('#context-menu > [data-menu-action="recent-project-hide"]');
     check(hideProject?.textContent==='隐藏项目'&&hideProject.dataset.projectid===p&&hideProject.nextElementSibling.dataset.menuAction==='recent-project-days','group menu puts Hide project before Project days');
+    check(hideProject.firstChild.matches('svg')&&hideProject.firstChild.innerHTML===qs('.recent-filter-icon').innerHTML,'Hide project starts with the same funnel as the activity toolbar');
+    check(hideProject.firstChild.getBoundingClientRect().width===hideProject.nextElementSibling.querySelector('svg').getBoundingClientRect().width,'the funnel and calendar occupy equal menu space');
     await click(hideProject);
     check(!heading(p)&&!qs('.recent-regular-list [data-chat="date-parent"]')&&JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentExcludedProjectIds.includes(p),'hiding a group updates and saves the existing project filter');
     await click(qs('[data-picker="recent-project"] > button'));

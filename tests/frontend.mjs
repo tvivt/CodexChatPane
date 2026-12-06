@@ -503,8 +503,7 @@ vm.runInContext(`
   assert.ok(chatMenu.indexOf('data-codexaction="pin"')>=0&&chatMenu.indexOf('data-codexaction="pin"')<chatMenu.indexOf('data-codexaction="archive"'),'Pin precedes Archive');
   assert.ok(itemMenu({...example,codexPinned:true},project,'').includes('>取消置顶</button>'));
   const menuButtons=chatMenu.split('</button>');
-  const renameIndex=menuButtons.findIndex(item=>item.includes('data-codexaction="rename"'));
-  assert.ok(renameIndex>=0&&menuButtons[renameIndex+1]?.endsWith('>复制标题'),'Rename directly precedes Copy title');
+  assert.ok(menuButtons[0].includes('data-codexaction="rename"')&&menuButtons[1].endsWith('>复制链接')&&menuButtons[2].endsWith('>复制标题'),'Rename, Copy link, and Copy title are the first three actions');
   assert.ok(chatMenu.includes('data-codexaction="archive"'));
   assert.ok(chatMenu.includes('动态区') && chatMenu.includes('>自动<') && chatMenu.includes('>始终加入<') && chatMenu.includes('>移出<') && chatMenu.includes('移动到对话文件夹') && chatMenu.includes('>归档<'));
   assert.ok(chatMenu.includes('context-submenu-popup') && chatMenu.includes('data-menu-action="recent-auto"') && chatMenu.includes('data-menu-action="recent-include"') && chatMenu.includes('data-menu-action="recent-exclude"'));

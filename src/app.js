@@ -4988,9 +4988,9 @@ function itemMenu(chat,project,scope,selectedIds = [],sourceFolder = '',fromRece
     const choices=menuButton('移动到项目…','choose-target',{...data,targetaction:'codex-project'},single||!projects.some(item=>!item.synthetic&&item.id!==chat.projectId),singleTip)
       +menuButton('移出项目','codex-project-remove',data,single||chat.projectMembership==='synthetic:uncategorized',singleTip)
       +codexItem('pin',pinLabel)+codexItem('archive','归档')+codexItem('delete','删除');
-    const directCopies=multiple?'':menuButton('复制标题','copy',{text:chat.title})+menuButton('复制链接','copy',{text:`codex://threads/${id}`});
+    const directCopies=multiple?'':menuButton('复制链接','copy',{text:`codex://threads/${id}`})+menuButton('复制标题','copy',{text:chat.title});
     const diagnostics=multiple||!chatDiagnostic(chat)?'':menuButton('复制诊断信息','copy',{text:diagnosticTooltip(chat)});
-    return menuSubmenu('对话',choices+diagnostics)+menu+codexItem('rename','重命名')+directCopies+menuButton('对话预览','chat-preview',data,multiple)+menuButton('对话详情','chat-metrics',data,multiple||archived);
+    return codexItem('rename','重命名')+directCopies+menuSubmenu('对话',choices+diagnostics)+menu+menuButton('对话预览','chat-preview',data,multiple)+menuButton('对话详情','chat-metrics',data,multiple||archived);
   }
   let menu='';
   if(!project.synthetic){
@@ -6048,7 +6048,7 @@ document.addEventListener("contextmenu", event => {
   const projectControl=projectHeading||(!state.allChatsOpen&&target.closest('.recent-regular-list .global-chat-project.project-link, .project-choice[data-picker-id="recent-project"]'));
   if(projectControl){
     const projectid=projectControl.dataset.id||projectControl.dataset.value;
-    if(projectHeading) menu=menuButton('隐藏项目','recent-project-hide',{projectid});
+    if(projectHeading) menu=menuButton('隐藏项目','recent-project-hide',{projectid},false,'',icon('filter'));
     if(!state.allChatsOpen) menu+=menuButton('项目天数','recent-project-days',{projectid},false,'',icon('calendar'));
   } else if (row) {
     const chat = chats.find(c => c.id === row.dataset.chat), project = byProject(chat?.projectId || row.dataset.project);
