@@ -2686,7 +2686,9 @@ const scenario=async()=>{
       check(!line.querySelector('.structure-chat-icon')&&line.querySelector('.chat-star-button').nextElementSibling.classList.contains('chat-title'),'Star directly precedes title after removing the bubble in '+mode);
       menuFor(row);const groups=all('#context-menu > .context-submenu');
       check(groups.map(item=>item.querySelector('.context-submenu-trigger span').textContent).join(',')==='对话,对话文件夹,对话树,动态区','shared chat menu group order in '+mode);
-      check([...groups[0].querySelectorAll('[data-menu-action]')].slice(0,6).map(item=>item.textContent).join(',')==='移动到项目…,移出项目,重命名,置顶,归档,删除'&&!groups[0].querySelector('[data-menu-action="chat-preview"], [data-menu-action="chat-metrics"]'),'remaining chat operations keep their order without duplicate preview/details in '+mode);
+      check([...groups[0].querySelectorAll('[data-menu-action]')].slice(0,5).map(item=>item.textContent).join(',')==='移动到项目…,移出项目,置顶,归档,删除'&&!groups[0].querySelector('[data-codexaction="rename"], [data-menu-action="chat-preview"], [data-menu-action="chat-metrics"]'),'remaining chat operations keep their order without duplicate top-level actions in '+mode);
+      const rename=qs('#context-menu > [data-codexaction="rename"]');
+      check(rename?.dataset.id==='ops-0'&&rename.nextElementSibling.textContent==='复制标题','rename targets the right-clicked chat and directly precedes Copy title in '+mode);
       const danger=document.createElement('span');danger.style.color='var(--danger)';document.body.append(danger);
       check(getComputedStyle(groups[0].querySelector('[data-codexaction="delete"]')).color===getComputedStyle(danger).color,'delete uses the actual theme danger color in '+mode);danger.remove();hideContextMenu();
       const viewport=qs(scope+' .scroll')||qs('.project-structure .scroll');viewport.scrollTop=130;const top=viewport.scrollTop;check(top>0,'fixture has a real scroll range in '+mode);
@@ -2858,6 +2860,17 @@ const scenario=async()=>{
     await click(qs('[data-calendar-preset="3"]'));await click(qs('.recent-days-editor button[value="submit"]'));
     const projectDaysMenu=target=>{menuFor(target);return qs('#context-menu:not([hidden]) [data-menu-action="recent-project-days"]');};
     const editProjectDays=()=>click(projectDaysMenu(heading(p)));
+    menuFor(heading(p));
+    const hideProject=qs('#context-menu > [data-menu-action="recent-project-hide"]');
+    check(hideProject?.textContent==='隐藏项目'&&hideProject.dataset.projectid===p&&hideProject.nextElementSibling.dataset.menuAction==='recent-project-days','group menu puts Hide project before Project days');
+    await click(hideProject);
+    check(!heading(p)&&!qs('.recent-regular-list [data-chat="date-parent"]')&&JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentExcludedProjectIds.includes(p),'hiding a group updates and saves the existing project filter');
+    await click(qs('[data-picker="recent-project"] > button'));
+    const restoreProject=qs('[data-picker="recent-project"] [data-value="'+p+'"]');
+    check(restoreProject?.getAttribute('aria-selected')==='false','the project filter shows the hidden project as deselected');
+    await click(restoreProject);
+    check(!!heading(p)&&!state.recentExcludedProjectIds.includes(p),'checking the project again restores its group');
+    closePicker();
     check(!dayButton('project',p),'the group calendar is hidden when its rule follows the global rule');
     await editProjectDays();await click(qs('[data-calendar-date="2026-12-02"]'));await click(qs('[data-calendar-date="2026-12-04"]'));await click(qs('.recent-days-editor button[value="submit"]'));
     check(dayButton('project',p)?.textContent.trim()==='3'&&getComputedStyle(dayButton('project',p)).color===getComputedStyle(dayButton('global')).color,'a same-length fixed override is distinct and its calendar uses the global calendar color');

@@ -18,7 +18,7 @@ export function setLanguage(value) {
 
 const english = {
   '显示行尾模型':'Show model at end of chat row',
-  '全局动态天数':'Activity days', '置顶天数':'Pinned days', '项目天数':'Project days',
+  '全局动态天数':'Activity days', '置顶天数':'Pinned days', '项目天数':'Project days', '隐藏项目':'Hide project',
   '自定义天数':'Custom days', '最近天数':'Recent days', '不限天数':'All dates', '自定义':'Custom', '选择起止日期':'Choose a start and end date', '始终加入':'Always include',
   '全局':'Global', '跟随全局':'Follow global setting', '0 表示不限天数。正数按本地自然日，包含今天。':'0 includes all dates. Positive values count local calendar days, including today.',
   '应用菜单':'App menu', '最小化到托盘':'Minimize to tray', '跟随系统':'Follow system',

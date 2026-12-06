@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 CodexChatPane is a chat sidebar for Codex Desktop on Windows. See which chats are running, which need an answer, and which have finished across your projects. Click a chat title to pick up where you left off in Codex.
 
-**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)** · [User guide](doc/usage.md) · [Release notes](doc/releases/v0.9.6.md#english)
+**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)** · [User guide](doc/usage.md) · [Release notes](doc/releases/v0.9.7.md#english)
 
 <img src="doc/images/guide-activity.zh-CN.png" width="390" alt="CodexChatPane in dark mode, with elapsed time shown beside the selected running chat">
 
@@ -51,6 +51,6 @@ The window mode button is just left of Minimize. Switch to **Show with Codex** t
 ## More information
 
 - [User guide](doc/usage.md)
-- [v0.9.6 release notes](doc/releases/v0.9.6.md#english)
+- [v0.9.7 release notes](doc/releases/v0.9.7.md#english)
 - [Development and builds](doc/development.md)
 - [MIT License](LICENSE)

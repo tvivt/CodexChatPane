@@ -4972,12 +4972,16 @@ function itemMenu(chat,project,scope,selectedIds = [],sourceFolder = '',fromRece
     menu += menuSubmenu('动态区',menuChoice('自动','recent-auto',data,allAutomatic)+menuChoice('始终加入','recent-include',data,allIncluded)+menuChoice('移出','recent-exclude',data,allExcluded));
     const unavailable=codexActionUnavailable(chat,'move-project'),single=multiple||Boolean(unavailable),singleTip=multiple?t('请只选择一条对话'):unavailable;
     const pinLabel=language()==='en'?(chat.codexPinned?'Unpin':'Pin'):(chat.codexPinned?'取消置顶':'置顶');
+    const codexItem=(action,label)=>{
+      const reason=multiple?t('请只选择一条对话'):codexActionUnavailable(chat,action);
+      return menuButton(label,'codex-action',{...data,codexaction:action},Boolean(reason),reason);
+    };
     const choices=menuButton('移动到项目…','choose-target',{...data,targetaction:'codex-project'},single||!projects.some(item=>!item.synthetic&&item.id!==chat.projectId),singleTip)
       +menuButton('移出项目','codex-project-remove',data,single||chat.projectMembership==='synthetic:uncategorized',singleTip)
-      +[['rename','重命名'],['pin',pinLabel],['archive','归档'],['delete','删除']].map(([action,label])=>{const unavailable=codexActionUnavailable(chat,action);return menuButton(label,'codex-action',{...data,codexaction:action},multiple||Boolean(unavailable),multiple?t('请只选择一条对话'):unavailable);}).join('');
+      +codexItem('pin',pinLabel)+codexItem('archive','归档')+codexItem('delete','删除');
     const directCopies=multiple?'':menuButton('复制标题','copy',{text:chat.title})+menuButton('复制链接','copy',{text:`codex://threads/${id}`});
     const diagnostics=multiple||!chatDiagnostic(chat)?'':menuButton('复制诊断信息','copy',{text:diagnosticTooltip(chat)});
-    return menuSubmenu('对话',choices+diagnostics)+menu+directCopies+menuButton('对话预览','chat-preview',data,multiple)+menuButton('对话详情','chat-metrics',data,multiple||archived);
+    return menuSubmenu('对话',choices+diagnostics)+menu+codexItem('rename','重命名')+directCopies+menuButton('对话预览','chat-preview',data,multiple)+menuButton('对话详情','chat-metrics',data,multiple||archived);
   }
   let menu='';
   if(!project.synthetic){
@@ -5270,6 +5274,15 @@ async function handleMenuAction(button) {
   }
   const targetIds = (ids || id || '').split(',').filter(Boolean);
   const chat = chats.find(c => c.id === id), project = byProject(chat?.projectId || id);
+  if(action==='recent-project-hide'){
+    const {projectid}=button.dataset;
+    if(projectid&&recentProjectChecked(projectid)){
+      state.recentExcludedProjectIds=[...state.recentExcludedProjectIds,projectid];
+      savePreferences();
+      render(true,['.project-recent-panel']);
+    }
+    return;
+  }
   if(action==='recent-project-days'){openRecentDays('project',button.dataset.projectid);return;}
   if(action==='history-go'){await chatNavigation.go(Number(button.dataset.offset));return;}
   if(action==='app-settings'){state.settingsOpen=true;render();return;}
@@ -6022,9 +6035,12 @@ document.addEventListener("contextmenu", event => {
   const row = target.closest('[data-chat], [data-project]');
   const scope = target.closest('[data-panel-scope]')?.dataset.panelScope || '';
   let menu = '';
-  const projectControl=target.closest('.recent-project-heading, .recent-regular-list .global-chat-project.project-link, .project-choice[data-picker-id="recent-project"]');
-  if(!state.allChatsOpen&&projectControl){
-    menu=menuButton('项目天数','recent-project-days',{projectid:projectControl.dataset.id||projectControl.dataset.value},false,'',icon('calendar'));
+  const projectHeading=target.closest('.recent-project-heading');
+  const projectControl=projectHeading||(!state.allChatsOpen&&target.closest('.recent-regular-list .global-chat-project.project-link, .project-choice[data-picker-id="recent-project"]'));
+  if(projectControl){
+    const projectid=projectControl.dataset.id||projectControl.dataset.value;
+    if(projectHeading) menu=menuButton('隐藏项目','recent-project-hide',{projectid});
+    if(!state.allChatsOpen) menu+=menuButton('项目天数','recent-project-days',{projectid},false,'',icon('calendar'));
   } else if (row) {
     const chat = chats.find(c => c.id === row.dataset.chat), project = byProject(chat?.projectId || row.dataset.project);
     if (project) {

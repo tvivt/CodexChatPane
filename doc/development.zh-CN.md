@@ -96,7 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
 开发仓库是文档的唯一维护处。公开的 `README.md`、`README.zh-CN.md`、`doc/` 和截图同步到发布仓库；内部设计文档只保留在开发仓库。发布前在开发仓库更新一次，再同步公开子集。
 
-应用与 CLI 的本地源码版本为 0.9.6。版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，锁文件中的本包版本也需一致。固定本地入口保留 `CodexChatPane.exe`。本次同步仅准备本地发布检出，公开附件和标签另行处理。[版本说明](releases/v0.9.6.md)
+应用与 CLI 的本地源码版本为 0.9.7。版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，锁文件中的本包版本也需一致。固定本地入口保留 `CodexChatPane.exe`。本次同步仅准备本地发布检出，公开附件和标签另行处理。[版本说明](releases/v0.9.7.md)
 
 ## 5. 修改检查表
 

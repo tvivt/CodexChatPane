@@ -4,7 +4,7 @@
 
 CodexChatPane 是 Windows 上的 Codex Desktop 对话侧栏。几个项目同时在做时，可以集中查看哪些对话还在工作、哪些需要你回答、哪些已经完成。点对话标题，就能回到 Codex 继续处理。
 
-**[下载 Windows 版](https://github.com/tvivt/CodexChatPane/releases/latest)** · [使用说明](doc/usage.zh-CN.md) · [版本记录](doc/releases/v0.9.6.md)
+**[下载 Windows 版](https://github.com/tvivt/CodexChatPane/releases/latest)** · [使用说明](doc/usage.zh-CN.md) · [版本记录](doc/releases/v0.9.7.md)
 
 <img src="doc/images/guide-activity.zh-CN.png" width="390" alt="CodexChatPane 深色界面，选中的对话正在工作，行首显示已运行时间">
 
@@ -51,6 +51,6 @@ Projects 适合按项目找对话。可以把相近的项目收在一个文件�
 ## 更多资料
 
 - [使用说明](doc/usage.zh-CN.md)
-- [v0.9.6 版本记录](doc/releases/v0.9.6.md)
+- [v0.9.7 版本记录](doc/releases/v0.9.7.md)
 - [开发与构建](doc/development.zh-CN.md)
 - [MIT License](LICENSE)

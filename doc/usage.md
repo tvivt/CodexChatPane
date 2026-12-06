@@ -23,7 +23,7 @@ The chat tree lets you nest one chat under another within the same project. Use 
 | Change the date range | Click the calendar to pick the last few days or a fixed start and end date. `3` includes today and the previous two days. `0` shows all dates. Projects and the pinned section follow the main range by default and can each use their own. |
 | Find an older chat | Click the title bar list icon to open **All chats**. It shows unarchived chats from all dates and keeps its own filters and sort order. Click again to return to recent activity. |
 | Search by title | Click the magnifier and type part of the title. |
-| Narrow the list to certain projects or starred chats | Use the funnel to choose projects. The toolbar star keeps chat trees with a starred chat, as well as standalone starred chats. The star on a chat row marks that chat. |
+| Narrow the list to certain projects or starred chats | Use the funnel to choose projects, or right-click a project header and select **Hide project**. To show it again, select it in the funnel menu. The toolbar star keeps chat trees containing a starred chat and standalone starred chats. |
 | Change the order or layout | `C` switches between status and manual order. `P` cycles collapsible project sections, consecutive project blocks, and flat lists with or without project names. |
 
 Use the pin at the left of the toolbar to show a separate pinned section. It lists pinned chats using its own calendar. A pinned chat also appears in the lower list when it meets that list's filters.
@@ -38,7 +38,7 @@ To organize a project, open its menu and use **Project folders** to create a fol
 
 ### Manage chats with Codex MCP
 
-Open **Settings** from the app icon at the upper left and enable **Codex MCP actions**. Use the chat menu to pin, rename, archive, or move a chat to another project. Restore archived chats from the archive list.
+Open **Settings** from the app icon at the upper left and enable **Codex MCP actions**. Right-click a chat to find **Rename** above **Copy title**. The chat menu also offers pinning, archiving, and moving to another project. Restore archived chats from the archive list.
 
 Click the unread count beside a project or a parent chat, then select **Mark all as read**. This applies to the chats counted by that badge.
 

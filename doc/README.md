@@ -1,6 +1,6 @@
 # 文档总览 / Documentation index
 
-2026-12-06 更新。本文对应本地源码 **v0.9.6**（[版本说明 / Release notes](releases/v0.9.6.md)）。当前可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。
+2026-12-06 更新。本文对应本地源码 **v0.9.7**（[版本说明 / Release notes](releases/v0.9.7.md)）。当前可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。
 
 This index covers the complete feature set. Feature descriptions use the delivery behavior; dated test results and actual deployment evidence remain separate. English guides summarize the same behavior; detailed numerical and parser references are in Chinese.
 
