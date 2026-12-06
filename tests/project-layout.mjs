@@ -783,12 +783,17 @@ const scenario=async()=>{
   for(const layout of ['inline','separate']){
     endDrag();advance(1000);const openedCalls=[],savedLayouts=[];nativeInvoke=async(command,args)=>{if(command==='open_chat')openedCalls.push(args.threadId);if(command==='save_folder_layout')savedLayouts.push(JSON.parse(JSON.stringify(args.layout)));return null;};
     projects=[makeProject('MoveA',[],{codexPinned:true}),makeProject('MoveB')];
-    chats=[makeChat('D-new','MoveA','',{timelineAt:300,lastUserMessageAt:300,codexPinned:true}),makeChat('D-old','MoveA','',{timelineAt:100,lastUserMessageAt:100,starred:true}),makeChat('D-working','MoveA','',{timelineAt:50,lastUserMessageAt:50,working:true}),makeChat('D-mid','MoveA','Source',{timelineAt:200,lastUserMessageAt:200}),makeChat('D-existing','MoveA','Inbox',{timelineAt:250,lastUserMessageAt:250}),makeChat('D-foreign','MoveB','Foreign',{timelineAt:400,lastUserMessageAt:400})];
+    chats=[makeChat('D-new','MoveA','',{timelineAt:300,lastUserMessageAt:300,codexPinned:true}),makeChat('D-old','MoveA','',{timelineAt:100,lastUserMessageAt:100,starred:true}),makeChat('D-working','MoveA','',{timelineAt:50,lastUserMessageAt:50,working:true}),makeChat('D-mid','MoveA','Source',{timelineAt:200,lastUserMessageAt:200}),makeChat('D-existing','MoveA','Inbox',{timelineAt:250,lastUserMessageAt:250}),makeChat('D-foreign','MoveB','Foreign',{timelineAt:400,lastUserMessageAt:400})]
+      .map(chat=>({...chat,activityAt:chat.timelineAt,lastInputAt:chat.timelineAt}));
     state.localChatFolders=new Set(['Inbox','Inbox/Child','Source','Keep'].map(path=>chatFolderKey('MoveA',path)).concat(chatFolderKey('MoveB','Foreign')));state.openChatFolders=new Set([chatFolderKey('MoveA','Source'),chatFolderKey('MoveA','Keep'),autoChatPinKey('MoveA')]);state.openPinnedChatFolders=new Set(state.openChatFolders);state.openFolders=new Set([AUTO_PROJECT_FOLDER_KEY,AUTO_PROJECT_PIN_KEY]);state.projectId='MoveA';state.projectChatLayout=layout;state.projectsCollapsed=false;state.openProjectId='MoveA';state.openProjectBranch=AUTO_PROJECT_FOLDER_KEY;state.openPinnedProjectIds=new Set(['MoveA']);state.projectTreeLocation=null;state.selectedProjectIds.clear();state.selectedProjectFolder='';state.selectedChatIds.clear();state.selectedChatId='';state.selectedChatFolder='';suppressChatOpen=false;render();
     const list=()=>qs(layout==='inline'?'.project-node[data-project-entry="normal"] [data-project-id="MoveA"].project-chat-list':'.project-chat-structure .project-chat-list'),row=id=>list().querySelector('[data-chat="'+id+'"]'),head=path=>list().querySelector('[data-drop-folder="'+path+'"] > .chat-folder-head'),rootIds=()=>[...list().children].filter(node=>node.matches('.chat-row')).map(node=>node.dataset.chat),tick=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
     check(rootIds().join(',')==='D-new,D-old,D-working'&&list().firstElementChild.hasAttribute('data-pin-folder'),'PIN/STAR stays first, folders precede root rows, then activity descends: '+layout);
     chats.find(c=>c.id==='D-working').working=false;chats.find(c=>c.id==='D-old').codexUnread=true;render(true);check(rootIds().join(',')==='D-new,D-old,D-working','read and work status alone never reorder structural rows');
-    chats.find(c=>c.id==='D-old').timelineAt=500;render(true);check(rootIds().join(',')==='D-new,D-old,D-working','later assistant or tool activity does not reorder structural rows');chats.find(c=>c.id==='D-old').lastUserMessageAt=500;render(true);check(rootIds().join(',')==='D-old,D-new,D-working','a later actual user message reorders same-layer rows');chats.find(c=>c.id==='D-old').lastUserMessageAt=100;render(true);
+    const oldRow=chats.find(c=>c.id==='D-old');
+    oldRow.openedAt=600;render(true);check(rootIds().join(',')==='D-new,D-old,D-working','clicking does not change the recorded structural update time');
+    oldRow.timelineAt=500;render(true);check(rootIds().join(',')==='D-old,D-new,D-working','later assistant or tool activity reorders structural rows');
+    oldRow.timelineAt=100;oldRow.lastUserMessageAt=500;render(true);check(rootIds().join(',')==='D-old,D-new,D-working','a later actual user message reorders same-layer rows');
+    oldRow.lastUserMessageAt=100;render(true);
     const select=async(id,mods)=>{fire(row(id),'pointerdown',{button:0,...mods});fire(row(id),'click',mods);await tick();};
     await select('D-new',{ctrlKey:true});await select('D-old',{ctrlKey:true});await select('D-new',{ctrlKey:true});check([...state.selectedChatIds].join(',')==='D-old','Ctrl incrementally adds and removes ID selections');await select('D-old',{ctrlKey:true});await select('D-old',{ctrlKey:true});await select('D-working',{shiftKey:true});
     check([...state.selectedChatIds].join(',')==='D-old,D-working'&&state.selectedChatId===''&&state.projectId==='MoveA'&&!openedCalls.length,'Shift range selection stays in Pane and never opens or changes the current chat');
@@ -822,7 +827,7 @@ const scenario=async()=>{
   // Structural order uses received input, including receipts without a user message or turn.
   const inputInvoke=nativeInvoke,inputTree=projectTree,inputList=projectChatList;
   for(const layout of ['inline','separate'])for(const inputSort of ['status-asc','custom']){
-    const at=value=>Date.parse('2026-11-29T'+value+'+08:00'),raw=(id,user,input,extra={})=>({id,title:id,projectId:'Input',working:false,codexUnread:false,executionStatus:null,turnId:null,lastUserMessageAt:user,lastInputAt:input,lastActivityAt:at('18:30:00'),activityAt:at('18:30:00'),...extra});
+    const at=value=>Date.parse('2026-11-29T'+value+'+08:00'),raw=(id,user,input,extra={})=>({id,title:id,projectId:'Input',working:false,codexUnread:false,executionStatus:null,turnId:null,lastUserMessageAt:user,lastInputAt:input,lastActivityAt:Math.max(user,input),activityAt:user,...extra});
     projects=[makeProject('Input',[],{codexPinned:true}),makeProject('OtherInput')];
     const source=[raw('Input-discuss',at('12:00:00'),at('18:16:29.511'),{codexPinned:true}),raw('Input-review',0,at('18:16:29.033')),raw('Input-execute',at('12:55:06'),at('18:09:28')),raw('Input-skills',at('15:31:17'),at('15:31:17')),raw('Input-tie',0,at('18:16:29.033')),raw('Input-missing-a',0,0),raw('Input-missing-b',0,0)];
     source.push(raw('Input-folder-first',0,at('18:00:00')),raw('Input-folder-last',0,at('17:00:00')));
@@ -838,7 +843,7 @@ const scenario=async()=>{
     await update('Input-review',at('18:16:30.001'));check(lists().every(list=>roots(list)[0]==='Input-review'&&list.querySelector('[data-pin-folder] .chat-row').dataset.chat==='Input-discuss'),'no-user/no-turn receipt reorders normal rows while Codex pin remains before starred in priority copies');
     await update('Input-folder-last',at('18:16:30.005'));check(lists().every(list=>list.querySelector('[data-drop-folder="Nested/Child"] > .chat-row').dataset.chat==='Input-folder-last'&&roots(list)[0]==='Input-review'),'receipt reorders only siblings inside a nested folder, keeping root and priority placement');
     check(treeCount===0&&listCount>0&&qs('.project-structure .tree')===treeNode&&qs('.project-row[data-project="OtherInput"]')===other&&existing.every(row=>row.isConnected),'input-only refresh regenerates affected chat lists, retaining tree and row nodes');
-    check(idsNow().join(',')===dynamicBefore&&chats.find(c=>c.id==='Input-skills').lastUserMessageAt===at('15:31:17')&&chats.find(c=>c.id==='Input-review').lastActivityAt===at('18:30:00'),'input sorting changes neither direct user/activity dates nor dynamic S/manual order');
+    check(idsNow().join(',')===dynamicBefore&&chats.find(c=>c.id==='Input-skills').lastUserMessageAt===at('15:31:17')&&chats.find(c=>c.id==='Input-review').lastActivityAt===at('18:16:29.033'),'input sorting changes neither direct user/activity dates nor dynamic S/manual order');
     projectTree=inputTree;projectChatList=inputList;
   }
   nativeInvoke=inputInvoke;
@@ -1419,6 +1424,43 @@ const scenario=async()=>{
   }
   state.recentStatus='all';
   projects=scrollProjectIds.map(id=>makeProject(id));
+  {
+    const parents=state.chatParents;
+    state.chatParents=new Map([['drop-child','drop-first']]);
+    chats=[['drop-first','ScrollA'],['drop-child','ScrollA'],['drop-moving','ScrollA'],['drop-other','ScrollB']]
+      .map(([id,projectId])=>makeChat(id,projectId,'',{projectMembership:projectId}));
+    const original=chats.map(chat=>chat.id);
+    const rows=()=>[...lower().querySelectorAll('[data-recent-project-group="ScrollA"] > .chat-row')];
+    for(const area of ['heading','row']){
+      Object.assign(state,{showRecentPinned:false,recentProjectMode:'groups',recentChatSort:'custom',recentChatOrder:original.slice(),recentProjectOrder:scrollProjectIds.slice()});
+      recentCollapsedProjects.clear();render();lower().scrollTop=0;
+      const [first,child,moving]=rows(),head=heading('ScrollA');
+      const headerY=head.getBoundingClientRect().bottom-2;
+      const emit=(name,y)=>fire(document.elementFromPoint(20,y),name,{button:0,clientX:20,clientY:y});
+      const pressRow=row=>fire(row.querySelector('.chat-title'),'pointerdown',{button:0,clientX:20,clientY:row.getBoundingClientRect().top+3});
+      if(area==='heading'){
+        pressRow(child);
+        emit('pointermove',headerY);
+        check(draggedCustomChat?.id==='drop-child'&&!lower().querySelector('.drop-before, .drop-after'),'project heading rejects a nested chat from a different level');
+        fire(document.body,'pointercancel');suppressChatOpen=false;
+      }
+      pressRow(moving);
+      if(area==='heading'){
+        const otherY=heading('ScrollB').getBoundingClientRect().bottom-2;
+        emit('pointermove',otherY);
+        check(draggedCustomChat?.id==='drop-moving'&&!lower().querySelector('.drop-before, .drop-after'),'project heading rejects chats from another project');
+      }
+      const y=area==='heading'?headerY:first.getBoundingClientRect().top+3;
+      const hit=document.elementFromPoint(20,y);
+      check(hit.closest(area==='heading'?'.recent-project-heading':'.chat-row')===(area==='heading'?head:first),'pointer hits the intended project heading edge or first chat upper half');
+      emit('pointermove',y);
+      check(first.classList.contains('drop-before'),'project heading edge or first chat upper half draws the line before the first branch');
+      emit('pointerup',y);suppressChatOpen=false;
+      check(rows().map(row=>row.dataset.chat).join(',')==='drop-moving,drop-first,drop-child'
+        && state.recentChatOrder[0]==='drop-moving','dropping before the first branch persists the new first chat without changing its descendants');
+    }
+    state.chatParents=parents;
+  }
   const savedDragFrame=requestAnimationFrame;
   try{for(const pinned of [false,true]){
     chats=Array.from({length:64},(_,index)=>makeChat('edge-chat-'+index,'ScrollA','',{codexPinned:pinned}));
@@ -2170,6 +2212,36 @@ const scenario=async()=>{
     check(depth(inline,b)==='1'&&depth(inline,c)===undefined,'inline defaults to direct children without inheriting separate Chats manual expansion');
     await click(button(inline,b));await click(button(inline,c));
     check(depth(inline,c)==='2','inline keeps its own explicitly expanded relationship');
+    const originalTreeChats=chats, recencySibling=treeChat('recent-sibling','同级分支');
+    const treeTimes={[a]:1000,[b]:1000,[c]:1000,[d]:3000,[e]:4000,[recencySibling.id]:3500};
+    chats=[...chats,recencySibling].map(chat=>chat.id in treeTimes?{
+      ...chat,activityAt:base+treeTimes[chat.id],timelineAt:base+treeTimes[chat.id],
+      lastInputAt:base-5000,lastUserMessageAt:base-5000,...(chat.id===a?{working:true}:{})
+    }:chat);
+    state.chatParents.set(recencySibling.id,a);
+    for(const [layout,scope] of [['separate',structure],['inline',inline]]){
+      state.projectChatLayout=layout;render();
+      const order=level=>all(scope+' .project-chat-list > [data-chat-depth="'+level+'"]').map(item=>item.dataset.chat).join(',');
+      check(order(0).startsWith(e+','+a)&&order(1).startsWith(recencySibling.id+','+b),'Chats starts each sibling list by subtree update '+layout);
+      const badgeInPlace=()=>{
+        const parent=row(scope,a),star=parent.querySelector('.chat-star-button'),title=parent.querySelector('.chat-title');
+        const badge=title.nextElementSibling,gap=badge?.getBoundingClientRect().left-title.getBoundingClientRect().right;
+        return star.previousElementSibling?.matches('.chat-status-slot')&&star.previousElementSibling.firstElementChild
+          &&badge?.matches('.chat-branch-badges')&&badge.querySelector('.waiting-input .project-badge-value')?.textContent==='1'
+          &&!badge.querySelector('.working .project-badge-value')&&gap>=0&&gap<=8;
+      };
+      check(badgeInPlace(),'parent own status precedes Star and descendant badge sits beside title '+layout);
+      await click(button(scope,a));
+      check(button(scope,a).getAttribute('aria-expanded')==='false'&&badgeInPlace()&&order(0).startsWith(e+','+a),'closing the branch retains its badge and sort position '+layout);
+      const current=chats.find(chat=>chat.id===d), newer={...current,activityAt:base+6000,timelineAt:base+6000};
+      const index=chats.indexOf(current);chats[index]=newer;
+      refreshSourceChatViews([{before:current,chat:newer}]);
+      check(order(0).startsWith(a+','+e)&&button(scope,a).getAttribute('aria-expanded')==='false','refresh promotes a closed ancestor from a deep descendant update '+layout);
+      await click(button(scope,a));
+      check(order(1).startsWith(b+','+recencySibling.id)&&badgeInPlace(),'the same update promotes the nested branch and keeps inline badges '+layout);
+      chats[index]=current;
+    }
+    chats=originalTreeChats;state.chatParents.delete(recencySibling.id);render();
     state.selectedChatIds=new Set([a,b]);treeMenu(inline,a);
     check(qs('#context-menu [data-menu-action="chat-tree-attach"]').getAttribute('aria-disabled')==='false','inline multi-selection classifies only outer roots');hideContextMenu();
     state.selectedChatIds=new Set([b,e]);treeMenu(inline,b);

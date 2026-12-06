@@ -2670,13 +2670,15 @@ function renderRecentChatBranches(rows) {
   const renderRow = (chat,branch) => globalChatRow(chat,true,false,branch);
   if (!state.chatParents.size) return rows.map(chat=>renderRow(chat)).join('');
   const {roots} = chatForest(rows,state.chatParents), view = 'recent';
-  summarizeChatBranches(roots,state.recentChatSort === 'custom' ? '' : view);
+  summarizeChatBranches(roots,state.recentChatSort === 'custom' ? null : compareRecentBranches);
   return renderChatBranches(roots,view,renderRow);
 }
 
-function summarizeChatBranches(roots, recentView = '') {
+const compareRecentBranches = (a,b) => a.rank-b.rank || b.sequence-a.sequence || a.chat.id.localeCompare(b.chat.id);
+const structureChatUpdatedAt = chat => Math.max(chat.timelineAt||0,chat.activityAt||0,chat.lastInputAt||0,chat.lastUserMessageAt||0,chat.turnEndedAt||0);
+const compareStructureBranches = (a,b) => b.updatedAt-a.updatedAt || a.order-b.order;
+function summarizeChatBranches(roots, compare = null, updatedAt = null) {
   const ordered = [...visibleChatBranches(roots,()=>false)];
-  const compare = (a,b) => a.rank-b.rank || b.sequence-a.sequence || a.chat.id.localeCompare(b.chat.id);
   for (let i=ordered.length-1;i>=0;i--) {
     const {node} = ordered[i];
     const counts = {waiting:0,error:0,unread:0,working:0};
@@ -2691,10 +2693,11 @@ function summarizeChatBranches(roots, recentView = '') {
     const region=chatRegion(node.chat);
     if (Object.hasOwn(counts,region)) node.counts[region]++;
     node.rank=rank;
-    if (recentView && node.children.length) node.children.sort(compare);
     node.sequence=sequence;
+    if (updatedAt) node.updatedAt=node.children.reduce((latest,child)=>Math.max(latest,child.updatedAt),updatedAt(node.chat));
+    if (compare && node.children.length>1) node.children.sort(compare);
   }
-  if (recentView) roots.sort(compare);
+  if (compare) roots.sort(compare);
 }
 
 let recentHeaderObserver, recentWindowMinimum;
@@ -3467,12 +3470,12 @@ function chatBranchDisclosure(branch, action='toggle-chat-branch') {
   const label = t(open?'收拢子对话':'展开子对话') + ' ' + node.chat.title;
   return `<button type="button" class="icon-button chat-branch-disclosure" data-action="${action}" data-branch-key="${esc(key)}" aria-expanded="${open}" aria-label="${esc(label)}" title="${esc(label)}">${icon(open?'disclosure-down':'disclosure-right')}</button>`;
 }
-function chatBranchDetails(branch, showExpandedCounts = false) {
+function chatBranchDetails(branch) {
   if (!branch) return '';
-  const {node,open,folder,depth} = branch, actual = node.chat.folder || '';
+  const {node,folder,depth} = branch, actual = node.chat.folder || '';
   const elsewhere = folder!==null && folder!==actual && depth>0 ? actual || t('根目录') : '';
   const origin = elsewhere ? `<span class="chat-branch-origin" title="${esc(t('原目录')+' '+elsewhere)}">${esc(elsewhere)}</span>` : '';
-  const counts = node.children.length && (showExpandedCounts || !open) ? node.childCounts : null;
+  const counts = node.children.length ? node.childCounts : null;
   const unreadIds = [];
   if (counts?.unread) {
     const pending = node.children.filter(child=>child.counts.unread);
@@ -3483,7 +3486,8 @@ function chatBranchDetails(branch, showExpandedCounts = false) {
     }
   }
   const error = counts?.error ? `<span class="project-count-badge chat-branch-error" title="${esc(t('出错'))}">${icon('alert')}<span class="project-badge-value">${counts.error}</span></span>` : '';
-  return `${origin}${counts?`<span class="chat-branch-badges" aria-label="${esc(t('子对话状态'))}">${error}${projectActivityBadges({...counts,unreadIds})}</span>`:''}`;
+  const badges = counts ? error + projectActivityBadges({...counts,unreadIds}) : '';
+  return `${counts ? `<span class="chat-branch-badges" aria-label="${esc(t('子对话状态'))}">${badges}</span>` : ''}${origin}`;
 }
 
 function chatRow(chat, branch = null) {
@@ -3508,7 +3512,7 @@ function renderChatFolderTree(keys, parent, chatsInProject, depth = 0, projectId
   const children = paths.filter(path => path.startsWith(parent ? parent + '/' : '') && !path.slice(parent ? parent.length + 1 : 0).includes('/'));
   return children.map((folder, index) => {
     const key = chatFolderKey(projectId, folder), name = folder.split('/').pop();
-    const items = activityOrder(chatsInProject.filter(chat => chat.folder === folder));
+    const items = chatsInProject.filter(chat => chat.folder === folder);
     const activity = activitySummary(chatsInProject.filter(chat=>chat.folder===folder || chat.folder.startsWith(folder+'/'))), open = chatFolderSet(entry).has(key);
     return ui`<section class="chat-folder-section" style="--folder-depth:${depth}" data-drop-folder="${esc(folder)}" data-project-id="${esc(projectId)}"><div class="section-head chat-folder-head ${activity.className} ${state.selectedChatFolder === key ? 'selected' : ''}" data-chat-folder-toggle="${esc(key)}" tabindex="0" title="${activity.title}">${folderDisclosure(open,'toggle-chat-folder',key,name)}<span class="row-label"><span class="row-name">${esc(name)}</span>${structureCounts(activity,items.length)}</span><span class="folder-head-actions">${folderMoveButtons('chat', key, index > 0, index < children.length - 1)}</span></div>${open ? renderChatFolderTree(keys,folder,chatsInProject,depth + 1,projectId,entry,branches) + (branches ? renderChatBranches(branches.get(folder)||[],structureBranchView(projectId,entry,folder),renderStructureBranchRow,folder) : items.map(chat => chatRow(chat)).join('')) : ''}</section>`;
   }).join('');
@@ -3517,33 +3521,38 @@ function renderChatFolderTree(keys, parent, chatsInProject, depth = 0, projectId
 function projectChatList(projectId = state.projectId, entry = 'normal') {
   const project = projects.find(project => project.id === projectId);
   if (!project) return ui`<div class="empty-state">${state.sourceState === 'Updating' ? t('正在读取 Codex 数据…') : t('没有可用项目')}</div>`;
-  const rows = projectChats(projectId);
-  const active = rows.filter(chat => !effectiveReasons(chat).length);
-  let branches=null;
+  const active = projectChats(projectId).filter(chat => !effectiveReasons(chat).length)
+    .sort((a,b)=>structureChatUpdatedAt(b)-structureChatUpdatedAt(a)||(a.manualOrder??0)-(b.manualOrder??0));
+  let branches=null, nodes=null;
   if (state.chatParents.size) {
-    const {roots,nodes}=chatForest(activityOrder(active),state.chatParents);
-    if (roots.length!==nodes.size) { summarizeChatBranches(roots); branches=chatFolderRoots(roots); }
+    const tree=chatForest(active,state.chatParents);
+    if (tree.roots.length!==tree.nodes.size) {
+      nodes=tree.nodes;
+      summarizeChatBranches(tree.roots,compareStructureBranches,structureChatUpdatedAt);
+      branches=chatFolderRoots(tree.roots,compareStructureBranches);
+    }
   }
-  const priorityChats = pinFirst(activityOrder(active.filter(chat => chatPinned(chat) || chatStarred(chat))), chatPinned);
+  const updatedAt = chat => nodes?.get(chat.id)?.updatedAt ?? structureChatUpdatedAt(chat);
+  const priorityChats = pinFirst(active.filter(chat => chatPinned(chat) || chatStarred(chat)).sort((a,b)=>updatedAt(b)-updatedAt(a)), chatPinned);
   const folderKeys = [...state.localChatFolders].filter(key => key.startsWith(ui`${project.id}${CHAT_FOLDER_SEPARATOR}`));
   const activeFolderKeys = folderKeys.filter(key => !state.recycledChatFolders.has(key));
   const folderSections = renderChatFolderTree(activeFolderKeys,'',active,0,project.id,entry,branches);
-  const ungrouped = activityOrder(active.filter(c => !c.folder));
-  const pinFolder = chatPriorityFolderMarkup(project.id, priorityChats,entry);
+  const ungrouped = active.filter(c => !c.folder);
+  const pinFolder = chatPriorityFolderMarkup(project.id, priorityChats,entry,updatedAt);
   let html = ui`${pinFolder}${folderSections}${branches ? renderChatBranches(branches.get('')||[],structureBranchView(project.id,entry,''),renderStructureBranchRow,'') : ungrouped.map(chat=>chatRow(chat)).join('')}`;
   if (!active.length && !activeFolderKeys.length) html = ui`<div class="empty-state">${t('暂无对话')}</div>`;
   return html;
 }
 
-function chatPriorityFolderMarkup(projectId, items, entry = 'normal') {
+function chatPriorityFolderMarkup(projectId, items, entry = 'normal', updatedAt = structureChatUpdatedAt) {
   if (!items.length) return '';
   const key = autoChatPinKey(projectId), open = chatFolderSet(entry).has(key);
   const activity = activitySummary(items);
   let rows = '';
   if (open) {
-    const {roots,nodes}=chatForest(activityOrder(items),state.chatParents);
+    const {roots,nodes}=chatForest(items,state.chatParents);
     if (roots.length!==nodes.size) {
-      summarizeChatBranches(roots);
+      summarizeChatBranches(roots,compareStructureBranches,updatedAt);
       rows=renderChatBranches(roots,structureBranchView(projectId,entry,null),renderStructureBranchRow);
     } else rows=items.map(chat=>chatRow(chat)).join('');
   }
@@ -3696,7 +3705,7 @@ function globalChatRow(chat, linkProject = false, pinned = false, branch = null)
   const arrow=branch?.node.children.length?chatBranchDisclosure(branch):'';
   const model=linkProject?chatModelMarkup(chat):'';
   return ui`<div class="chat-row global-chat-row without-type ${pinned?'recent-pinned-chat':''} ${state.showDateBars ? 'with-date-bar' : ''} ${chat.attentionAt && !chat.waitingForInput ? 'needs-attention' : ''} ${selected ? 'selected' : ''} ${preview ? "with-preview" : ""}" data-chat="${chat.id}" ${state.chatParents.has(chat.id)?'data-child-chat':''} ${chatBranchAttributes(branch)} ${customDrag} ${issue ? ui`data-diagnostic-chat="${chat.id}"` : ''} tabindex="0" aria-selected="${selected}">
-    ${linkProject?`<span class="recent-tree-slot">${arrow}</span><span class="recent-work-lead">${inlineWork?'':lead}</span>`:lead}${linkProject?projectCell:''}${!linkProject&&state.showDateBars ? chatStatusBar(chat) : ''}${linkProject?'':projectCell}<div class="chat-title-line">${inlineWork?`<span class="recent-branch-work">${lead}</span>`:linkProject?'':chatBranchDisclosure(branch)}${chat.sourceArchived ? codexActionButton(chat, 'archive') : ''}${linkProject&&state.showDateBars?chatStatusBar(chat):''}${chatTitleMarkup(chat,linkProject)}${chatBranchDetails(branch,linkProject)}${model}</div>${preview}
+    ${linkProject?`<span class="recent-tree-slot">${arrow}</span><span class="recent-work-lead">${inlineWork?'':lead}</span>`:lead}${linkProject?projectCell:''}${!linkProject&&state.showDateBars ? chatStatusBar(chat) : ''}${linkProject?'':projectCell}<div class="chat-title-line">${inlineWork?`<span class="recent-branch-work">${lead}</span>`:linkProject?'':chatBranchDisclosure(branch)}${chat.sourceArchived ? codexActionButton(chat, 'archive') : ''}${linkProject&&state.showDateBars?chatStatusBar(chat):''}${chatTitleMarkup(chat,linkProject)}${chatBranchDetails(branch)}${model}</div>${preview}
   </div>`;
 }
 
@@ -3830,7 +3839,7 @@ function updateMainPanels(layout, content, background, scopes) {
   return true;
 }
 const chatVisualKey = ({executionMs,generation,metricsRevision,usageSourceRevision,rolloutPath,...chat}) => JSON.stringify(chat);
-const chatStructureKey = chat => JSON.stringify([chat.projectId,chat.folder,chat.title,chat.lastUserMessageAt,chat.lastInputAt,chat.codexPinned,chat.starred,effectiveReasons(chat)]);
+const chatStructureKey = chat => JSON.stringify([chat.projectId,chat.folder,chat.title,structureChatUpdatedAt(chat),chat.codexPinned,chat.starred,effectiveReasons(chat)]);
 function patchActivityHeader(row,activity,count) {
   const wanted=new Set(activity.className.split(/\s+/).filter(Boolean));
   for(const name of ['has-working','needs-attention','activity-recent','activity-aging','activity-old'])row.classList.toggle(name,wanted.has(name));
@@ -6501,20 +6510,31 @@ function moveCustomChat(field, id, targetId, mode, pinned = false) {
   return true;
 }
 function customChatDropTarget(point) {
+  if (!Number.isFinite(point.clientY)) return null;
+  const {field,id,pinned,element:source}=draggedCustomChat;
+  const recent=field==='recentChatSort' && !pinned;
   let element = point.target?.closest?.('[data-chat-sort-field]');
-  if (!element || element.dataset.chatSortField !== draggedCustomChat.field || element.dataset.chat === draggedCustomChat.id || !Number.isFinite(point.clientY)) return null;
-  if(Boolean(element.closest('[data-recent-pin-list]'))!==Boolean(draggedCustomChat.pinned))return null;
-  const recent=draggedCustomChat.field==='recentChatSort' && !draggedCustomChat.pinned;
-  const source=draggedCustomChat.element, depth=Number(source?.dataset.chatDepth || 0);
+  if (!element && recent && state.recentProjectMode==='groups') {
+    const group=point.target?.closest?.('.recent-project-group');
+    if (group && group===source?.parentElement) {
+      const heading=group.querySelector(':scope > .recent-project-heading[aria-expanded="true"]');
+      const first=group.querySelector(':scope > [data-chat-sort-field]');
+      if (heading && first && point.clientY>=heading.getBoundingClientRect().bottom-8
+        && point.clientY<first.getBoundingClientRect().top) element=first;
+    }
+  }
+  if (!element || element.dataset.chatSortField !== field || element.dataset.chat === id) return null;
+  if(Boolean(element.closest('[data-recent-pin-list]'))!==Boolean(pinned))return null;
+  const depth=Number(source?.dataset.chatDepth || 0);
   if (recent && element.dataset.chatDepth!==undefined) {
     while (Number(element?.dataset.chatDepth)>depth) element=element.previousElementSibling;
     if (!element?.dataset.chat || Number(element.dataset.chatDepth)!==depth) return null;
   }
-  if (recent && (element.dataset.chat===draggedCustomChat.id
-    || state.chatParents.get(element.dataset.chat)!==state.chatParents.get(draggedCustomChat.id)
+  if (recent && (element.dataset.chat===id
+    || state.chatParents.get(element.dataset.chat)!==state.chatParents.get(id)
     || element.dataset.chatDisplayParent!==source?.dataset.chatDisplayParent)) return null;
-  const projectSort = draggedCustomChat.pinned?'off':recent ? (['groups','blocks'].includes(state.recentProjectMode)?'grouped':'off') : state.dynamicProjectSort;
-  if (projectSort !== 'off' && chats.find(chat=>chat.id===element.dataset.chat)?.projectId !== chats.find(chat=>chat.id===draggedCustomChat.id)?.projectId) return null;
+  const projectSort = pinned?'off':recent ? (['groups','blocks'].includes(state.recentProjectMode)?'grouped':'off') : state.dynamicProjectSort;
+  if (projectSort !== 'off' && chats.find(chat=>chat.id===element.dataset.chat)?.projectId !== chats.find(chat=>chat.id===id)?.projectId) return null;
   let last=element;
   if (recent) while (Number(last.nextElementSibling?.dataset.chatDepth)>depth) last=last.nextElementSibling;
   const rect=element.getBoundingClientRect(), bottom=last===element?rect.bottom:last.getBoundingClientRect().bottom;

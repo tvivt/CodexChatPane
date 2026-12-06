@@ -62,7 +62,7 @@ export function chatForest(rows, parents) {
   return {roots,nodes};
 }
 
-export function chatFolderRoots(roots) {
+export function chatFolderRoots(roots, compare = (a,b)=>a.order-b.order) {
   const folders = new Map(), active = new Map();
   const pending = roots.map(node=>[node,false]).reverse();
   while (pending.length) {
@@ -77,7 +77,7 @@ export function chatFolderRoots(roots) {
     pending.push([node,true]);
     for (let i=node.children.length-1;i>=0;i--) pending.push([node.children[i],false]);
   }
-  for (const entries of folders.values()) entries.sort((a,b)=>a.order-b.order);
+  for (const entries of folders.values()) entries.sort(compare);
   return folders;
 }
 

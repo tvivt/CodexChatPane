@@ -45,7 +45,7 @@ Chat titles observe both `threads.name` (falling back to `title`) and `session_i
 ## 5. Sorting and status
 
 - The initial MCP consent dialog first highlights that the app icon appears only in the system tray, not on the taskbar, then explains MCP actions in the same dialog.
-- Recent activity and All chats save their own status or manual order, project layout, and filters. Siblings in Projects and Chats use the latest confirmed input time.
+- Recent activity and All chats save their own status or manual order, project layout, and filters. At each level in Projects and Chats, branches are ordered by the most recent update anywhere in that branch.
 - Chat status can include unread, working, completed, failed, interrupted, and no-response diagnostics.
 - Project and chat pins come from Codex.
 - Recent activity normally follows the selected day range. A chat may be set to always include or exclude through the context menu; the Activity rules dialog lists both overrides and can restore automatic behavior. Include uses a solid purple bar; exclude uses a striped purple bar.
