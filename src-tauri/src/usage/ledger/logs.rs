@@ -172,7 +172,8 @@ fn import_shared(home: &Path, before: Option<i64>, identity: &str) -> Result<(),
     let mut db = database(home)?;
     let tx = db.transaction().map_err(|e| e.to_string())?;
     tx.execute("INSERT INTO quota_log_range VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET start=MIN(start,excluded.start)", [from]).map_err(|e| e.to_string())?;
-    tx.execute("INSERT OR IGNORE INTO quota_log_months VALUES(?1)", [from]).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR IGNORE INTO quota_log_months VALUES(?1)", [from])
+        .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -418,45 +419,94 @@ mod tests {
     #[test]
     fn startup_notices_replay_observed_offline_resets_once() {
         use super::super::{catch_up_notices, mark_notices_seen, notices, start_notice_tracking};
-        let dir=fixture();
-        let home=dir.path();
-        let db=crate::usage::database(home).unwrap();
-        let record=|date:&str,used:f64,deadline:&str| {
-            let mut value=quota("offline",date,used,deadline)["payload"]["rate_limits"].clone();
-            value["account_id"]=json!("account");
-            db.execute("INSERT INTO quota_samples(at,until,account,data) VALUES(?1,?1,'account',?2)",params![at(date),value.to_string()]).unwrap();
+        let dir = fixture();
+        let home = dir.path();
+        let db = crate::usage::database(home).unwrap();
+        let record = |date: &str, used: f64, deadline: &str| {
+            let mut value =
+                quota("offline", date, used, deadline)["payload"]["rate_limits"].clone();
+            value["account_id"] = json!("account");
+            db.execute(
+                "INSERT INTO quota_samples(at,until,account,data) VALUES(?1,?1,'account',?2)",
+                params![at(date), value.to_string()],
+            )
+            .unwrap();
         };
-        record("2026-10-05T23:40:00Z",65.0,"2026-10-06T00:00:00Z");
-        record("2026-10-05T23:59:25Z",70.0,"2026-10-06T00:00:00Z");
-        start_notice_tracking(home,"account").unwrap();
-        record("2026-10-13T00:02:00Z",4.0,"2026-10-20T00:00:00Z");
-        assert!(notices(home).unwrap().cycles.len()<=1,"elapsed dates alone do not create one event per period");
-        log(home,"offline","user","2026-10-06T00:00:00Z",vec![
-            json!({"type":"session_meta","payload":{"id":"offline","creator_account_id":"account"}}),
-            quota("offline","2026-10-06T00:00:00Z",2.0,"2026-10-13T00:00:00Z"),
-            quota("offline","2026-10-12T23:59:45Z",80.0,"2026-10-13T00:00:00Z"),
-            quota("offline","2026-10-13T00:00:09Z",1.0,"2026-10-20T00:00:00Z"),
-        ]);
+        record("2026-10-05T23:40:00Z", 65.0, "2026-10-06T00:00:00Z");
+        record("2026-10-05T23:59:25Z", 70.0, "2026-10-06T00:00:00Z");
+        start_notice_tracking(home, "account").unwrap();
+        record("2026-10-13T00:02:00Z", 4.0, "2026-10-20T00:00:00Z");
+        assert!(
+            notices(home).unwrap().cycles.len() <= 1,
+            "elapsed dates alone do not create one event per period"
+        );
+        log(
+            home,
+            "offline",
+            "user",
+            "2026-10-06T00:00:00Z",
+            vec![
+                json!({"type":"session_meta","payload":{"id":"offline","creator_account_id":"account"}}),
+                quota(
+                    "offline",
+                    "2026-10-06T00:00:00Z",
+                    2.0,
+                    "2026-10-13T00:00:00Z",
+                ),
+                quota(
+                    "offline",
+                    "2026-10-12T23:59:45Z",
+                    80.0,
+                    "2026-10-13T00:00:00Z",
+                ),
+                quota(
+                    "offline",
+                    "2026-10-13T00:00:09Z",
+                    1.0,
+                    "2026-10-20T00:00:00Z",
+                ),
+            ],
+        );
         catch_up_notices(home).unwrap();
-        let listing=notices(home).unwrap();
-        let current=listing.current.as_ref().expect("current W period is separately available for browsing");
-        assert_eq!(current.minutes,10080);
+        let listing = notices(home).unwrap();
+        let current = listing
+            .current
+            .as_ref()
+            .expect("current W period is separately available for browsing");
+        assert_eq!(current.minutes, 10080);
         assert!(current.ended_at.is_none());
         assert!(current.started_at.is_some());
         assert!(serde_json::to_value(&listing).unwrap()["current"]["endedAt"].is_null());
-        let events=listing.cycles;
-        assert_eq!(events.iter().map(|c|c.ended_at.unwrap()).collect::<Vec<_>>(),vec![at("2026-10-13T00:00:00Z"),at("2026-10-06T00:00:00Z")]);
-        assert!(events.iter().all(|c|!c.acknowledged&&c.reset_type.as_deref()==Some("natural")));
-        let ids:Vec<_>=events.iter().map(|c| c.notice_id.clone().unwrap()).collect();
-        mark_notices_seen(home,"account",&ids).unwrap();
+        let events = listing.cycles;
+        assert_eq!(
+            events
+                .iter()
+                .map(|c| c.ended_at.unwrap())
+                .collect::<Vec<_>>(),
+            vec![at("2026-10-13T00:00:00Z"), at("2026-10-06T00:00:00Z")]
+        );
+        assert!(events
+            .iter()
+            .all(|c| !c.acknowledged && c.reset_type.as_deref() == Some("natural")));
+        let ids: Vec<_> = events
+            .iter()
+            .map(|c| c.notice_id.clone().unwrap())
+            .collect();
+        mark_notices_seen(home, "account", &ids).unwrap();
         catch_up_notices(home).unwrap();
-        let again=notices(home).unwrap().cycles;
-        assert_eq!(again.iter().map(|c| c.notice_id.clone().unwrap()).collect::<Vec<_>>(),ids);
-        assert!(again.iter().all(|c|c.acknowledged));
-        context::confirm(home,Some("another")).unwrap();
-        let other=notices(home).unwrap();
-        assert!(other.cycles.is_empty()&&other.current.is_none());
-        assert!(mark_notices_seen(home,"account",&ids).is_err());
+        let again = notices(home).unwrap().cycles;
+        assert_eq!(
+            again
+                .iter()
+                .map(|c| c.notice_id.clone().unwrap())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert!(again.iter().all(|c| c.acknowledged));
+        context::confirm(home, Some("another")).unwrap();
+        let other = notices(home).unwrap();
+        assert!(other.cycles.is_empty() && other.current.is_none());
+        assert!(mark_notices_seen(home, "account", &ids).is_err());
     }
     #[test]
     fn compressed_history_is_cached_and_period_tokens_exclude_inherited_and_duplicate_requests() {

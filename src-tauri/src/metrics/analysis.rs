@@ -114,13 +114,15 @@ fn record(line: &str) -> Result<Option<Value>, serde_json::Error> {
     if head.kind == "compacted" {
         return serde_json::to_value(head).map(Some);
     }
-    let boundary = matches!(event, "task_started" | "task_complete" | "turn_aborted" | "item_started")
-        || head
-            .payload
-            .phase
-            .as_deref()
-            .or(head.payload.channel.as_deref())
-            == Some("final")
+    let boundary = matches!(
+        event,
+        "task_started" | "task_complete" | "turn_aborted" | "item_started"
+    ) || head
+        .payload
+        .phase
+        .as_deref()
+        .or(head.payload.channel.as_deref())
+        == Some("final")
         || head
             .payload
             .item

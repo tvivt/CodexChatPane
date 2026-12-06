@@ -124,42 +124,91 @@ pub fn catch_up_notices(home: &Path) -> Result<(), String> {
     let account = super::context::account(home)?;
     let identity = super::context::identity(home)?;
     let db = database(home)?;
-    let from: i64 = db.query_row("SELECT through FROM quota_notice_scan WHERE account=?1", [&account], |row| row.get(0))
-        .map_err(|e|e.to_string())?;
+    let from: i64 = db
+        .query_row(
+            "SELECT through FROM quota_notice_scan WHERE account=?1",
+            [&account],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     let to = now();
     if from < to && logs::index_range(home, from, to, &identity)? {
-        if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
-        db.execute("UPDATE quota_notice_scan SET through=MAX(through,?2) WHERE account=?1",params![account,to])
-            .map_err(|e|e.to_string())?;
+        if super::context::identity(home)? != identity {
+            return Err("账号或日志来源已切换".into());
+        }
+        db.execute(
+            "UPDATE quota_notice_scan SET through=MAX(through,?2) WHERE account=?1",
+            params![account, to],
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 pub fn notices(home: &Path) -> Result<Notices, String> {
-    let Ok(account) = super::context::account(home) else { return Ok(Notices { account: None, cycles: vec![], current: None }); };
+    let Ok(account) = super::context::account(home) else {
+        return Ok(Notices {
+            account: None,
+            cycles: vec![],
+            current: None,
+        });
+    };
     let identity = super::context::identity(home)?;
-    let started = database(home)?.query_row("SELECT EXISTS(SELECT 1 FROM quota_notice_scan WHERE account=?1)",[&account],|row|row.get::<_,bool>(0))
-        .map_err(|e|e.to_string())?;
-    let history = if started { history_cached(home, true, true)?.cycles } else { vec![] };
-    let current = history.iter().filter(|cycle|cycle.minutes==10080 && cycle.ended_at.is_none())
-        .max_by_key(|cycle|cycle.observed_start).cloned();
-    let cycles = history.into_iter().filter(|cycle| {
-        cycle.ended_at.is_some() && matches!(cycle.reset_type.as_deref(), Some("early"|"natural"|"natural_pending"|"card"))
-    }).collect();
-    if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
-    Ok(Notices { account: Some(account), cycles, current })
+    let started = database(home)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM quota_notice_scan WHERE account=?1)",
+            [&account],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let history = if started {
+        history_cached(home, true, true)?.cycles
+    } else {
+        vec![]
+    };
+    let current = history
+        .iter()
+        .filter(|cycle| cycle.minutes == 10080 && cycle.ended_at.is_none())
+        .max_by_key(|cycle| cycle.observed_start)
+        .cloned();
+    let cycles = history
+        .into_iter()
+        .filter(|cycle| {
+            cycle.ended_at.is_some()
+                && matches!(
+                    cycle.reset_type.as_deref(),
+                    Some("early" | "natural" | "natural_pending" | "card")
+                )
+        })
+        .collect();
+    if super::context::identity(home)? != identity {
+        return Err("账号或日志来源已切换".into());
+    }
+    Ok(Notices {
+        account: Some(account),
+        cycles,
+        current,
+    })
 }
 
 pub fn mark_notices_seen(home: &Path, account: &str, ids: &[String]) -> Result<(), String> {
-    if super::context::account(home)? != account || ids.iter().any(|id|id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_digit()||b==b'-')) {
+    if super::context::account(home)? != account
+        || ids.iter().any(|id| {
+            id.is_empty() || id.len() > 100 || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+    {
         return Err("额度通知账号或 ID 无效".into());
     }
-    let mut db=database(home)?;
-    let tx=db.transaction().map_err(|e|e.to_string())?;
+    let mut db = database(home)?;
+    let tx = db.transaction().map_err(|e| e.to_string())?;
     for id in ids {
-        tx.execute("INSERT OR IGNORE INTO quota_notice_seen VALUES(?1,?2)",params![account,id]).map_err(|e|e.to_string())?;
+        tx.execute(
+            "INSERT OR IGNORE INTO quota_notice_seen VALUES(?1,?2)",
+            params![account, id],
+        )
+        .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e|e.to_string())
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<History, String> {
@@ -178,7 +227,15 @@ fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<Hist
         None
     };
     let ack: i64 = db
-        .query_row(if notices {"SELECT (SELECT COUNT(*) FROM quota_ack)+(SELECT COUNT(*) FROM quota_notice_seen)"} else {"SELECT COUNT(*) FROM quota_ack"}, [], |r| r.get(0))
+        .query_row(
+            if notices {
+                "SELECT (SELECT COUNT(*) FROM quota_ack)+(SELECT COUNT(*) FROM quota_notice_seen)"
+            } else {
+                "SELECT COUNT(*) FROM quota_ack"
+            },
+            [],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let cutoff = logs
         .as_ref()
@@ -240,7 +297,11 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let account = if notices { Some(super::context::account(home)?) } else { super::context::account(home).ok().or(account) };
+    let account = if notices {
+        Some(super::context::account(home)?)
+    } else {
+        super::context::account(home).ok().or(account)
+    };
     let mut samples = vec![];
     if let Some(account) = &account {
         let mut statement = db
@@ -306,7 +367,7 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         recognizer::resolve(
             &db,
             account,
-            &format!("{identity}|{}",if notices {"notices"} else {"history"}),
+            &format!("{identity}|{}", if notices { "notices" } else { "history" }),
             &samples,
             Some(&live),
             &cards,
@@ -319,11 +380,21 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         warnings.push("额度账号未知，观察不能证明跨账号周期连续".into());
     }
     let mut cycles = resolved.cycles();
-    let notice_floor: Option<i64> = if notices { db.query_row("SELECT since FROM quota_notice_scan WHERE account=?1",[account],|row|row.get(0)).optional().map_err(|e|e.to_string())? } else { None };
+    let notice_floor: Option<i64> = if notices {
+        db.query_row(
+            "SELECT since FROM quota_notice_scan WHERE account=?1",
+            [account],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
     let seen_sql = "SELECT EXISTS(SELECT 1 FROM quota_notice_seen WHERE account=?2 AND (event_id=?1 OR event_id IN (SELECT old_id FROM quota_event_alias WHERE account=?2 AND minutes=?3 AND event_id=?1)))";
     for cycle in &mut cycles {
         cycle.incomplete |= account == "unknown";
-        let historical=cycle.acknowledged || recognizer::historical(&resolved,cycle);
+        let historical = cycle.acknowledged || recognizer::historical(&resolved, cycle);
         cycle.acknowledged = historical && (!notices || cycle.boundary_to.or(cycle.ended_at).zip(notice_floor).is_some_and(|(detected,floor)|detected<=floor))
             || db
                 .query_row(
@@ -333,7 +404,17 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
                 )
                 .map_err(|e| e.to_string())?;
         if notices && !cycle.acknowledged {
-            cycle.acknowledged = db.query_row(seen_sql,params![cycle.notice_id.as_ref().unwrap_or(&cycle.id),account,cycle.minutes],|r|r.get(0)).map_err(|e|e.to_string())?;
+            cycle.acknowledged = db
+                .query_row(
+                    seen_sql,
+                    params![
+                        cycle.notice_id.as_ref().unwrap_or(&cycle.id),
+                        account,
+                        cycle.minutes
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(History {

@@ -157,7 +157,7 @@ pub(crate) async fn show_codex_radar(
         }
         builder.build().map_err(|e| e.to_string())?
     };
-    crate::window_attach::hide_taskbar(&popup,&app.state::<crate::diagnostics::Logger>());
+    crate::window_attach::hide_taskbar(&popup, &app.state::<crate::diagnostics::Logger>());
     popup
         .set_size(tauri::PhysicalSize::new(bounds.2, bounds.3))
         .map_err(|e| e.to_string())?;
@@ -301,17 +301,13 @@ pub(crate) fn read_https(url: &str, accept: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let output = command
-        .output()
-        .map_err(|_| "HTTPS reader unavailable")?;
+    let output = command.output().map_err(|_| "HTTPS reader unavailable")?;
     if output.stdout.len() > 1_048_580 {
         return Err("HTTPS response too large".into());
     }
     let text =
         std::str::from_utf8(&output.stdout).map_err(|_| "Invalid HTTPS response encoding")?;
-    let (body, status) = text
-        .rsplit_once('\n')
-        .ok_or("Invalid HTTPS response")?;
+    let (body, status) = text.rsplit_once('\n').ok_or("Invalid HTTPS response")?;
     if !output.status.success() || status != "200" {
         return Err(format!("HTTP {status} (curl {:?})", output.status.code()));
     }
@@ -344,10 +340,16 @@ mod tests {
         let first = state.request(true);
         assert!(state.should_show(first));
         state.request(false);
-        assert!(!state.should_show(first), "a delayed open cannot undo a close");
+        assert!(
+            !state.should_show(first),
+            "a delayed open cannot undo a close"
+        );
         let next = state.request(true);
         assert!(!state.should_show(first));
-        assert!(state.should_show(next), "the first click after close can reopen");
+        assert!(
+            state.should_show(next),
+            "the first click after close can reopen"
+        );
         let (x, y, w, h) = popup_bounds((130.0, 10.0, 40.0), (0, 0, 1920, 1040), 1.0);
         assert_eq!(x, 130);
         assert_eq!(y, 40);

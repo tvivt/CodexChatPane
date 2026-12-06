@@ -173,7 +173,11 @@ impl State {
         }
         // Old-window observations can lag a second-resolution timer start by a few milliseconds.
         let after = &points[points.partition_point(|point| point.at <= event.before.at)..];
-        let lower = event.before.at.saturating_sub(FIXED_MS).max(previous.unwrap_or(i64::MIN));
+        let lower = event
+            .before
+            .at
+            .saturating_sub(FIXED_MS)
+            .max(previous.unwrap_or(i64::MIN));
         let next_start = Self::first_use(after, event.minutes, Some(lower), next);
         let confirmed = next_start.map_or(event.after.at, |at| at.min(event.after.at));
         let stable_old = event.before.deadline.is_some_and(|deadline| {
@@ -402,12 +406,15 @@ impl State {
                 let inferred = Self::first_use(rows, minutes, lower, upper);
                 let known = previous
                     .iter()
-                    .find(|c| c.id == id && c.minutes == minutes && c.start_reset_type.as_deref() != Some("plan_changed"))
+                    .find(|c| {
+                        c.id == id
+                            && c.minutes == minutes
+                            && c.start_reset_type.as_deref() != Some("plan_changed")
+                    })
                     .and_then(|c| c.started_at);
                 known
                     .filter(|old| {
-                        lower.is_none_or(|at| *old >= at)
-                            && upper.is_none_or(|at| *old < at)
+                        lower.is_none_or(|at| *old >= at) && upper.is_none_or(|at| *old < at)
                     })
                     .or(inferred)
             };

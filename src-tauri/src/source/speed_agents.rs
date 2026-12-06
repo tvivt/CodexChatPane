@@ -148,7 +148,10 @@ pub(super) fn refresh(
 ) -> bool {
     let history = &snapshot.history_summaries;
     let floor = snapshot.backend.map(|(_, floor)| floor);
-    let corrected = snapshot.backend_observation.as_ref().and_then(backend_trace::Observation::recheck_starts);
+    let corrected = snapshot
+        .backend_observation
+        .as_ref()
+        .and_then(backend_trace::Observation::recheck_starts);
     let mut updated = false;
     let mut activities = HashMap::new();
     for agent in &mut snapshot.agent_catalog {
@@ -171,15 +174,28 @@ pub(super) fn refresh(
                 || history_changes
                     .is_some_and(|ids| ids.contains(owner) || ids.contains(&agent.id)));
         let candidate = agent.activity.working
-            || projected.as_ref().is_some_and(|turn| turn.working || turn.needs_backend_confirmation(floor))
+            || projected
+                .as_ref()
+                .is_some_and(|turn| turn.working || turn.needs_backend_confirmation(floor))
             || summary.is_none() && recent;
-        let expired = agent.activity.working && cutoff.is_some_and(|at| agent.activity.execution_started_at
-            .is_none_or(|start| start < seconds_or_millis(at)));
+        let expired = agent.activity.working
+            && cutoff.is_some_and(|at| {
+                agent
+                    .activity
+                    .execution_started_at
+                    .is_none_or(|start| start < seconds_or_millis(at))
+            });
         let recheck = cutoff.is_some() && agent.activity.unverified_work;
         let repair = corrected.as_ref().is_some_and(|range| {
-            summary.as_ref().is_some_and(|row| summary_starts_in(row, range))
-                || agent.activity.turn_started_at.is_some_and(|start| range.contains(&start))
-                    && agent.activity.turn_ended_at.is_none() && !agent.activity.finished()
+            summary
+                .as_ref()
+                .is_some_and(|row| summary_starts_in(row, range))
+                || agent
+                    .activity
+                    .turn_started_at
+                    .is_some_and(|start| range.contains(&start))
+                    && agent.activity.turn_ended_at.is_none()
+                    && !agent.activity.finished()
         });
         if !(explicit || expired || recheck || repair || (changed || initial) && candidate) {
             continue;
@@ -199,7 +215,12 @@ pub(super) fn refresh(
             }
             activities.insert(agent.id.clone(), turn);
         }
-        let read = rollout::read_rollout_for_refresh(&agent.path, cutoff, &agent.id, &mut snapshot.refresh_reads);
+        let read = rollout::read_rollout_for_refresh(
+            &agent.path,
+            cutoff,
+            &agent.id,
+            &mut snapshot.refresh_reads,
+        );
         if let Ok(Some(activity)) = read {
             merge_rollout_activity(&mut activities, &agent.id, activity, summary.as_ref());
         }

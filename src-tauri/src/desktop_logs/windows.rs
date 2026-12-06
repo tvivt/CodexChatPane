@@ -122,7 +122,9 @@ struct Close(Handle);
 impl Close {
     fn open(pid: u32, step: &'static str) -> Result<Self, ProbeFailure> {
         let handle = unsafe { OpenProcess(0x1000, 0, pid) };
-        if handle.is_null() { return Err(ProbeFailure::win32(step).for_pid(pid)); }
+        if handle.is_null() {
+            return Err(ProbeFailure::win32(step).for_pid(pid));
+        }
         Ok(Self(handle))
     }
 
@@ -164,7 +166,9 @@ impl Close {
     }
 
     fn is_app_server(&self, pid: u32) -> Result<bool, ProbeFailure> {
-        let line = self.command_line().map_err(|failure| failure.for_pid(pid))?;
+        let line = self
+            .command_line()
+            .map_err(|failure| failure.for_pid(pid))?;
         let mut count = 0;
         let argv = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
         if argv.is_null() {
@@ -218,7 +222,11 @@ impl Close {
         let invalid = ProbeFailure::at("app_server_role_data_invalid");
         let header = std::mem::size_of::<UnicodeString>();
         if !(header..=131_072).contains(&(needed as usize)) {
-            return Err(if rc < 0 && needed == 0 { status(rc) } else { invalid });
+            return Err(if rc < 0 && needed == 0 {
+                status(rc)
+            } else {
+                invalid
+            });
         }
         let mut buffer = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
         let rc = unsafe {
@@ -234,13 +242,17 @@ impl Close {
             return Err(status(rc));
         }
         let text = unsafe { &*buffer.as_ptr().cast::<UnicodeString>() };
-        let offset = (text.text as usize).checked_sub(buffer.as_ptr() as usize).ok_or(invalid)?;
+        let offset = (text.text as usize)
+            .checked_sub(buffer.as_ptr() as usize)
+            .ok_or(invalid)?;
         let length = text.length as usize;
         if offset < header
             || offset % 2 != 0
             || length == 0
             || length % 2 != 0
-            || offset.checked_add(length).is_none_or(|end| end > needed as usize)
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > needed as usize)
         {
             return Err(invalid);
         }
@@ -302,7 +314,11 @@ fn processes() -> Result<ProcessTable, ProbeFailure> {
     }
     const ERROR_NO_MORE_FILES: i32 = 18;
     let failure = ProbeFailure::win32("process_enumeration");
-    if failure.system == Some(("win32", ERROR_NO_MORE_FILES)) { Ok(rows) } else { Err(failure) }
+    if failure.system == Some(("win32", ERROR_NO_MORE_FILES)) {
+        Ok(rows)
+    } else {
+        Err(failure)
+    }
 }
 
 fn desktop_name(name: &str) -> bool {
@@ -348,7 +364,11 @@ fn log_path(local: &Path, family: Option<&OsString>) -> PathBuf {
     local.join("Codex/Logs")
 }
 
-fn process_source(pid: u32, local: &Path, expected_start: Option<i64>) -> Result<Source, ProbeFailure> {
+fn process_source(
+    pid: u32,
+    local: &Path,
+    expected_start: Option<i64>,
+) -> Result<Source, ProbeFailure> {
     let handle = Close::open(pid, "desktop_open")?;
     let started_ms = handle.started_ms(pid, "desktop_started")?;
     if expected_start.is_some_and(|expected| expected != started_ms) {
@@ -361,10 +381,12 @@ fn process_source(pid: u32, local: &Path, expected_start: Option<i64>) -> Result
             &name[..length.saturating_sub(1) as usize],
         )),
         15700 => None, // APPMODEL_ERROR_NO_PACKAGE
-        code => return Err(ProbeFailure {
-            system: Some(("win32", code)),
-            ..ProbeFailure::at("desktop_package").for_pid(pid)
-        }),
+        code => {
+            return Err(ProbeFailure {
+                system: Some(("win32", code)),
+                ..ProbeFailure::at("desktop_package").for_pid(pid)
+            })
+        }
     };
     Ok(Source {
         root: log_path(local, family.as_ref()),
@@ -374,12 +396,15 @@ fn process_source(pid: u32, local: &Path, expected_start: Option<i64>) -> Result
 }
 
 pub(super) fn locate(pipe_owner: Option<u32>) -> Result<Source, String> {
-    processes().and_then(|rows| locate_in(&rows, pipe_owner)).map_err(|failure| failure.to_string())
+    processes()
+        .and_then(|rows| locate_in(&rows, pipe_owner))
+        .map_err(|failure| failure.to_string())
 }
 
 pub(super) fn locate_bound(desktop: DesktopInstance) -> Result<Source, String> {
     let local = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("local_appdata_missing")?);
-    process_source(desktop.pid, &local, Some(desktop.started_ms)).map_err(|failure| failure.to_string())
+    process_source(desktop.pid, &local, Some(desktop.started_ms))
+        .map_err(|failure| failure.to_string())
 }
 
 static OWNER: AtomicU32 = AtomicU32::new(0);
@@ -389,10 +414,14 @@ pub(crate) fn follow_owner(pid: u32) {
 }
 
 pub(crate) fn app_server() -> Option<(AppServerInstance, Option<PathBuf>)> {
-    app_server_for(None).ok().map(|(probe, path)| (probe.instance, path))
+    app_server_for(None)
+        .ok()
+        .map(|(probe, path)| (probe.instance, path))
 }
 
-pub(crate) fn app_server_for(previous: Option<AppServerInstance>) -> Result<(AppServerProbe, Option<PathBuf>), ProbeFailure> {
+pub(crate) fn app_server_for(
+    previous: Option<AppServerInstance>,
+) -> Result<(AppServerProbe, Option<PathBuf>), ProbeFailure> {
     static VERIFIED: Mutex<Option<(AppServerInstance, Option<PathBuf>)>> = Mutex::new(None);
     let verified = VERIFIED.lock().ok().and_then(|cached| cached.clone());
     if let Some((instance, path)) = verified.filter(|(instance, _)| Some(*instance) == previous) {
@@ -400,7 +429,13 @@ pub(crate) fn app_server_for(previous: Option<AppServerInstance>) -> Result<(App
             if Close::matches_live_process(desktop.pid, desktop.started_ms)
                 && Close::matches_live_process(instance.pid, instance.started_at)
             {
-                return Ok((AppServerProbe { instance, exited_desktop: None }, path));
+                return Ok((
+                    AppServerProbe {
+                        instance,
+                        exited_desktop: None,
+                    },
+                    path,
+                ));
             }
         }
     }
@@ -412,44 +447,67 @@ pub(crate) fn app_server_for(previous: Option<AppServerInstance>) -> Result<(App
         if started_ms / 1000 != source.started {
             return Err(ProbeFailure::at("desktop_identity_changed").for_pid(source.pid));
         }
-        Ok(DesktopInstance { pid: source.pid, started_ms })
+        Ok(DesktopInstance {
+            pid: source.pid,
+            started_ms,
+        })
     };
     let mut bound = previous.and_then(|instance| instance.desktop);
     // Older checkpoints only recorded the backend process. Bind through that process while it still exists.
     if let Some(old) = previous.filter(|old| old.desktop.is_none() && rows.contains_key(&old.pid)) {
         let process = Close::open(old.pid, "previous_app_server_open")?;
-        if process.started_ms(old.pid, "previous_app_server_started")? / 1000 * 1000 == old.start_second_ms()
+        if process.started_ms(old.pid, "previous_app_server_started")? / 1000 * 1000
+            == old.start_second_ms()
             && process.is_app_server(old.pid).unwrap_or(false)
         {
             bound = Some(desktop_of(Some(old.pid))?);
         }
     }
-    let (desktop, exited_desktop) = activity_desktop(&rows, bound, read_start, || {
-        desktop_of(None)
-    })?;
+    let (desktop, exited_desktop) =
+        activity_desktop(&rows, bound, read_start, || desktop_of(None))?;
     let root_image = std::cell::OnceCell::new();
-    let host_image = |pid| Close::open(pid, "desktop_host_open")?.executable()
-        .ok_or_else(|| ProbeFailure::at("desktop_host_image").for_pid(pid));
+    let host_image = |pid| {
+        Close::open(pid, "desktop_host_open")?
+            .executable()
+            .ok_or_else(|| ProbeFailure::at("desktop_host_image").for_pid(pid))
+    };
     let owned_by_desktop = |parent| {
-        if parent == desktop.pid { return Ok(true); }
-        let root = root_image.get_or_init(|| host_image(desktop.pid)).as_ref().map_err(|error| *error)?;
+        if parent == desktop.pid {
+            return Ok(true);
+        }
+        let root = root_image
+            .get_or_init(|| host_image(desktop.pid))
+            .as_ref()
+            .map_err(|error| *error)?;
         let host = host_image(parent)?;
-        Ok(host.to_string_lossy().eq_ignore_ascii_case(&root.to_string_lossy()))
+        Ok(host
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&root.to_string_lossy()))
     };
     let (instance, path) = select_app_server(&rows, desktop, previous, owned_by_desktop, |pid| {
         let process = Close::open(pid, "app_server_open")?;
         if !process.is_app_server(pid)? {
             return Ok(None);
         }
-        Ok(Some((process.started_ms(pid, "app_server_started")?, process.executable())))
-    }).map_err(|mut failure| {
+        Ok(Some((
+            process.started_ms(pid, "app_server_started")?,
+            process.executable(),
+        )))
+    })
+    .map_err(|mut failure| {
         failure.desktop = Some(desktop);
         failure
     })?;
     if let Ok(mut cached) = VERIFIED.lock() {
         *cached = Some((instance, path.clone()));
     }
-    Ok((AppServerProbe { instance, exited_desktop }, path))
+    Ok((
+        AppServerProbe {
+            instance,
+            exited_desktop,
+        },
+        path,
+    ))
 }
 
 fn activity_desktop(
@@ -474,20 +532,33 @@ pub(crate) fn select_app_server(
     read: impl Fn(u32) -> Result<Option<(i64, Option<PathBuf>)>, ProbeFailure>,
 ) -> Result<(AppServerInstance, Option<PathBuf>), ProbeFailure> {
     // Millisecond identity was persisted only after the desktop owner was verified.
-    if let Some(old) = previous.filter(|old| old.desktop == Some(desktop) && old.has_precise_start()
-        && rows.get(&old.pid).is_some_and(|(_, name)| name.eq_ignore_ascii_case("codex.exe")))
-    {
+    if let Some(old) = previous.filter(|old| {
+        old.desktop == Some(desktop)
+            && old.has_precise_start()
+            && rows
+                .get(&old.pid)
+                .is_some_and(|(_, name)| name.eq_ignore_ascii_case("codex.exe"))
+    }) {
         if let Some((started_at, path)) = read(old.pid)? {
-            let current = AppServerInstance { pid: old.pid, started_at, desktop: Some(desktop) };
-            if old.same_process(current) { return Ok((current, path)); }
+            let current = AppServerInstance {
+                pid: old.pid,
+                started_at,
+                desktop: Some(desktop),
+            };
+            if old.same_process(current) {
+                return Ok((current, path));
+            }
         }
     }
     let mut servers = Vec::new();
     let mut failure = None;
     for (&pid, (parent, name)) in rows {
-        if !name.eq_ignore_ascii_case("codex.exe") || pid == desktop.pid
+        if !name.eq_ignore_ascii_case("codex.exe")
+            || pid == desktop.pid
             || desktop_parent(*parent, rows) != Some(desktop.pid)
-            || !rows.get(&desktop.pid).zip(rows.get(parent))
+            || !rows
+                .get(&desktop.pid)
+                .zip(rows.get(parent))
                 .is_some_and(|((_, root), (_, host))| root.eq_ignore_ascii_case(host))
         {
             continue;
@@ -498,7 +569,14 @@ pub(crate) fn select_app_server(
         });
         let cause = match candidate {
             Ok(Some((started_at, executable))) if started_at >= desktop.started_ms => {
-                servers.push((AppServerInstance { pid, started_at, desktop: Some(desktop) }, executable));
+                servers.push((
+                    AppServerInstance {
+                        pid,
+                        started_at,
+                        desktop: Some(desktop),
+                    },
+                    executable,
+                ));
                 continue;
             }
             Ok(Some(_)) => ProbeFailure::at("app_server_predates_desktop").for_pid(pid),
@@ -509,11 +587,15 @@ pub(crate) fn select_app_server(
             failure = Some((pid, cause));
         }
     }
-    if let Some((_, failure)) = failure { return Err(failure); }
+    if let Some((_, failure)) = failure {
+        return Err(failure);
+    }
     if servers.len() > 1 {
         return Err(ProbeFailure::at("app_server_ambiguous"));
     }
-    servers.pop().ok_or(ProbeFailure::at("app_server_not_found"))
+    servers
+        .pop()
+        .ok_or(ProbeFailure::at("app_server_not_found"))
 }
 
 fn locate_in(rows: &ProcessTable, pipe_owner: Option<u32>) -> Result<Source, ProbeFailure> {
@@ -526,21 +608,33 @@ fn locate_in(rows: &ProcessTable, pipe_owner: Option<u32>) -> Result<Source, Pro
     candidates.retain(|pid| {
         let mut session = 0;
         let known = unsafe { ProcessIdToSessionId(*pid, &mut session) } != 0;
-        if !known && session_failure.as_ref().is_none_or(|(other, _)| pid < other) {
+        if !known
+            && session_failure
+                .as_ref()
+                .is_none_or(|(other, _)| pid < other)
+        {
             session_failure = Some((*pid, ProbeFailure::win32("desktop_session").for_pid(*pid)));
         }
         known && session == own_session
     });
-    let local =
-        PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(ProbeFailure::at("local_appdata_missing"))?);
+    let local = PathBuf::from(
+        env::var_os("LOCALAPPDATA").ok_or(ProbeFailure::at("local_appdata_missing"))?,
+    );
     if let Some(pid) = pipe_owner {
         let pid = desktop_parent(pid, rows)
             .filter(|pid| candidates.contains(pid))
-            .ok_or_else(|| session_failure.map_or(ProbeFailure::at("mcp_owner_unresolved").for_pid(pid), |(_, reason)| reason))?;
+            .ok_or_else(|| {
+                session_failure.map_or(
+                    ProbeFailure::at("mcp_owner_unresolved").for_pid(pid),
+                    |(_, reason)| reason,
+                )
+            })?;
         return process_source(pid, &local, None);
     }
     static LAST: Mutex<Option<Source>> = Mutex::new(None);
-    let mut last = LAST.lock().map_err(|_| ProbeFailure::at("desktop_source_lock"))?;
+    let mut last = LAST
+        .lock()
+        .map_err(|_| ProbeFailure::at("desktop_source_lock"))?;
     let mut foreground = 0;
     unsafe {
         GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
@@ -563,9 +657,16 @@ fn locate_in(rows: &ProcessTable, pipe_owner: Option<u32>) -> Result<Source, Pro
         }
         return Err(ProbeFailure::at("desktop_identity_changed").for_pid(previous.pid));
     }
-    Err(session_failure.map_or_else(|| ProbeFailure::at(
-        if candidates.is_empty() { "desktop_not_found" } else { "desktop_ambiguous" }
-    ), |(_, reason)| reason))
+    Err(session_failure.map_or_else(
+        || {
+            ProbeFailure::at(if candidates.is_empty() {
+                "desktop_not_found"
+            } else {
+                "desktop_ambiguous"
+            })
+        },
+        |(_, reason)| reason,
+    ))
 }
 
 pub(super) fn pipe_owner(pipe: &File) -> Result<u32, String> {
@@ -597,7 +698,10 @@ mod tests {
             (22, (20, "codex.exe".into())),
             (20, (1, "ChatGPT.exe".into())),
         ]);
-        let desktop = DesktopInstance { pid: 10, started_ms: 100_000 };
+        let desktop = DesktopInstance {
+            pid: 10,
+            started_ms: 100_000,
+        };
         let roles = |pid| {
             let (at, args) = match pid {
                 12 => (
@@ -609,29 +713,77 @@ mod tests {
                 22 => (140, vec!["app-server"]),
                 _ => return Ok(None),
             };
-            Ok(app_server_command(args.into_iter()).then_some((at*1000, None)))
+            Ok(app_server_command(args.into_iter()).then_some((at * 1000, None)))
         };
-        assert_eq!(select_app_server(&rows, desktop, None, |_| Ok(true), roles), Ok((AppServerInstance { pid: 12, started_at: 110_000, desktop: Some(desktop) }, None)));
+        assert_eq!(
+            select_app_server(&rows, desktop, None, |_| Ok(true), roles),
+            Ok((
+                AppServerInstance {
+                    pid: 12,
+                    started_at: 110_000,
+                    desktop: Some(desktop)
+                },
+                None
+            ))
+        );
         rows.remove(&12);
-        assert_eq!(select_app_server(&rows, desktop, None, |_| Ok(true), roles), Err(ProbeFailure::at("app_server_not_found")));
-        let unavailable = ProbeFailure { system: Some(("win32", 5)), ..ProbeFailure::at("app_server_started").for_pid(13) };
-        assert_eq!(select_app_server(&rows, desktop, None, |_| Ok(true), |_| Err(unavailable)), Err(unavailable));
+        assert_eq!(
+            select_app_server(&rows, desktop, None, |_| Ok(true), roles),
+            Err(ProbeFailure::at("app_server_not_found"))
+        );
+        let unavailable = ProbeFailure {
+            system: Some(("win32", 5)),
+            ..ProbeFailure::at("app_server_started").for_pid(13)
+        };
+        assert_eq!(
+            select_app_server(&rows, desktop, None, |_| Ok(true), |_| Err(unavailable)),
+            Err(unavailable)
+        );
         rows.insert(14, (11, "codex.exe".into()));
-        assert_eq!(select_app_server(&rows, desktop, None, |_| Ok(true), roles), Ok((AppServerInstance { pid: 14, started_at: 130_000, desktop: Some(desktop) }, None)));
+        assert_eq!(
+            select_app_server(&rows, desktop, None, |_| Ok(true), roles),
+            Ok((
+                AppServerInstance {
+                    pid: 14,
+                    started_at: 130_000,
+                    desktop: Some(desktop)
+                },
+                None
+            ))
+        );
     }
 
     #[test]
     fn app_server_desktop_stays_bound_until_its_process_exits() {
-        let old = DesktopInstance { pid: 10, started_ms: 100_000 };
-        let other = DesktopInstance { pid: 20, started_ms: 150_000 };
-        let mut rows = ProcessTable::from([(10, (1, "Codex.exe".into())), (20, (1, "Codex.exe".into()))]);
+        let old = DesktopInstance {
+            pid: 10,
+            started_ms: 100_000,
+        };
+        let other = DesktopInstance {
+            pid: 20,
+            started_ms: 150_000,
+        };
+        let mut rows =
+            ProcessTable::from([(10, (1, "Codex.exe".into())), (20, (1, "Codex.exe".into()))]);
         let foreground = || Ok(other);
-        assert_eq!(activity_desktop(&rows, Some(old), |_| Ok(old.started_ms), foreground), Ok((old, None)));
+        assert_eq!(
+            activity_desktop(&rows, Some(old), |_| Ok(old.started_ms), foreground),
+            Ok((old, None))
+        );
         let unavailable = ProbeFailure::at("desktop_started").for_pid(old.pid);
-        assert_eq!(activity_desktop(&rows, Some(old), |_| Err(unavailable), foreground), Err(unavailable));
-        assert_eq!(activity_desktop(&rows, Some(old), |_| Ok(old.started_ms + 1), foreground), Ok((other, Some(old))));
+        assert_eq!(
+            activity_desktop(&rows, Some(old), |_| Err(unavailable), foreground),
+            Err(unavailable)
+        );
+        assert_eq!(
+            activity_desktop(&rows, Some(old), |_| Ok(old.started_ms + 1), foreground),
+            Ok((other, Some(old)))
+        );
         rows.remove(&old.pid);
-        assert_eq!(activity_desktop(&rows, Some(old), |_| unreachable!(), foreground), Ok((other, Some(old))));
+        assert_eq!(
+            activity_desktop(&rows, Some(old), |_| unreachable!(), foreground),
+            Ok((other, Some(old)))
+        );
     }
 
     #[test]
@@ -654,7 +806,11 @@ mod tests {
                 && desktop_parent(*parent, &rows) == Some(source.pid)
             {
                 let process = Close::open(pid, "fixture_process_open").unwrap();
-                candidates.push((pid, process.is_app_server(pid).unwrap_or(false), process.started_ms(pid, "fixture_process_started").unwrap()));
+                candidates.push((
+                    pid,
+                    process.is_app_server(pid).unwrap_or(false),
+                    process.started_ms(pid, "fixture_process_started").unwrap(),
+                ));
             }
         }
         let selected = app_server().unwrap();
@@ -662,9 +818,9 @@ mod tests {
             "Codex root {}, candidates {candidates:?}, selected start {}",
             source.pid, selected.0.started_at
         );
-        assert!(candidates
-            .iter()
-            .any(|(pid, server, started)| *server && *pid == selected.0.pid && *started == selected.0.started_at));
+        assert!(candidates.iter().any(|(pid, server, started)| *server
+            && *pid == selected.0.pid
+            && *started == selected.0.started_at));
         let retained = app_server_for(Some(selected.0)).unwrap();
         assert_eq!((retained.0.instance, retained.1), selected);
     }
@@ -672,8 +828,10 @@ mod tests {
     #[test]
     fn precise_liveness_rejects_a_reused_process_id() {
         let pid = std::process::id();
-        let started = Close::open(pid, "fixture_process_open").unwrap()
-            .started_ms(pid, "fixture_process_started").unwrap();
+        let started = Close::open(pid, "fixture_process_open")
+            .unwrap()
+            .started_ms(pid, "fixture_process_started")
+            .unwrap();
         assert!(Close::matches_live_process(pid, started));
         assert!(!Close::matches_live_process(pid, started - 1));
         assert!(!Close::matches_live_process(0, started));

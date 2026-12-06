@@ -1,5 +1,7 @@
-use crate::desktop_logs::{Coverage,Reader,Source};
+use crate::desktop_logs::{Coverage, Reader, Source};
 use serde_json::{json, Value};
+#[cfg(any(test, not(windows)))]
+use std::io::Read;
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -10,8 +12,6 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-#[cfg(any(test,not(windows)))]
-use std::io::Read;
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const APP_TOOLS_PIPE_PREFIX: &str = "codex-app-tools-";
@@ -30,7 +30,9 @@ pub fn read_usage_limits(thread_id: &str) -> Result<Value, String> {
         }
         let result = (|| {
             let probe_deadline = deadline.min(Instant::now() + Duration::from_millis(500));
-            let mut client = connect_to_source(&path, probe_deadline, &source, |_,pipe|Source::for_pipe(pipe))?;
+            let mut client = connect_to_source(&path, probe_deadline, &source, |_, pipe| {
+                Source::for_pipe(pipe)
+            })?;
             let tools = client.request("tools/list", json!({"threadStartKind": "all"}))?;
             let namespace = tool_namespace(&tools, "get_usage_limits")
                 .ok_or("当前 Codex 未提供 get_usage_limits")?;
@@ -76,9 +78,10 @@ pub fn run_action(
         if !renderer_activation_required(&error) {
             return Err(error);
         }
-        activate_renderer(thread_id,&source)?;
+        activate_renderer(thread_id, &source)?;
         thread::sleep(Duration::from_millis(settle_delay_ms.clamp(1_000, 5_000)));
-        let (mut retry_client, current_namespace) = wait_for_tool(&source, tool, DISCOVERY_TIMEOUT)?;
+        let (mut retry_client, current_namespace) =
+            wait_for_tool(&source, tool, DISCOVERY_TIMEOUT)?;
         call_tool(
             &mut retry_client,
             &current_namespace,
@@ -88,13 +91,17 @@ pub fn run_action(
         )?;
     }
     verify_action_with(thread_id, action, title, enabled, project_id, || {
-        let snapshot=crate::source::scan_catalog(None)?;
-        if snapshot.source_identity.as_ref()!=Some(&identity) {return Err("Codex 数据来源已变化，请重新操作".into());}
+        let snapshot = crate::source::scan_catalog(None)?;
+        if snapshot.source_identity.as_ref() != Some(&identity) {
+            return Err("Codex 数据来源已变化，请重新操作".into());
+        }
         Ok(snapshot)
     })
 }
 
-pub fn mark_threads_read(targets: Vec<crate::source::UnreadVersion>) -> Result<Vec<(String, String)>, String> {
+pub fn mark_threads_read(
+    targets: Vec<crate::source::UnreadVersion>,
+) -> Result<Vec<(String, String)>, String> {
     let _guard = ACTION_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -108,7 +115,10 @@ pub fn mark_threads_read(targets: Vec<crate::source::UnreadVersion>) -> Result<V
         crate::source::read_local_unread(&home)
     };
     let unread = read_unread()?;
-    let targets: Vec<_> = targets.into_iter().filter(|target| unread.contains(&target.thread_id)).collect();
+    let targets: Vec<_> = targets
+        .into_iter()
+        .filter(|target| unread.contains(&target.thread_id))
+        .collect();
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -118,7 +128,14 @@ pub fn mark_threads_read(targets: Vec<crate::source::UnreadVersion>) -> Result<V
     let (mut client, namespace) = wait_for_tool(&source, tool, DISCOVERY_TIMEOUT)?;
     send_read_batch(&home, targets, read_unread, |id| {
         client.deadline = Instant::now() + VERIFY_TIMEOUT;
-        call_tool(&mut client, &namespace, tool, id, json!({"threadId":id,"read":true})).map(|_| ())
+        call_tool(
+            &mut client,
+            &namespace,
+            tool,
+            id,
+            json!({"threadId":id,"read":true}),
+        )
+        .map(|_| ())
     })
 }
 
@@ -155,10 +172,14 @@ fn confirm_threads_read(
     loop {
         let unread = read_unread()?;
         attempts.retain(|(id, _)| unread.contains(id));
-        if attempts.is_empty() || Instant::now() >= deadline || attempts.iter().all(|(_, error)| error.is_some()) {
-            return Ok(attempts.into_iter().map(|(id, error)| {
-                (id, error.unwrap_or_else(|| "Codex 回读仍为待查看".into()))
-            }).collect());
+        if attempts.is_empty()
+            || Instant::now() >= deadline
+            || attempts.iter().all(|(_, error)| error.is_some())
+        {
+            return Ok(attempts
+                .into_iter()
+                .map(|(id, error)| (id, error.unwrap_or_else(|| "Codex 回读仍为待查看".into())))
+                .collect());
         }
         thread::sleep(Duration::from_millis(150));
     }
@@ -193,9 +214,10 @@ pub fn run_project_pin(
         if !renderer_activation_required(&error) {
             return Err(error);
         }
-        activate_renderer(&context_thread,&source)?;
+        activate_renderer(&context_thread, &source)?;
         thread::sleep(Duration::from_millis(settle_delay_ms.clamp(1_000, 5_000)));
-        let (mut retry_client, current_namespace) = wait_for_tool(&source, tool, DISCOVERY_TIMEOUT)?;
+        let (mut retry_client, current_namespace) =
+            wait_for_tool(&source, tool, DISCOVERY_TIMEOUT)?;
         call_tool(
             &mut retry_client,
             &current_namespace,
@@ -261,10 +283,18 @@ fn action_request(
             "set_thread_archived",
             json!({"threadId": thread_id, "archived": enabled.unwrap_or(true)}),
         )),
-        "delete" => Ok(("delete_thread",json!({"threadId":thread_id,"source":"codex"}))),
+        "delete" => Ok((
+            "delete_thread",
+            json!({"threadId":thread_id,"source":"codex"}),
+        )),
         "move-project" => {
-            if project_id.is_some_and(|id|id.trim().is_empty()||id.len()>4096) {return Err("项目 ID 无效".into());}
-            Ok(("move_thread_to_project",json!({"threadId":thread_id,"projectId":project_id,"source":"codex"})))
+            if project_id.is_some_and(|id| id.trim().is_empty() || id.len() > 4096) {
+                return Err("项目 ID 无效".into());
+            }
+            Ok((
+                "move_thread_to_project",
+                json!({"threadId":thread_id,"projectId":project_id,"source":"codex"}),
+            ))
         }
         _ => Err(format!("不支持的 Codex 操作：{action}")),
     }
@@ -274,20 +304,26 @@ fn open_thread(thread_id: &str) -> Result<(), String> {
     crate::open_uri(&format!("codex://threads/{thread_id}"))
 }
 
-fn wait_for_tool(source:&Source, tool: &str, timeout: Duration) -> Result<(RpcClient, String), String> {
+fn wait_for_tool(
+    source: &Source,
+    tool: &str,
+    timeout: Duration,
+) -> Result<(RpcClient, String), String> {
     let deadline = Instant::now() + timeout;
     let mut saw_pipe = false;
     let mut last_error = None;
     loop {
         let paths = discover_pipe_paths();
         saw_pipe |= !paths.is_empty();
-        match probe_tool(paths, source, tool, deadline, |_,pipe|Source::for_pipe(pipe)) {
-            Ok((mut client,namespace))=>{
-                client.deadline=Instant::now()+DISCOVERY_TIMEOUT;
-                return Ok((client,namespace));
+        match probe_tool(paths, source, tool, deadline, |_, pipe| {
+            Source::for_pipe(pipe)
+        }) {
+            Ok((mut client, namespace)) => {
+                client.deadline = Instant::now() + DISCOVERY_TIMEOUT;
+                return Ok((client, namespace));
             }
-            Err(Some(error))=>last_error=Some(error),
-            Err(None)=>{},
+            Err(Some(error)) => last_error = Some(error),
+            Err(None) => {}
         }
         if Instant::now() >= deadline {
             return Err(last_error.unwrap_or_else(|| {
@@ -340,27 +376,41 @@ fn parse_pipe_path(command_line: &str) -> Option<String> {
     (!name.is_empty()).then(|| format!(r"\\.\pipe\{name}"))
 }
 
-fn connect_to_source(path:&str, deadline:Instant, source:&Source, identify:impl Fn(&str,&File)->Result<Source,String>) -> Result<RpcClient,String> {
-    let client=RpcClient::connect_until(path,deadline)?;
-    if identify(path,&client.pipe)?!=*source {
+fn connect_to_source(
+    path: &str,
+    deadline: Instant,
+    source: &Source,
+    identify: impl Fn(&str, &File) -> Result<Source, String>,
+) -> Result<RpcClient, String> {
+    let client = RpcClient::connect_until(path, deadline)?;
+    if identify(path, &client.pipe)? != *source {
         return Err("MCP 管道属于另一 Codex 桌面实例".into());
     }
     Ok(client)
 }
 
-fn probe_tool(paths:Vec<String>,source:&Source,tool:&str,deadline:Instant,identify:impl Fn(&str,&File)->Result<Source,String>) -> Result<(RpcClient,String),Option<String>> {
-    let mut last_error=None;
+fn probe_tool(
+    paths: Vec<String>,
+    source: &Source,
+    tool: &str,
+    deadline: Instant,
+    identify: impl Fn(&str, &File) -> Result<Source, String>,
+) -> Result<(RpcClient, String), Option<String>> {
+    let mut last_error = None;
     for path in paths {
-        if Instant::now()>=deadline {break;}
-        let result=(||{
-            let mut client=connect_to_source(&path,deadline,source,&identify)?;
-            let catalog=client.request("tools/list",json!({"threadStartKind":"all"}))?;
-            let namespace=tool_namespace(&catalog,tool).ok_or_else(||format!("当前 Codex 未提供 MCP 工具：{tool}"))?;
-            Ok((client,namespace))
+        if Instant::now() >= deadline {
+            break;
+        }
+        let result = (|| {
+            let mut client = connect_to_source(&path, deadline, source, &identify)?;
+            let catalog = client.request("tools/list", json!({"threadStartKind":"all"}))?;
+            let namespace = tool_namespace(&catalog, tool)
+                .ok_or_else(|| format!("当前 Codex 未提供 MCP 工具：{tool}"))?;
+            Ok((client, namespace))
         })();
         match result {
-            Ok(found)=>return Ok(found),
-            Err(error)=>last_error=Some(error),
+            Ok(found) => return Ok(found),
+            Err(error) => last_error = Some(error),
         }
     }
     Err(last_error)
@@ -431,13 +481,21 @@ pub(crate) fn verify_action_with(
     let deadline = Instant::now() + VERIFY_TIMEOUT;
     loop {
         if let Ok(snapshot) = read() {
-            if action=="delete" && snapshot.state=="Ready" && !snapshot.chats.iter().any(|chat|chat.id==thread_id) {return Ok(());}
+            if action == "delete"
+                && snapshot.state == "Ready"
+                && !snapshot.chats.iter().any(|chat| chat.id == thread_id)
+            {
+                return Ok(());
+            }
             if let Some(chat) = snapshot.chats.iter().find(|chat| chat.id == thread_id) {
                 let verified = match action {
                     "rename" => title == Some(chat.title.as_str()),
                     "pin" => enabled == Some(chat.codex_pinned),
                     "archive" => enabled == Some(chat.archived),
-                    "move-project" => chat.project_membership.as_deref()==Some(project_id.unwrap_or("synthetic:uncategorized")),
+                    "move-project" => {
+                        chat.project_membership.as_deref()
+                            == Some(project_id.unwrap_or("synthetic:uncategorized"))
+                    }
                     _ => false,
                 };
                 if verified {
@@ -657,41 +715,70 @@ impl RpcClient {
     }
 }
 
-fn activate_renderer(thread_id: &str, source: &Source) -> Result<(),String> {
-    let mut reader=Reader::baseline(source).map_err(|error|format!("无法读取 Codex 桌面日志：{error}"))?;
-    let mut expected=source.renderer_window();
-    let since=time::OffsetDateTime::now_utc().unix_timestamp_nanos()/1_000_000;
+fn activate_renderer(thread_id: &str, source: &Source) -> Result<(), String> {
+    let mut reader =
+        Reader::baseline(source).map_err(|error| format!("无法读取 Codex 桌面日志：{error}"))?;
+    let mut expected = source.renderer_window();
+    let since = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
     open_thread(thread_id)?;
-    wait_for_active_renderer(source,&mut reader,thread_id,since,ACTIVATION_TIMEOUT,||{
-        if source.renderer_window()!=expected {expected=None;}
-        expected.is_some_and(|window|source.renderer_focused(window))
-    })
+    wait_for_active_renderer(
+        source,
+        &mut reader,
+        thread_id,
+        since,
+        ACTIVATION_TIMEOUT,
+        || {
+            if source.renderer_window() != expected {
+                expected = None;
+            }
+            expected.is_some_and(|window| source.renderer_focused(window))
+        },
+    )
 }
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-enum RendererState { Inactive, ForegroundRequired, Focused }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RendererState {
+    Inactive,
+    ForegroundRequired,
+    Focused,
+}
 
-fn renderer_event(line:&str, thread_id:&str, since:i128) -> Option<(i128,RendererState)> {
-    use time::{OffsetDateTime,format_description::well_known::Rfc3339};
-    if !line.contains("thread_stream_view_activity_changed") {return None;}
-    let mut fields=line.split_ascii_whitespace();
-    let at=OffsetDateTime::parse(fields.next()?,&Rfc3339).ok()?.unix_timestamp_nanos()/1_000_000;
-    if at<since {return None;}
-    let (mut active,mut matched,mut focused,mut visible)=(None,false,None,None);
-    for field in fields {
-        if let Some(value)=field.strip_prefix("active=") {active=Some(value=="true");}
-        matched |= field.strip_prefix("conversationId=")==Some(thread_id);
-        if let Some(value)=field.strip_prefix("rendererWindowFocused=") {focused=Some(value=="true");}
-        if let Some(value)=field.strip_prefix("rendererWindowVisible=") {visible=Some(value=="true");}
+fn renderer_event(line: &str, thread_id: &str, since: i128) -> Option<(i128, RendererState)> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+    if !line.contains("thread_stream_view_activity_changed") {
+        return None;
     }
-    if !matched {return None;}
-    let state=match (active?,focused,visible) {
-        (false,_,_) | (_,Some(false),_) | (_,_,Some(false))=>RendererState::Inactive,
-        (_,Some(true),Some(true))=>RendererState::Focused,
+    let mut fields = line.split_ascii_whitespace();
+    let at = OffsetDateTime::parse(fields.next()?, &Rfc3339)
+        .ok()?
+        .unix_timestamp_nanos()
+        / 1_000_000;
+    if at < since {
+        return None;
+    }
+    let (mut active, mut matched, mut focused, mut visible) = (None, false, None, None);
+    for field in fields {
+        if let Some(value) = field.strip_prefix("active=") {
+            active = Some(value == "true");
+        }
+        matched |= field.strip_prefix("conversationId=") == Some(thread_id);
+        if let Some(value) = field.strip_prefix("rendererWindowFocused=") {
+            focused = Some(value == "true");
+        }
+        if let Some(value) = field.strip_prefix("rendererWindowVisible=") {
+            visible = Some(value == "true");
+        }
+    }
+    if !matched {
+        return None;
+    }
+    let state = match (active?, focused, visible) {
+        (false, _, _) | (_, Some(false), _) | (_, _, Some(false)) => RendererState::Inactive,
+        (_, Some(true), Some(true)) => RendererState::Focused,
         // Modern app-server records omit window flags. Confirm them through Win32.
-        _=>RendererState::ForegroundRequired,
+        _ => RendererState::ForegroundRequired,
     };
-    Some((at,state))
+    Some((at, state))
 }
 
 fn wait_for_active_renderer(
@@ -703,28 +790,35 @@ fn wait_for_active_renderer(
     mut foreground: impl FnMut() -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
-    let mut newest=None;
+    let mut newest = None;
     loop {
-        let coverage=reader.read(source,false,|line|{
-            if let Some(event)=renderer_event(line,thread_id,since) {
-                if newest.is_none_or(|(at,_)|event.0>=at) {newest=Some(event);}
+        let coverage = reader.read(source, false, |line| {
+            if let Some(event) = renderer_event(line, thread_id, since) {
+                if newest.is_none_or(|(at, _)| event.0 >= at) {
+                    newest = Some(event);
+                }
             }
         });
-        let target_is_foreground=foreground();
-        match newest.map(|(_,state)|state) {
-            Some(RendererState::Focused)=>return Ok(()),
-            Some(RendererState::ForegroundRequired) if target_is_foreground=>return Ok(()),
-            _=>{},
+        let target_is_foreground = foreground();
+        match newest.map(|(_, state)| state) {
+            Some(RendererState::Focused) => return Ok(()),
+            Some(RendererState::ForegroundRequired) if target_is_foreground => return Ok(()),
+            _ => {}
         }
         if Instant::now() >= deadline {
-            if newest.is_some_and(|(_,state)|state==RendererState::ForegroundRequired) {
+            if newest.is_some_and(|(_, state)| state == RendererState::ForegroundRequired) {
                 return Err("目标对话有活动，但无法确认对应的 Codex 窗口位于前台".into());
             }
             return Err(match coverage {
-                Coverage::Complete => "Codex 已打开，但未检测到目标对话的 active/focused/visible 日志信号",
-                Coverage::Partial => "Codex 已打开，但桌面日志只覆盖部分记录，无法确认目标对话已激活",
+                Coverage::Complete => {
+                    "Codex 已打开，但未检测到目标对话的 active/focused/visible 日志信号"
+                }
+                Coverage::Partial => {
+                    "Codex 已打开，但桌面日志只覆盖部分记录，无法确认目标对话已激活"
+                }
                 Coverage::Unavailable => "Codex 已打开，但桌面日志不可读，无法确认目标对话已激活",
-            }.into());
+            }
+            .into());
         }
         thread::sleep(Duration::from_millis(200));
     }
@@ -740,40 +834,84 @@ mod tests {
 
     #[test]
     fn renderer_confirmation_requires_fresh_timestamp_and_exact_thread() {
-        use super::{renderer_event,RendererState};
+        use super::{renderer_event, RendererState};
         use time::OffsetDateTime;
-        let at=OffsetDateTime::now_utc();
-        let since=at.unix_timestamp_nanos()/1_000_000;
+        let at = OffsetDateTime::now_utc();
+        let since = at.unix_timestamp_nanos() / 1_000_000;
         let line=format!("{} info thread_stream_view_activity_changed active=true conversationId=abc rendererWindowFocused=true rendererWindowVisible=true",at.format(&time::format_description::well_known::Rfc3339).unwrap());
-        assert_eq!(renderer_event(&line,"abc",since),Some((since,RendererState::Focused)));
-        assert_eq!(renderer_event(&line,"ab",since),None);
-        assert_eq!(renderer_event(&line,"abc",since+1),None);
-        assert_eq!(renderer_event(&line.replace("Visible=true","Visible=false"),"abc",since),Some((since,RendererState::Inactive)));
-        let modern=line.split(" rendererWindowFocused=").next().unwrap();
-        assert_eq!(renderer_event(modern,"abc",since),Some((since,RendererState::ForegroundRequired)));
+        assert_eq!(
+            renderer_event(&line, "abc", since),
+            Some((since, RendererState::Focused))
+        );
+        assert_eq!(renderer_event(&line, "ab", since), None);
+        assert_eq!(renderer_event(&line, "abc", since + 1), None);
+        assert_eq!(
+            renderer_event(&line.replace("Visible=true", "Visible=false"), "abc", since),
+            Some((since, RendererState::Inactive))
+        );
+        let modern = line.split(" rendererWindowFocused=").next().unwrap();
+        assert_eq!(
+            renderer_event(modern, "abc", since),
+            Some((since, RendererState::ForegroundRequired))
+        );
     }
 
     #[test]
     fn activation_wait_uses_followed_log_and_requires_native_focus_for_modern_records() {
         use super::*;
-        let root=tempfile::tempdir().unwrap();
-        let now=time::OffsetDateTime::now_utc();
-        let since=now.unix_timestamp_nanos()/1_000_000;
-        let day=root.path().join(format!("{:04}/{:02}/{:02}",now.year(),now.month() as u8,now.day()));
+        let root = tempfile::tempdir().unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let since = now.unix_timestamp_nanos() / 1_000_000;
+        let day = root.path().join(format!(
+            "{:04}/{:02}/{:02}",
+            now.year(),
+            now.month() as u8,
+            now.day()
+        ));
         fs::create_dir_all(&day).unwrap();
-        let path=day.join("codex-desktop-00000000-0000-0000-0000-000000000001-1-0.log");
-        fs::write(&path,"baseline\n").unwrap();
-        let source=Source::fixture(root.path(),now.unix_timestamp()-1);
-        let reader=Reader::baseline(&source).unwrap();
-        let mut without_focus=Reader::baseline(&source).unwrap();
-        let mut with_focus=reader;
-        let stamp=now.format(&time::format_description::well_known::Rfc3339).unwrap();
-        let mut file=OpenOptions::new().append(true).open(path).unwrap();
-        write!(file,"{stamp} info thread_stream_view_activity_changed active=true conversationId=abc").unwrap();
-        assert!(wait_for_active_renderer(&source,&mut with_focus,"abc",since,Duration::ZERO,||true).is_err());
-        writeln!(file," historyAttached=true resumeState=resumed").unwrap();
-        assert!(wait_for_active_renderer(&source,&mut without_focus,"abc",since,Duration::ZERO,||false).is_err());
-        assert!(wait_for_active_renderer(&source,&mut with_focus,"abc",since,Duration::ZERO,||true).is_ok());
+        let path = day.join("codex-desktop-00000000-0000-0000-0000-000000000001-1-0.log");
+        fs::write(&path, "baseline\n").unwrap();
+        let source = Source::fixture(root.path(), now.unix_timestamp() - 1);
+        let reader = Reader::baseline(&source).unwrap();
+        let mut without_focus = Reader::baseline(&source).unwrap();
+        let mut with_focus = reader;
+        let stamp = now
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        write!(
+            file,
+            "{stamp} info thread_stream_view_activity_changed active=true conversationId=abc"
+        )
+        .unwrap();
+        assert!(wait_for_active_renderer(
+            &source,
+            &mut with_focus,
+            "abc",
+            since,
+            Duration::ZERO,
+            || true
+        )
+        .is_err());
+        writeln!(file, " historyAttached=true resumeState=resumed").unwrap();
+        assert!(wait_for_active_renderer(
+            &source,
+            &mut without_focus,
+            "abc",
+            since,
+            Duration::ZERO,
+            || false
+        )
+        .is_err());
+        assert!(wait_for_active_renderer(
+            &source,
+            &mut with_focus,
+            "abc",
+            since,
+            Duration::ZERO,
+            || true
+        )
+        .is_ok());
     }
 
     #[cfg(windows)]
@@ -781,10 +919,14 @@ mod tests {
     #[ignore = "opens and closes the running desktop's MCP pipe without a request"]
     fn live_renderer_log_peer() {
         use super::*;
-        let source=discover_pipe_paths().into_iter().find_map(|path| {
-            RpcClient::connect_until(&path,Instant::now()+Duration::from_millis(600)).ok()
-                .and_then(|client|Source::for_pipe(&client.pipe).ok())
-        }).expect("desktop MCP pipe must have an identifiable owner");
+        let source = discover_pipe_paths()
+            .into_iter()
+            .find_map(|path| {
+                RpcClient::connect_until(&path, Instant::now() + Duration::from_millis(600))
+                    .ok()
+                    .and_then(|client| Source::for_pipe(&client.pipe).ok())
+            })
+            .expect("desktop MCP pipe must have an identifiable owner");
         println!("MCP renderer log source: {source:?}");
         Reader::baseline(&source).unwrap();
     }
@@ -795,17 +937,35 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         let path = home.join(".codex-global-state.sqlite");
         let db = rusqlite::Connection::open(path).unwrap();
-        db.execute_batch("CREATE TABLE settings(scope TEXT, key TEXT, value TEXT)").unwrap();
-        let saved = json!({"version":1,"unreadByIdentity":{"fixture":{"local":["denied","later"]}}});
-        db.execute("INSERT INTO settings VALUES ('global','electron-thread-read-state-v1', ?1)", [saved.to_string()]).unwrap();
+        db.execute_batch("CREATE TABLE settings(scope TEXT, key TEXT, value TEXT)")
+            .unwrap();
+        let saved =
+            json!({"version":1,"unreadByIdentity":{"fixture":{"local":["denied","later"]}}});
+        db.execute(
+            "INSERT INTO settings VALUES ('global','electron-thread-read-state-v1', ?1)",
+            [saved.to_string()],
+        )
+        .unwrap();
         drop(db);
         let unread = || crate::source::read_local_unread(&home);
         let failures = super::confirm_threads_read(
-            vec![("saved".into(), None), ("denied".into(), Some("permission denied".into()))],
+            vec![
+                ("saved".into(), None),
+                ("denied".into(), Some("permission denied".into())),
+            ],
             unread,
-        ).unwrap();
-        assert_eq!(failures, vec![("denied".into(), "permission denied".into())]);
-        assert_eq!(unread().unwrap(), ["denied".to_owned(), "later".to_owned()].into_iter().collect());
+        )
+        .unwrap();
+        assert_eq!(
+            failures,
+            vec![("denied".into(), "permission denied".into())]
+        );
+        assert_eq!(
+            unread().unwrap(),
+            ["denied".to_owned(), "later".to_owned()]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]
@@ -826,12 +986,26 @@ mod tests {
             "{\"timestamp\":\"2026-12-06T04:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"trailing\"}}\n",
             "{\"timestamp\":\"2026-12-06T04:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"new\",\"started_at\":1796529600}}\n",
         )).unwrap();
-        catalog.execute("UPDATE threads SET rollout_path=?1 WHERE id='trailing'", [log.to_str().unwrap()]).unwrap();
+        catalog
+            .execute(
+                "UPDATE threads SET rollout_path=?1 WHERE id='trailing'",
+                [log.to_str().unwrap()],
+            )
+            .unwrap();
         let ids = ["stale", "first", "queued", "trailing"];
-        let unread = std::cell::RefCell::new(ids.into_iter().map(str::to_owned).collect::<std::collections::HashSet<_>>());
-        let captured = ids.into_iter().map(|id| crate::source::UnreadVersion {
-            thread_id: id.into(), turn_id: Some("old".into()), turn_ended_at: Some(110_000),
-        }).collect();
+        let unread = std::cell::RefCell::new(
+            ids.into_iter()
+                .map(str::to_owned)
+                .collect::<std::collections::HashSet<_>>(),
+        );
+        let captured = ids
+            .into_iter()
+            .map(|id| crate::source::UnreadVersion {
+                thread_id: id.into(),
+                turn_id: Some("old".into()),
+                turn_ended_at: Some(110_000),
+            })
+            .collect();
         let mut calls = Vec::new();
         let failed = super::send_read_batch(home, captured, || Ok(unread.borrow().clone()), |id| {
             calls.push(id.to_owned());
@@ -840,70 +1014,132 @@ mod tests {
             Ok(())
         }).unwrap();
         assert_eq!(calls, ["first"]);
-        assert_eq!(failed.into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["stale", "queued", "trailing"]);
-        assert_eq!(unread.into_inner(), ["stale", "queued", "trailing"].into_iter().map(str::to_owned).collect());
+        assert_eq!(
+            failed.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            ["stale", "queued", "trailing"]
+        );
+        assert_eq!(
+            unread.into_inner(),
+            ["stale", "queued", "trailing"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
     }
 
     #[cfg(windows)]
     #[test]
     fn initial_probe_and_retry_skip_a_different_desktop_pipe_before_any_rpc() {
         use super::*;
-        use std::{os::windows::io::{FromRawHandle,RawHandle,AsRawHandle}, path::Path};
-        #[link(name="kernel32")]
+        use std::{
+            os::windows::io::{AsRawHandle, FromRawHandle, RawHandle},
+            path::Path,
+        };
+        #[link(name = "kernel32")]
         extern "system" {
-            fn CreateNamedPipeW(name:*const u16,access:u32,mode:u32,instances:u32,out_size:u32,in_size:u32,timeout:u32,security:*const std::ffi::c_void)->RawHandle;
-            fn ConnectNamedPipe(pipe:RawHandle,overlapped:*mut std::ffi::c_void)->i32;
+            fn CreateNamedPipeW(
+                name: *const u16,
+                access: u32,
+                mode: u32,
+                instances: u32,
+                out_size: u32,
+                in_size: u32,
+                timeout: u32,
+                security: *const std::ffi::c_void,
+            ) -> RawHandle;
+            fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut std::ffi::c_void) -> i32;
         }
-        fn serve(path:&str, expected:bool)->thread::JoinHandle<Vec<String>> {
-            let name:Vec<u16>=path.encode_utf16().chain(Some(0)).collect();
-            let handle=unsafe {CreateNamedPipeW(name.as_ptr(),3,0,1,65_536,65_536,0,std::ptr::null())};
-            assert_ne!(handle as isize,-1);
-            let mut pipe=unsafe {File::from_raw_handle(handle)};
-            thread::spawn(move||{
-                let connected=unsafe {ConnectNamedPipe(pipe.as_raw_handle(),std::ptr::null_mut())};
-                let mut methods=Vec::new();
-                if connected==0 {
-                    let error=std::io::Error::last_os_error();
+        fn serve(path: &str, expected: bool) -> thread::JoinHandle<Vec<String>> {
+            let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+            let handle = unsafe {
+                CreateNamedPipeW(name.as_ptr(), 3, 0, 1, 65_536, 65_536, 0, std::ptr::null())
+            };
+            assert_ne!(handle as isize, -1);
+            let mut pipe = unsafe { File::from_raw_handle(handle) };
+            thread::spawn(move || {
+                let connected =
+                    unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
+                let mut methods = Vec::new();
+                if connected == 0 {
+                    let error = std::io::Error::last_os_error();
                     // Rejected clients can disconnect before the server accepts the pipe.
-                    if !expected && error.raw_os_error()==Some(232) {return methods;}
-                    assert_eq!(error.raw_os_error(),Some(535),"{error}");
+                    if !expected && error.raw_os_error() == Some(232) {
+                        return methods;
+                    }
+                    assert_eq!(error.raw_os_error(), Some(535), "{error}");
                 }
                 for _ in 0..2 {
-                    let mut header=[0;4];
-                    if pipe.read_exact(&mut header).is_err() {break;}
-                    let mut body=vec![0;u32::from_le_bytes(header) as usize];
+                    let mut header = [0; 4];
+                    if pipe.read_exact(&mut header).is_err() {
+                        break;
+                    }
+                    let mut body = vec![0; u32::from_le_bytes(header) as usize];
                     pipe.read_exact(&mut body).unwrap();
-                    let request:Value=serde_json::from_slice(&body).unwrap();
-                    let method=request["method"].as_str().unwrap();
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let method = request["method"].as_str().unwrap();
                     methods.push(method.to_owned());
-                    let result=if method=="tools/list" {json!({"tools":[{"name":"get_usage_limits","namespace":"fake"}]})}
-                        else {json!({"success":true})};
-                    let reply=serde_json::to_vec(&json!({"id":request["id"],"result":result})).unwrap();
+                    let result = if method == "tools/list" {
+                        json!({"tools":[{"name":"get_usage_limits","namespace":"fake"}]})
+                    } else {
+                        json!({"success":true})
+                    };
+                    let reply =
+                        serde_json::to_vec(&json!({"id":request["id"],"result":result})).unwrap();
                     pipe.write_all(&(reply.len() as u32).to_le_bytes()).unwrap();
                     pipe.write_all(&reply).unwrap();
                 }
-                if expected {thread::sleep(Duration::from_millis(50));}
+                if expected {
+                    thread::sleep(Duration::from_millis(50));
+                }
                 methods
             })
         }
-        let intended=Source::fixture(Path::new("A"),10);
-        let other=Source::fixture(Path::new("B"),11);
-        for known in [true,true,false] {
-            let id=request_suffix();
-            let wrong=format!(r"\\.\pipe\CodexChatPane-review-B-{id}");
-            let right=format!(r"\\.\pipe\CodexChatPane-review-A-{id}");
-            let b=serve(&wrong,false);
-            let a=serve(&right,known);
-            let result=probe_tool(vec![wrong,right.clone()],&intended,"get_usage_limits",Instant::now()+Duration::from_secs(3),|path,_|{
-                if !known {return Err("unknown peer".into());}
-                Ok(if path==right {intended.clone()}else{other.clone()})
-            });
+        let intended = Source::fixture(Path::new("A"), 10);
+        let other = Source::fixture(Path::new("B"), 11);
+        for known in [true, true, false] {
+            let id = request_suffix();
+            let wrong = format!(r"\\.\pipe\CodexChatPane-review-B-{id}");
+            let right = format!(r"\\.\pipe\CodexChatPane-review-A-{id}");
+            let b = serve(&wrong, false);
+            let a = serve(&right, known);
+            let result = probe_tool(
+                vec![wrong, right.clone()],
+                &intended,
+                "get_usage_limits",
+                Instant::now() + Duration::from_secs(3),
+                |path, _| {
+                    if !known {
+                        return Err("unknown peer".into());
+                    }
+                    Ok(if path == right {
+                        intended.clone()
+                    } else {
+                        other.clone()
+                    })
+                },
+            );
             if known {
-                let (mut client,namespace)=result.unwrap();
-                call_tool(&mut client,&namespace,"get_usage_limits","fixture",json!({})).unwrap();
-            }else{assert!(result.is_err());}
+                let (mut client, namespace) = result.unwrap();
+                call_tool(
+                    &mut client,
+                    &namespace,
+                    "get_usage_limits",
+                    "fixture",
+                    json!({}),
+                )
+                .unwrap();
+            } else {
+                assert!(result.is_err());
+            }
             assert!(b.join().unwrap().is_empty());
-            assert_eq!(a.join().unwrap(),if known {vec!["tools/list","tools/call"]}else{vec![]});
+            assert_eq!(
+                a.join().unwrap(),
+                if known {
+                    vec!["tools/list", "tools/call"]
+                } else {
+                    vec![]
+                }
+            );
         }
     }
 
@@ -1017,15 +1253,19 @@ mod tests {
     #[test]
     #[ignore = "reads the live Codex Desktop tool catalog without changing chats"]
     fn live_app_tool_catalog_matches_action_arguments() {
-        let source=super::Source::current().unwrap();
-        let (mut client, _) = super::wait_for_tool(&source,"get_usage_limits",super::DISCOVERY_TIMEOUT).unwrap();
+        let source = super::Source::current().unwrap();
+        let (mut client, _) =
+            super::wait_for_tool(&source, "get_usage_limits", super::DISCOVERY_TIMEOUT).unwrap();
         let catalog = client
             .request("tools/list", json!({"threadStartKind":"all"}))
             .unwrap();
         let tools = catalog["tools"].as_array().unwrap();
         let mut cases = vec![
             ("get_usage_limits", json!({})),
-            ("set_thread_read_state", json!({"threadId":"catalog-only","read":true})),
+            (
+                "set_thread_read_state",
+                json!({"threadId":"catalog-only","read":true}),
+            ),
             (
                 "move_project_to_sidebar_section",
                 json!({"projectId":"catalog-only", "sectionId":"pinned"}),
@@ -1044,8 +1284,12 @@ mod tests {
         ] {
             cases.push(action_request("catalog-only", action, title, enabled, None).unwrap());
         }
-        for (action,project) in [("delete",None),("move-project",Some("catalog-project")),("move-project",None)] {
-            cases.push(action_request("catalog-only",action,None,None,project).unwrap());
+        for (action, project) in [
+            ("delete", None),
+            ("move-project", Some("catalog-project")),
+            ("move-project", None),
+        ] {
+            cases.push(action_request("catalog-only", action, None, None, project).unwrap());
         }
         for (name, arguments) in cases {
             let tool = tools
@@ -1091,7 +1335,9 @@ mod tests {
                 "catalog_ok tool={name} argument_keys={:?}",
                 arguments.as_object().unwrap().keys().collect::<Vec<_>>()
             );
-            if name=="delete_thread" {println!("delete_authorization: {}",tool["description"]);}
+            if name == "delete_thread" {
+                println!("delete_authorization: {}", tool["description"]);
+            }
         }
     }
 
@@ -1135,27 +1381,39 @@ mod tests {
         let target = std::env::var("CODEX_PANE_ARCHIVE_FIXTURE").unwrap();
         let before = crate::source::scan_catalog(None).unwrap();
         assert_eq!(before.state, "Ready");
-        assert!(before
-            .chats
-            .iter()
-            .any(|chat| chat.id == target && chat.archived && chat.title == "CodexChatPane 自查 · 归档测试"),
-            "the explicit fixture must be archived and have the exact designated title");
+        assert!(
+            before.chats.iter().any(|chat| chat.id == target
+                && chat.archived
+                && chat.title == "CodexChatPane 自查 · 归档测试"),
+            "the explicit fixture must be archived and have the exact designated title"
+        );
         let original = before.source_identity;
         let read_archived = || -> Result<bool, String> {
             let snapshot = crate::source::scan_catalog(None)?;
             if snapshot.source_identity != original {
                 return Err("Codex 数据来源已切换".into());
             }
-            snapshot.chats.iter().find(|chat| chat.id == target)
+            snapshot
+                .chats
+                .iter()
+                .find(|chat| chat.id == target)
                 .map(|chat| chat.archived)
                 .ok_or_else(|| "找不到归档测试对话".into())
         };
         let restore = super::run_action(&target, "archive", None, Some(false), None, 1_000);
         let restored = read_archived();
         // A failed request can still have changed the fixture, so always try to restore its original state.
-        assert_eq!(crate::source::snapshot_identity().ok(), original, "数据来源已切换，请手动确认测试对话是否归档");
+        assert_eq!(
+            crate::source::snapshot_identity().ok(),
+            original,
+            "数据来源已切换，请手动确认测试对话是否归档"
+        );
         let cleanup = super::run_action(&target, "archive", None, Some(true), None, 1_000);
-        assert_eq!(read_archived(), Ok(true), "测试对话未恢复归档，请手动核对。恢复请求结果 {cleanup:?}");
+        assert_eq!(
+            read_archived(),
+            Ok(true),
+            "测试对话未恢复归档，请手动核对。恢复请求结果 {cleanup:?}"
+        );
         cleanup.unwrap();
         restore.unwrap();
         assert_eq!(restored, Ok(false));
@@ -1215,7 +1473,9 @@ mod tests {
         ));
         assert!(action_verified(&snapshot, "b", "pin", None, Some(true)));
         assert_eq!(
-            action_request("a", "archive", None, Some(true), None).unwrap().0,
+            action_request("a", "archive", None, Some(true), None)
+                .unwrap()
+                .0,
             "set_thread_archived"
         );
     }

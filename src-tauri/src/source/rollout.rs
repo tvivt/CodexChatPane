@@ -97,8 +97,31 @@ impl Cursor {
             .timestamp
             .as_deref()
             .and_then(super::diagnostics::timestamp);
-        if own && record.kind=="event_msg" && payload.item.as_ref().and_then(|item|item["type"].as_str()).is_some_and(|kind|matches!(payload.kind.as_str(),"item_started"|"item_completed")&&matches!(kind,"Reasoning"|"AgentMessage")||payload.kind=="item_completed"&&matches!(kind,"CommandExecution"|"FileChange"|"McpToolCall"|"FunctionCallOutput"|"ContextCompaction"|"WebSearch"|"ImageView")) {
-            if let (Some(activity),Some(at))=(self.activity.as_mut(),at) {activity.last_response_at=activity.last_response_at.max(at);}
+        if own
+            && record.kind == "event_msg"
+            && payload
+                .item
+                .as_ref()
+                .and_then(|item| item["type"].as_str())
+                .is_some_and(|kind| {
+                    matches!(payload.kind.as_str(), "item_started" | "item_completed")
+                        && matches!(kind, "Reasoning" | "AgentMessage")
+                        || payload.kind == "item_completed"
+                            && matches!(
+                                kind,
+                                "CommandExecution"
+                                    | "FileChange"
+                                    | "McpToolCall"
+                                    | "FunctionCallOutput"
+                                    | "ContextCompaction"
+                                    | "WebSearch"
+                                    | "ImageView"
+                            )
+                })
+        {
+            if let (Some(activity), Some(at)) = (self.activity.as_mut(), at) {
+                activity.last_response_at = activity.last_response_at.max(at);
+            }
         }
         if own
             && record.kind == "event_msg"
@@ -144,7 +167,8 @@ impl Cursor {
             }
             return;
         }
-        let question_at=at.or_else(||self.activity.as_ref().map(|activity|activity.activity_at));
+        let question_at =
+            at.or_else(|| self.activity.as_ref().map(|activity| activity.activity_at));
         if record.kind == "event_msg" && payload.kind == "item_completed" {
             if let Some(item) = &payload.item {
                 self.questions.item(item, question_at);
@@ -382,9 +406,15 @@ impl Cursor {
             for call in self.synchronous_questions.drain() {
                 self.questions.resolve_call(&call);
             }
-            self.questions.finish(at.or_else(||payload.completed_at.map(seconds_or_millis)).or(Some(started_at)));
+            self.questions.finish(
+                at.or_else(|| payload.completed_at.map(seconds_or_millis))
+                    .or(Some(started_at)),
+            );
         }
-        let last_user_message_at = self.activity.as_ref().map_or(0, |activity| activity.last_user_message_at);
+        let last_user_message_at = self
+            .activity
+            .as_ref()
+            .map_or(0, |activity| activity.last_user_message_at);
         if working {
             self.metrics_revision = None;
         }
@@ -400,7 +430,15 @@ impl Cursor {
         self.pending_message = false;
         self.pending_tools.clear();
         self.turn_id = payload.turn_id;
-        let ended_at = (!working).then(|| payload.completed_at.filter(|end| *end > 0).map(seconds_or_millis).or(at)).flatten();
+        let ended_at = (!working)
+            .then(|| {
+                payload
+                    .completed_at
+                    .filter(|end| *end > 0)
+                    .map(seconds_or_millis)
+                    .or(at)
+            })
+            .flatten();
         let activity_at = ended_at.unwrap_or(started_at);
         let diagnostic = payload
             .error
@@ -431,7 +469,13 @@ impl Cursor {
         self.activity = Some(ThreadActivity {
             turn_id: self.turn_id.clone(),
             turn_started_at: payload.started_at.map(seconds_or_millis).or_else(|| {
-                if working { Some(started_at) } else { self.activity.as_ref().and_then(|activity| activity.turn_started_at) }
+                if working {
+                    Some(started_at)
+                } else {
+                    self.activity
+                        .as_ref()
+                        .and_then(|activity| activity.turn_started_at)
+                }
             }),
             turn_ended_at: ended_at,
             date_at: at.unwrap_or(activity_at),
@@ -489,7 +533,10 @@ pub(super) fn read_rollout_snapshot(
 }
 
 pub(super) fn read_rollout_for_refresh(
-    path: &Path, cutoff: Option<i64>, id: &str, reads: &mut super::refresh_trace::Reads,
+    path: &Path,
+    cutoff: Option<i64>,
+    id: &str,
+    reads: &mut super::refresh_trace::Reads,
 ) -> Result<Option<ThreadActivity>, String> {
     let mut source = "rollout";
     let mut missing = false;
@@ -499,9 +546,15 @@ pub(super) fn read_rollout_for_refresh(
 }
 
 fn read_snapshot(
-    path: &Path, cutoff: Option<i64>, id: &str, kind: &mut &'static str, missing: &mut bool,
+    path: &Path,
+    cutoff: Option<i64>,
+    id: &str,
+    kind: &mut &'static str,
+    missing: &mut bool,
 ) -> Result<Option<ThreadActivity>, String> {
-    let io_error = |step| move |error: std::io::Error| format!("{step} {}", crate::diagnostics::io_error(&error));
+    let io_error = |step| {
+        move |error: std::io::Error| format!("{step} {}", crate::diagnostics::io_error(&error))
+    };
     static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), Cursor>>> = OnceLock::new();
     let mut log = match rollout_log::open(path) {
         Ok(file) => file,
@@ -511,7 +564,11 @@ fn read_snapshot(
         }
         Err(error) => return Err(io_error("open")(error)),
     };
-    *kind = if log.compressed { "rollout_zst" } else { "rollout_jsonl" };
+    *kind = if log.compressed {
+        "rollout_zst"
+    } else {
+        "rollout_jsonl"
+    };
     let source = log.stamp.clone();
     let modified = source.modified;
     let mut cache = CACHE
@@ -571,9 +628,7 @@ fn read_snapshot(
                         .map_err(io_error("skip_partial_line"))?;
                     cursor.offset += skipped as u64;
                 }
-                cursor
-                    .read(reader, length)
-                    .map_err(io_error("read_tail"))?;
+                cursor.read(reader, length).map_err(io_error("read_tail"))?;
                 let old_terminal = cursor.activity.as_ref().is_some_and(|activity| {
                     !activity.working
                         && cutoff
@@ -655,19 +710,67 @@ fn read_snapshot(
 #[cfg(test)]
 mod tests {
     #[test]
-    #[ignore="replays the three confirmed local logs read-only at the screenshot boundaries"]
+    #[ignore = "replays the three confirmed local logs read-only at the screenshot boundaries"]
     fn live_calendar_activity_replay() {
-        use std::io::{Seek,SeekFrom};
-        let home=super::super::codex_home().unwrap();let db=rusqlite::Connection::open_with_flags(home.join("state_5.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        for (id,boundary) in [
-            ("01a216de-584d-7332-ab96-ed30a191a8b5","2026-11-29T03:05:58.691Z"),
-            ("01a21c1b-1291-7613-92c5-515b3f347d33","2026-11-29T03:05:56.734Z"),
-            ("01a1f8a1-50fa-7112-a44d-773e603880ec","2026-11-29T03:07:23.476Z"),
+        use std::io::{Seek, SeekFrom};
+        let home = super::super::codex_home().unwrap();
+        let db = rusqlite::Connection::open_with_flags(
+            home.join("state_5.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        for (id, boundary) in [
+            (
+                "01a216de-584d-7332-ab96-ed30a191a8b5",
+                "2026-11-29T03:05:58.691Z",
+            ),
+            (
+                "01a21c1b-1291-7613-92c5-515b3f347d33",
+                "2026-11-29T03:05:56.734Z",
+            ),
+            (
+                "01a1f8a1-50fa-7112-a44d-773e603880ec",
+                "2026-11-29T03:07:23.476Z",
+            ),
         ] {
-            let path:String=db.query_row("SELECT rollout_path FROM threads WHERE id=?1",[id],|r|r.get(0)).unwrap();let mut file=File::open(&path).unwrap();let offset=file.metadata().unwrap().len().saturating_sub(8*1024*1024);file.seek(SeekFrom::Start(offset)).unwrap();let mut reader=BufReader::new(file);if offset>0{let mut ignored=String::new();reader.read_line(&mut ignored).unwrap();}
-            let limit=super::super::diagnostics::timestamp(boundary).unwrap();let mut cursor=Cursor::default();cursor.generation=generation::State::new(id);
-            for line in reader.lines(){if let Ok(record)=serde_json::from_str::<Record>(&line.unwrap()){if record.timestamp.as_deref().and_then(super::super::diagnostics::timestamp).is_some_and(|at|at<=limit){cursor.apply(record);}}}
-            let activity=cursor.activity.unwrap();assert_eq!(activity.last_activity_at(),limit);println!("{id}: {boundary}, last user={}, status={:?}",activity.last_user_message_at,activity.execution_status);
+            let path: String = db
+                .query_row("SELECT rollout_path FROM threads WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let mut file = File::open(&path).unwrap();
+            let offset = file
+                .metadata()
+                .unwrap()
+                .len()
+                .saturating_sub(8 * 1024 * 1024);
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            let mut reader = BufReader::new(file);
+            if offset > 0 {
+                let mut ignored = String::new();
+                reader.read_line(&mut ignored).unwrap();
+            }
+            let limit = super::super::diagnostics::timestamp(boundary).unwrap();
+            let mut cursor = Cursor::default();
+            cursor.generation = generation::State::new(id);
+            for line in reader.lines() {
+                if let Ok(record) = serde_json::from_str::<Record>(&line.unwrap()) {
+                    if record
+                        .timestamp
+                        .as_deref()
+                        .and_then(super::super::diagnostics::timestamp)
+                        .is_some_and(|at| at <= limit)
+                    {
+                        cursor.apply(record);
+                    }
+                }
+            }
+            let activity = cursor.activity.unwrap();
+            assert_eq!(activity.last_activity_at(), limit);
+            println!(
+                "{id}: {boundary}, last user={}, status={:?}",
+                activity.last_user_message_at, activity.execution_status
+            );
         }
     }
     #[test]
@@ -676,17 +779,50 @@ mod tests {
         let apply = |cursor: &mut Cursor, second: u8, kind: &str, payload: Value| {
             cursor.apply(serde_json::from_value(serde_json::json!({"type":kind,"timestamp":format!("2026-08-31T10:00:{second:02}Z"),"payload":payload})).unwrap());
         };
-        apply(&mut cursor,0,"event_msg",serde_json::json!({"type":"task_started","turn_id":"a"}));
-        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,0);
-        apply(&mut cursor,1,"event_msg",serde_json::json!({"type":"user_message","message":"actual user input"}));
-        let sent=super::super::diagnostics::timestamp("2026-08-31T10:00:01Z").unwrap();
-        apply(&mut cursor,5,"response_item",serde_json::json!({"type":"message","role":"assistant","content":[{"text":"later output"}]}));
-        apply(&mut cursor,8,"event_msg",serde_json::json!({"type":"task_complete","turn_id":"a"}));
-        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,sent);
-        apply(&mut cursor,12,"event_msg",serde_json::json!({"type":"task_started","turn_id":"b"}));
-        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,sent);
-        apply(&mut cursor,13,"response_item",serde_json::json!({"type":"message","role":"user","content":[{"text":"next user input"}]}));
-        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,super::super::diagnostics::timestamp("2026-08-31T10:00:13Z").unwrap());
+        apply(
+            &mut cursor,
+            0,
+            "event_msg",
+            serde_json::json!({"type":"task_started","turn_id":"a"}),
+        );
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at, 0);
+        apply(
+            &mut cursor,
+            1,
+            "event_msg",
+            serde_json::json!({"type":"user_message","message":"actual user input"}),
+        );
+        let sent = super::super::diagnostics::timestamp("2026-08-31T10:00:01Z").unwrap();
+        apply(
+            &mut cursor,
+            5,
+            "response_item",
+            serde_json::json!({"type":"message","role":"assistant","content":[{"text":"later output"}]}),
+        );
+        apply(
+            &mut cursor,
+            8,
+            "event_msg",
+            serde_json::json!({"type":"task_complete","turn_id":"a"}),
+        );
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at, sent);
+        apply(
+            &mut cursor,
+            12,
+            "event_msg",
+            serde_json::json!({"type":"task_started","turn_id":"b"}),
+        );
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at, sent);
+        apply(
+            &mut cursor,
+            13,
+            "response_item",
+            serde_json::json!({"type":"message","role":"user","content":[{"text":"next user input"}]}),
+        );
+        assert_eq!(
+            cursor.activity.as_ref().unwrap().last_user_message_at,
+            super::super::diagnostics::timestamp("2026-08-31T10:00:13Z").unwrap()
+        );
     }
     use super::*;
     use std::{fs::File, io::Write};
@@ -958,9 +1094,12 @@ mod tests {
             )
             .unwrap()
         };
-        write(&events[..events.len()-1]);
-        let waiting=read_rollout_snapshot(&path,Some(100)).unwrap().unwrap();
-        assert!(waiting.working&&waiting.questions.is_pending(),"the ongoing question must remain waiting");
+        write(&events[..events.len() - 1]);
+        let waiting = read_rollout_snapshot(&path, Some(100)).unwrap().unwrap();
+        assert!(
+            waiting.working && waiting.questions.is_pending(),
+            "the ongoing question must remain waiting"
+        );
         write(&events);
         let completed = read_rollout_snapshot(&path, Some(100)).unwrap().unwrap();
         assert!(

@@ -67,17 +67,32 @@ struct Entry {
     prices: Option<(pricing::Dependencies, String)>,
 }
 impl Entry {
-    fn new(home: &Path, signature: String, context: String, data: ChatMetrics, charges: Charges) -> Self {
+    fn new(
+        home: &Path,
+        signature: String,
+        context: String,
+        data: ChatMetrics,
+        charges: Charges,
+    ) -> Self {
         static REVISION: AtomicU64 = AtomicU64::new(1);
-        let mut entry = Self { signature, context, revision: REVISION.fetch_add(1, Ordering::Relaxed).to_string(),
-            data, charges, prices: None };
+        let mut entry = Self {
+            signature,
+            context,
+            revision: REVISION.fetch_add(1, Ordering::Relaxed).to_string(),
+            data,
+            charges,
+            prices: None,
+        };
         entry.reprice(home);
         entry
     }
     fn reprice(&mut self, home: &Path) {
         let book = pricing::book(home);
         if let Some((deps, stamp)) = &self.prices {
-            if deps.stamp(&book) == *stamp { deps.check_missing(home); return; }
+            if deps.stamp(&book) == *stamp {
+                deps.check_missing(home);
+                return;
+            }
         }
         let deps = self.charges.apply(&mut self.data, &book);
         deps.check_missing(home);
@@ -115,8 +130,13 @@ fn slot(home: &Path, id: &str) -> Result<Slot, String> {
     slots.push((home.into(), id.into(), result.clone()));
     let summary = id.starts_with("summary:");
     let limit = if summary { 32 } else { 4 };
-    if let Some((index, _)) = slots.iter().enumerate().rev()
-        .filter(|(_, (_, id, _))| id.starts_with("summary:") == summary).nth(limit) {
+    if let Some((index, _)) = slots
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, (_, id, _))| id.starts_with("summary:") == summary)
+        .nth(limit)
+    {
         slots.remove(index);
     }
     Ok(result)
@@ -183,7 +203,10 @@ fn signature(home: &Path, id: &str, context: &str) -> Result<String, String> {
     Ok(format!(
         "{context}|{:?}|{}|{:?}|{:?}|{}",
         crate::usage::costs::signature(home, id, Path::new(&path))?,
-        header.title, header.model, header.updated_at, header.archived
+        header.title,
+        header.model,
+        header.updated_at,
+        header.archived
     ))
 }
 pub(crate) fn read(

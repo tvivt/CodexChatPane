@@ -157,7 +157,9 @@ impl Logger {
 
     pub fn issue(&self, key: &str, reason: Option<&str>) -> Option<u64> {
         let mut issues = self.0.issues.lock().ok()?;
-        let Some(reason) = reason else { return issues.remove(key).map(|(_, count)| count); };
+        let Some(reason) = reason else {
+            return issues.remove(key).map(|(_, count)| count);
+        };
         if let Some((old, count)) = issues.get_mut(key) {
             if old == reason {
                 *count += 1;

@@ -69,22 +69,30 @@ impl Parser {
 
     fn attribute_input(&mut self, index: usize, turn: &str, trigger: Option<&str>) {
         if let Some(InputOrigin::Legacy(origin)) = self.input_rounds.get_mut(&index) {
-            if origin.is_none() { *origin = Some(turn.into()); }
+            if origin.is_none() {
+                *origin = Some(turn.into());
+            }
         }
         match trigger {
             Some("composer" | "app_tool_send_message") => {
                 self.automatic_turns.remove(turn);
-                if self.input_turns.insert(turn.into()) { self.details.input_count += 1; }
+                if self.input_turns.insert(turn.into()) {
+                    self.details.input_count += 1;
+                }
             }
             Some("goal" | "resume_interrupted_task") => {
                 self.automatic_turns.insert(turn.into());
-                if self.input_turns.remove(turn) { self.details.input_count -= 1; }
+                if self.input_turns.remove(turn) {
+                    self.details.input_count -= 1;
+                }
             }
             _ => return,
         }
         // A late attribution replaces only this input's provisional legacy count.
         let provisional = matches!(self.input_rounds.get(&index), Some(InputOrigin::Legacy(Some(origin))) if origin == turn);
-        if provisional { self.details.input_count -= 1; }
+        if provisional {
+            self.details.input_count -= 1;
+        }
         if provisional || !self.input_rounds.contains_key(&index) {
             self.input_rounds.insert(index, InputOrigin::Attributed);
         }
@@ -149,7 +157,13 @@ impl Parser {
                     }
                 };
                 self.turns.insert(turn.into(), index);
-                self.attribute_input(index, turn, (event == "task_started").then(|| p["turn_attribution"]["turn_trigger"].as_str()).flatten());
+                self.attribute_input(
+                    index,
+                    turn,
+                    (event == "task_started")
+                        .then(|| p["turn_attribution"]["turn_trigger"].as_str())
+                        .flatten(),
+                );
                 self.active_turn = Some(turn.into());
                 if self.details.rounds[index].status == "interrupted" {
                     self.details.rounds[index].status = "inProgress".into();
@@ -231,7 +245,11 @@ impl Parser {
             if let Some(turn) = turn {
                 self.turns.insert(turn.into(), index);
             }
-            if !active.as_ref().is_some_and(|turn| self.automatic_turns.contains(turn)) && !self.input_rounds.contains_key(&index) {
+            if !active
+                .as_ref()
+                .is_some_and(|turn| self.automatic_turns.contains(turn))
+                && !self.input_rounds.contains_key(&index)
+            {
                 self.input_rounds.insert(index, InputOrigin::Legacy(active));
                 self.details.input_count += 1;
             }
@@ -439,7 +457,7 @@ mod tests {
 
     #[test]
     fn input_count_distinguishes_independent_receipts_supplements_and_automatic_runs() {
-        let mut parser=Parser::default();
+        let mut parser = Parser::default();
         for record in [
             json!({"type":"session_meta","payload":{"id":"main"}}),
             json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one","turn_attribution":{"turn_trigger":"composer"}}}),
@@ -455,30 +473,61 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"resume","turn_attribution":{"turn_trigger":"resume_interrupted_task"}}}),
             json!({"type":"event_msg","payload":{"type":"user_message","message":"Supplement during automatic continuation"}}),
             json!({"type":"event_msg","payload":{"type":"task_started","thread_id":"other","turn_id":"foreign","turn_attribution":{"turn_trigger":"composer"}}}),
-        ] {parser.apply("main",&record);}
-        assert_eq!(parser.details.input_count,2);
-        let mut again:Parser=serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
+        ] {
+            parser.apply("main", &record);
+        }
+        assert_eq!(parser.details.input_count, 2);
+        let mut again: Parser =
+            serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
         again.apply("main",&json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"two","turn_attribution":{"turn_trigger":"app_tool_send_message"}}}));
-        assert_eq!(again.details.input_count,2,"incremental checkpoint replay cannot count the same input again");
+        assert_eq!(
+            again.details.input_count, 2,
+            "incremental checkpoint replay cannot count the same input again"
+        );
     }
 
     #[test]
     fn input_attribution_replaces_a_pending_count_in_either_record_order() {
-        for (trigger, expected) in [("composer",1),("app_tool_send_message",1),("goal",0),("resume_interrupted_task",0)] {
-            for user_first in [false,true] {
-                for context in [false,true] {
-                    let mut parser=Parser::default();
-                    parser.apply("main",&json!({"type":"session_meta","payload":{"id":"main"}}));
-                    if context {parser.apply("main",&json!({"type":"turn_context","payload":{"turn_id":"same"}}));}
-                    let user=json!({"type":"event_msg","payload":{"type":"user_message","turn_id":"same","message":"Question"}});
-                    let start=json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"same","turn_attribution":{"turn_trigger":trigger}}});
-                    for record in if user_first {[&user,&start]} else {[&start,&user]} {
-                        parser.apply("main",record);
-                        parser=serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
+        for (trigger, expected) in [
+            ("composer", 1),
+            ("app_tool_send_message", 1),
+            ("goal", 0),
+            ("resume_interrupted_task", 0),
+        ] {
+            for user_first in [false, true] {
+                for context in [false, true] {
+                    let mut parser = Parser::default();
+                    parser.apply(
+                        "main",
+                        &json!({"type":"session_meta","payload":{"id":"main"}}),
+                    );
+                    if context {
+                        parser.apply(
+                            "main",
+                            &json!({"type":"turn_context","payload":{"turn_id":"same"}}),
+                        );
                     }
-                    assert_eq!(parser.details.input_count,expected,"{trigger}, user_first={user_first}, context={context}");
-                    parser.apply("main",&start);parser.apply("main",&user);
-                    assert_eq!(parser.details.input_count,expected,"duplicate attribution and input after checkpoint");
+                    let user = json!({"type":"event_msg","payload":{"type":"user_message","turn_id":"same","message":"Question"}});
+                    let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"same","turn_attribution":{"turn_trigger":trigger}}});
+                    for record in if user_first {
+                        [&user, &start]
+                    } else {
+                        [&start, &user]
+                    } {
+                        parser.apply("main", record);
+                        parser =
+                            serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
+                    }
+                    assert_eq!(
+                        parser.details.input_count, expected,
+                        "{trigger}, user_first={user_first}, context={context}"
+                    );
+                    parser.apply("main", &start);
+                    parser.apply("main", &user);
+                    assert_eq!(
+                        parser.details.input_count, expected,
+                        "duplicate attribution and input after checkpoint"
+                    );
                 }
             }
         }
@@ -486,8 +535,13 @@ mod tests {
 
     #[test]
     fn input_attribution_keeps_another_inputs_legacy_count_in_the_same_round() {
-        for (trigger,expected) in [("composer",2),("app_tool_send_message",2),("goal",1),("resume_interrupted_task",1)] {
-            let mut parser=Parser::default();
+        for (trigger, expected) in [
+            ("composer", 2),
+            ("app_tool_send_message", 2),
+            ("goal", 1),
+            ("resume_interrupted_task", 1),
+        ] {
+            let mut parser = Parser::default();
             for record in [
                 json!({"type":"session_meta","payload":{"id":"main"}}),
                 json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"legacy"}}),
@@ -496,38 +550,86 @@ mod tests {
                 json!({"type":"event_msg","payload":{"type":"user_message","turn_id":"next","message":"Another input"}}),
                 json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"next","root_turn_id":"legacy","turn_attribution":{"turn_trigger":trigger}}}),
             ] {
-                parser.apply("main",&record);
-                parser=serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
+                parser.apply("main", &record);
+                parser = serde_json::from_str(&serde_json::to_string(&parser).unwrap()).unwrap();
             }
-            assert_eq!(parser.details.rounds.len(),1);
-            assert_eq!(parser.details.input_count,expected,"{trigger} cannot remove the other legacy input");
+            assert_eq!(parser.details.rounds.len(), 1);
+            assert_eq!(
+                parser.details.input_count, expected,
+                "{trigger} cannot remove the other legacy input"
+            );
         }
     }
 
     #[test]
-    #[ignore="reads selected actual direct and cross-chat input events without writing source data"]
+    #[ignore = "reads selected actual direct and cross-chat input events without writing source data"]
     fn live_independent_inputs_and_supplements() {
-        let home=crate::source::codex_home().unwrap();
-        let db=Connection::open_with_flags(home.join("state_5.sqlite"),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        for (thread,turns,expected) in [
-            ("01a1f8a1-50fa-7112-a44d-773e603880ec",vec!["01a239c8-e3c7-75f1-8a84-b2b1549f34d1","01a239e9-184f-7ed0-a961-8317d1344400"],2),
-            ("01a216de-584d-7332-ab96-ed30a191a8b5",vec!["01a236bd-c1e3-7990-a146-ac9058e6813e","01a236c9-ea76-7e01-9db6-af8d7f6c3442","01a239f2-1efe-7811-b722-f3d00b2ea8ad"],3),
+        let home = crate::source::codex_home().unwrap();
+        let db = Connection::open_with_flags(
+            home.join("state_5.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        for (thread, turns, expected) in [
+            (
+                "01a1f8a1-50fa-7112-a44d-773e603880ec",
+                vec![
+                    "01a239c8-e3c7-75f1-8a84-b2b1549f34d1",
+                    "01a239e9-184f-7ed0-a961-8317d1344400",
+                ],
+                2,
+            ),
+            (
+                "01a216de-584d-7332-ab96-ed30a191a8b5",
+                vec![
+                    "01a236bd-c1e3-7990-a146-ac9058e6813e",
+                    "01a236c9-ea76-7e01-9db6-af8d7f6c3442",
+                    "01a239f2-1efe-7811-b722-f3d00b2ea8ad",
+                ],
+                3,
+            ),
         ] {
-            let path:String=db.query_row("SELECT rollout_path FROM threads WHERE id=?1",[thread],|row|row.get(0)).unwrap();
-            let mut parser=Parser::default();
-            parser.apply(thread,&json!({"type":"session_meta","payload":{"id":thread}}));
-            let mut inputs=0;
-            for line in BufReader::new(rollout_log::open(Path::new(&path)).unwrap().reader_at(0).unwrap()).lines() {
-                let line=line.unwrap();
-                if !turns.iter().any(|turn|line.contains(turn)){continue;}
-                let Ok(record)=serde_json::from_str::<Value>(&line) else {continue;};
-                let p=&record["payload"];
-                let turn=p["turn_id"].as_str().or_else(||p["internal_chat_message_metadata_passthrough"]["turn_id"].as_str());
-                if !turn.is_some_and(|turn|turns.contains(&turn)){continue;}
-                if record["type"]=="response_item"&&p["role"]=="user"{inputs+=1;}
-                parser.apply(thread,&record);
+            let path: String = db
+                .query_row(
+                    "SELECT rollout_path FROM threads WHERE id=?1",
+                    [thread],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut parser = Parser::default();
+            parser.apply(
+                thread,
+                &json!({"type":"session_meta","payload":{"id":thread}}),
+            );
+            let mut inputs = 0;
+            for line in BufReader::new(
+                rollout_log::open(Path::new(&path))
+                    .unwrap()
+                    .reader_at(0)
+                    .unwrap(),
+            )
+            .lines()
+            {
+                let line = line.unwrap();
+                if !turns.iter().any(|turn| line.contains(turn)) {
+                    continue;
+                }
+                let Ok(record) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let p = &record["payload"];
+                let turn = p["turn_id"].as_str().or_else(|| {
+                    p["internal_chat_message_metadata_passthrough"]["turn_id"].as_str()
+                });
+                if !turn.is_some_and(|turn| turns.contains(&turn)) {
+                    continue;
+                }
+                if record["type"] == "response_item" && p["role"] == "user" {
+                    inputs += 1;
+                }
+                parser.apply(thread, &record);
             }
-            assert_eq!(parser.details.input_count,expected,"thread {thread}");
+            assert_eq!(parser.details.input_count, expected, "thread {thread}");
             println!("thread={thread} independent_inputs={expected} user_records={inputs}");
         }
     }

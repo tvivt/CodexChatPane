@@ -63,12 +63,28 @@ fn subtract(start: i64, end: i64, mut blocked: Vec<(i64, i64)>) -> Vec<(i64, i64
 pub(super) fn summary(summary: &mut Summary, requests: &[Request]) {
     summary.model_wait_ms = (!requests.is_empty()).then_some(0);
     for request in requests {
-        let wait = request.first_output_ms.zip(request.model_start_ms)
-            .filter(|(first, start)| first >= start && request.settled_at.is_some_and(|end| *first <= end))
-            .filter(|_| request.model_excluded_reason.is_none() && !request.model_intervals.is_empty())
-            .map(|(first, _)| interval_sum(request.model_intervals.iter()
-                .filter_map(|&(s, e)| (first > s).then_some((s, e.min(first)))).collect()));
-        summary.model_wait_ms = summary.model_wait_ms.zip(wait).map(|(sum, wait)| sum + wait);
+        let wait = request
+            .first_output_ms
+            .zip(request.model_start_ms)
+            .filter(|(first, start)| {
+                first >= start && request.settled_at.is_some_and(|end| *first <= end)
+            })
+            .filter(|_| {
+                request.model_excluded_reason.is_none() && !request.model_intervals.is_empty()
+            })
+            .map(|(first, _)| {
+                interval_sum(
+                    request
+                        .model_intervals
+                        .iter()
+                        .filter_map(|&(s, e)| (first > s).then_some((s, e.min(first))))
+                        .collect(),
+                )
+            });
+        summary.model_wait_ms = summary
+            .model_wait_ms
+            .zip(wait)
+            .map(|(sum, wait)| sum + wait);
     }
     summary.recorded_output_tokens = requests.iter().try_fold(0u64, |total, r| {
         if matches!(
@@ -100,17 +116,35 @@ pub(super) fn summary(summary: &mut Summary, requests: &[Request]) {
 }
 
 // Input readiness and first observable output approximate dispatch/first-token times in rollout logs.
-pub(super) fn waiting_current(summary: &mut Summary, start: Option<i64>, first: i64, tools: &[(i64, i64)], pending: &[i64]) {
-    let Some(intervals) = current_wait_intervals(start, first, tools, pending) else { return; };
+pub(super) fn waiting_current(
+    summary: &mut Summary,
+    start: Option<i64>,
+    first: i64,
+    tools: &[(i64, i64)],
+    pending: &[i64],
+) {
+    let Some(intervals) = current_wait_intervals(start, first, tools, pending) else {
+        return;
+    };
     let wait = interval_sum(intervals);
-    summary.model_wait_ms = if summary.request_count == 0 { Some(wait) }
-        else { summary.model_wait_ms.map(|settled| settled + wait) };
+    summary.model_wait_ms = if summary.request_count == 0 {
+        Some(wait)
+    } else {
+        summary.model_wait_ms.map(|settled| settled + wait)
+    };
 }
 
-fn current_wait_intervals(start: Option<i64>, first: i64, tools: &[(i64, i64)], pending: &[i64]) -> Option<Vec<(i64, i64)>> {
+fn current_wait_intervals(
+    start: Option<i64>,
+    first: i64,
+    tools: &[(i64, i64)],
+    pending: &[i64],
+) -> Option<Vec<(i64, i64)>> {
     let mut start = start.filter(|&start| first >= start)?;
     for &(_, returned) in tools {
-        if returned <= first { start = start.max(returned); }
+        if returned <= first {
+            start = start.max(returned);
+        }
     }
     let mut blocked = tools.to_vec();
     blocked.extend(pending.iter().map(|&s| (s, first)));
@@ -118,21 +152,45 @@ fn current_wait_intervals(start: Option<i64>, first: i64, tools: &[(i64, i64)], 
 }
 
 fn remove(intervals: &[(i64, i64)], blocked: &[(i64, i64)]) -> Vec<(i64, i64)> {
-    intervals.iter().flat_map(|&(s, e)| subtract(s, e, blocked.to_vec())).collect()
+    intervals
+        .iter()
+        .flat_map(|&(s, e)| subtract(s, e, blocked.to_vec()))
+        .collect()
 }
 
-pub(super) fn phases(summary: &mut Summary, state: &super::TurnState, tools: &[(i64, i64)], now: i64) {
-    let end = state.phase_completed_at.or(state.turn.completed_at).unwrap_or(now);
+pub(super) fn phases(
+    summary: &mut Summary,
+    state: &super::TurnState,
+    tools: &[(i64, i64)],
+    now: i64,
+) {
+    let end = state
+        .phase_completed_at
+        .or(state.turn.completed_at)
+        .unwrap_or(now);
     let start = state.phase_started_at.or(state.turn.started_at);
     let clip = |(start, finish): (i64, i64)| {
-        let start = state.phase_started_at.or(state.turn.started_at).map_or(start, |bound| start.max(bound));
+        let start = state
+            .phase_started_at
+            .or(state.turn.started_at)
+            .map_or(start, |bound| start.max(bound));
         let finish = finish.min(end);
         (finish > start).then_some((start, finish))
     };
-    let recorded = |kinds: &[&str]| state.turn.activities.iter()
-        .filter(|activity| kinds.contains(&activity.r#type.as_str()))
-        .filter_map(|activity| activity.started_at.zip(activity.completed_at).and_then(clip))
-        .collect::<Vec<_>>();
+    let recorded = |kinds: &[&str]| {
+        state
+            .turn
+            .activities
+            .iter()
+            .filter(|activity| kinds.contains(&activity.r#type.as_str()))
+            .filter_map(|activity| {
+                activity
+                    .started_at
+                    .zip(activity.completed_at)
+                    .and_then(clip)
+            })
+            .collect::<Vec<_>>()
+    };
     // Confirmed compaction and tool intervals own their time; display generation is independent of speed eligibility.
     let compact = recorded(&["ContextCompaction"]);
     let tools: Vec<_> = tools.iter().copied().filter_map(clip).collect();
@@ -141,35 +199,71 @@ pub(super) fn phases(summary: &mut Summary, state: &super::TurnState, tools: &[(
     blocked.extend_from_slice(&tools);
     let mut generated = recorded(&["Reasoning", "AgentMessage"]);
     // Request spans also cover recorded output/tool arguments between individual item boundaries.
-    generated.extend(state.turn.requests.iter()
-        .filter(|request| !matches!(request.excluded_reason.as_deref(), Some("日志段不完整" | "跨越前一请求" | "输出前段缺失")))
-        .filter_map(|request| request.start_ms.zip(request.end_ms).and_then(clip)));
+    generated.extend(
+        state
+            .turn
+            .requests
+            .iter()
+            .filter(|request| {
+                !matches!(
+                    request.excluded_reason.as_deref(),
+                    Some("日志段不完整" | "跨越前一请求" | "输出前段缺失")
+                )
+            })
+            .filter_map(|request| request.start_ms.zip(request.end_ms).and_then(clip)),
+    );
     let generation = remove(&generated, &blocked);
-    summary.generation_elapsed_ms = (!generated.is_empty()).then(|| interval_sum(generation.clone()));
+    summary.generation_elapsed_ms =
+        (!generated.is_empty()).then(|| interval_sum(generation.clone()));
     summary.compaction_ms = (!compact.is_empty()).then(|| interval_sum(compact));
     summary.tool_wait_ms = interval_sum(tools.clone());
     blocked.extend_from_slice(&generation);
     if summary.model_wait_ms.is_some() {
         let mut waits = vec![];
         for (index, request) in state.turn.requests.iter().enumerate() {
-            let first = if index == 0 { start.zip(state.native_ttft).map(|(start, wait)| start.saturating_add(wait.round() as i64)).or(request.first_output_ms) } else { request.first_output_ms };
+            let first = if index == 0 {
+                start
+                    .zip(state.native_ttft)
+                    .map(|(start, wait)| start.saturating_add(wait.round() as i64))
+                    .or(request.first_output_ms)
+            } else {
+                request.first_output_ms
+            };
             if let Some(first) = first {
-                waits.extend(request.model_intervals.iter().filter_map(|&(s, e)|
-                    (first > s).then_some((s, e.min(first))).and_then(clip)));
+                waits.extend(
+                    request.model_intervals.iter().filter_map(|&(s, e)| {
+                        (first > s).then_some((s, e.min(first))).and_then(clip)
+                    }),
+                );
             }
         }
         if state.turn.status == "inProgress" {
-            waits.extend(current_wait_intervals(
-                state.turn.requests.last().and_then(|r| r.settled_at).or(start),
-                state.candidate.outputs.iter().min().copied().unwrap_or(now), &tools, &[]
-            ).unwrap_or_default().into_iter().filter_map(clip));
+            waits.extend(
+                current_wait_intervals(
+                    state
+                        .turn
+                        .requests
+                        .last()
+                        .and_then(|r| r.settled_at)
+                        .or(start),
+                    state.candidate.outputs.iter().min().copied().unwrap_or(now),
+                    &tools,
+                    &[],
+                )
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(clip),
+            );
         }
         summary.model_wait_ms = Some(interval_sum(remove(&waits, &blocked)));
     }
 }
 
 pub(super) fn advance(summary: &mut Summary, now: i64) {
-    if let Some(at) = summary.model_observed_at.filter(|&at| summary.model_active && now >= at) {
+    if let Some(at) = summary
+        .model_observed_at
+        .filter(|&at| summary.model_active && now >= at)
+    {
         let delta = (now - at) as u64;
         summary.model_elapsed_ms = summary.model_elapsed_ms.map(|elapsed| elapsed + delta);
         if summary.model_waiting {
@@ -238,14 +332,17 @@ mod tests {
         waiting_current(&mut value, Some(0), 3000, &[], &[]);
         assert_eq!(value.model_wait_ms, Some(3000));
         value.request_count = 1;
-        waiting_current(&mut value, Some(10000), 25000, &[(10000,20000)], &[]);
+        waiting_current(&mut value, Some(10000), 25000, &[(10000, 20000)], &[]);
         assert_eq!(value.model_wait_ms, Some(8000));
         waiting_current(&mut value, Some(25000), 30000, &[], &[24000]);
         assert_eq!(value.model_wait_ms, Some(8000));
         value.model_wait_ms = None;
         waiting_current(&mut value, Some(30000), 31000, &[], &[]);
-        assert_eq!(value.model_wait_ms, None, "missing settled boundaries stay unknown");
-        let mut rows = vec![request(1000,2000,10)];
+        assert_eq!(
+            value.model_wait_ms, None,
+            "missing settled boundaries stay unknown"
+        );
+        let mut rows = vec![request(1000, 2000, 10)];
         rows[0].first_output_ms = Some(0);
         requests(&mut rows, Some(0), &[], &[]);
         assert_eq!(super::super::summarize(&rows).model_wait_ms, Some(0));
@@ -305,31 +402,58 @@ mod tests {
         let home = crate::source::codex_home().unwrap();
         let (path, _) = catalog(&home, id).unwrap();
         let mut parser = Parser::new(id);
-        'segments: for (path, end) in crate::preview::metrics_segments(&home, id, Path::new(&path)).unwrap() {
-            let mut reader = BufReader::new(crate::rollout_log::open(&path).unwrap().reader_at(0).unwrap().take(end));
+        'segments: for (path, end) in
+            crate::preview::metrics_segments(&home, id, Path::new(&path)).unwrap()
+        {
+            let mut reader = BufReader::new(
+                crate::rollout_log::open(&path)
+                    .unwrap()
+                    .reader_at(0)
+                    .unwrap()
+                    .take(end),
+            );
             let mut line = String::new();
             loop {
                 line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') { break; }
+                if reader.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') {
+                    break;
+                }
                 if let Ok(record) = serde_json::from_str::<Value>(&line) {
-                    if timestamp(&record["timestamp"]).is_some_and(|at| at > cutoff) { break 'segments; }
+                    if timestamp(&record["timestamp"]).is_some_and(|at| at > cutoff) {
+                        break 'segments;
+                    }
                     parser.apply(record);
                 }
             }
         }
         let (turns, _, _, _, _) = parser.finish_at(cutoff);
         let turn = turns.iter().find(|turn| turn.turn_id == turn_id).unwrap();
-        let request = turn.requests.iter().rev().find(|request| request.output_tokens.is_some()).unwrap();
+        let request = turn
+            .requests
+            .iter()
+            .rev()
+            .find(|request| request.output_tokens.is_some())
+            .unwrap();
         let latest = turn.latest_request.as_ref().unwrap();
-        let average = turn.metrics.recorded_output_tokens.unwrap() as f64 * 1000.0 / turn.metrics.model_elapsed_ms.unwrap() as f64;
-        assert_eq!(request.settled_at, timestamp(&json!("2026-11-28T02:19:19.570Z")));
+        let average = turn.metrics.recorded_output_tokens.unwrap() as f64 * 1000.0
+            / turn.metrics.model_elapsed_ms.unwrap() as f64;
+        assert_eq!(
+            request.settled_at,
+            timestamp(&json!("2026-11-28T02:19:19.570Z"))
+        );
         assert_eq!(latest.output_tokens, Some(135));
         assert_eq!(latest.model_ms, 5090);
-        assert!((latest.request_speed.unwrap() - 135000.0/5090.0).abs() < 0.000001);
+        assert!((latest.request_speed.unwrap() - 135000.0 / 5090.0).abs() < 0.000001);
         assert_eq!(latest.request_speed.unwrap().round(), 27.0);
-        assert_eq!(format!("{:.2}", latest.cache_hit_rate.unwrap()*100.0), "97.07");
-        assert!((average-42.45).abs()<0.2);
-        println!("latest_sample={}", json!({"threadId":id,"latestTurnId":turn_id,"latestRequest":latest,"turns":[{"turnId":turn_id,"metrics":turn.metrics,"latestRequest":latest}],"settledAt":request.settled_at,"turnAverageAtCutoff":average}));
+        assert_eq!(
+            format!("{:.2}", latest.cache_hit_rate.unwrap() * 100.0),
+            "97.07"
+        );
+        assert!((average - 42.45).abs() < 0.2);
+        println!(
+            "latest_sample={}",
+            json!({"threadId":id,"latestTurnId":turn_id,"latestRequest":latest,"turns":[{"turnId":turn_id,"metrics":turn.metrics,"latestRequest":latest}],"settledAt":request.settled_at,"turnAverageAtCutoff":average})
+        );
     }
 
     #[test]
@@ -342,32 +466,69 @@ mod tests {
         let home = crate::source::codex_home().unwrap();
         let (path, _) = catalog(&home, id).unwrap();
         let mut parser = Parser::new(id);
-        'segments: for (path, end) in crate::preview::metrics_segments(&home, id, Path::new(&path)).unwrap() {
-            let mut reader = BufReader::new(crate::rollout_log::open(&path).unwrap().reader_at(0).unwrap().take(end));
+        'segments: for (path, end) in
+            crate::preview::metrics_segments(&home, id, Path::new(&path)).unwrap()
+        {
+            let mut reader = BufReader::new(
+                crate::rollout_log::open(&path)
+                    .unwrap()
+                    .reader_at(0)
+                    .unwrap()
+                    .take(end),
+            );
             let mut line = String::new();
             loop {
                 line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') { break; }
+                if reader.read_line(&mut line).unwrap() == 0 || !line.ends_with('\n') {
+                    break;
+                }
                 if let Ok(record) = serde_json::from_str::<Value>(&line) {
-                    if timestamp(&record["timestamp"]).is_some_and(|at| at > cutoff) { break 'segments; }
+                    if timestamp(&record["timestamp"]).is_some_and(|at| at > cutoff) {
+                        break 'segments;
+                    }
                     parser.apply(record);
                 }
             }
         }
-        let sleeping = parser.calls.values().any(|call| call.turn==turn_id && call.end.is_none() && call.name.contains("sleep"));
+        let sleeping = parser
+            .calls
+            .values()
+            .any(|call| call.turn == turn_id && call.end.is_none() && call.name.contains("sleep"));
         let (turns, _, _, _, _) = parser.clone().finish_at(cutoff);
         let turn = turns.iter().find(|turn| turn.turn_id == turn_id).unwrap();
-        let rows: Vec<_> = turn.requests.iter().rev().filter(|r| r.settled_at.is_some() && r.output_tokens.is_some() && r.model_excluded_reason.is_none() && !r.model_intervals.is_empty()).take(3).cloned().collect();
+        let rows: Vec<_> = turn
+            .requests
+            .iter()
+            .rev()
+            .filter(|r| {
+                r.settled_at.is_some()
+                    && r.output_tokens.is_some()
+                    && r.model_excluded_reason.is_none()
+                    && !r.model_intervals.is_empty()
+            })
+            .take(3)
+            .cloned()
+            .collect();
         let window = summarize(&rows);
         assert!(sleeping);
-        assert_eq!(rows.len(),3);
-        assert!(window.request_speed.unwrap()>0.0);
-        assert_eq!(window.timed_output_tokens,5287);
-        assert_eq!(window.model_ms,137874);
-        assert_eq!(turn.recent_request_speed,window.request_speed);
-        let (later,_,_,_,_)=parser.finish_at(cutoff+60000);
-        assert_eq!(later.iter().find(|turn|turn.turn_id==turn_id).unwrap().recent_request_speed,turn.recent_request_speed);
-        println!("sleep_sample={}",json!({"threadId":id,"turnId":turn_id,"samples":rows.iter().map(|r|json!({"responseId":r.response_id,"output":r.output_tokens,"modelMs":interval_sum(r.model_intervals.clone()),"settledAt":r.settled_at})).collect::<Vec<_>>(),"output":window.timed_output_tokens,"modelMs":window.model_ms,"speed":window.request_speed,"latestRequest":turn.latest_request.as_ref().unwrap().request_speed}));
+        assert_eq!(rows.len(), 3);
+        assert!(window.request_speed.unwrap() > 0.0);
+        assert_eq!(window.timed_output_tokens, 5287);
+        assert_eq!(window.model_ms, 137874);
+        assert_eq!(turn.recent_request_speed, window.request_speed);
+        let (later, _, _, _, _) = parser.finish_at(cutoff + 60000);
+        assert_eq!(
+            later
+                .iter()
+                .find(|turn| turn.turn_id == turn_id)
+                .unwrap()
+                .recent_request_speed,
+            turn.recent_request_speed
+        );
+        println!(
+            "sleep_sample={}",
+            json!({"threadId":id,"turnId":turn_id,"samples":rows.iter().map(|r|json!({"responseId":r.response_id,"output":r.output_tokens,"modelMs":interval_sum(r.model_intervals.clone()),"settledAt":r.settled_at})).collect::<Vec<_>>(),"output":window.timed_output_tokens,"modelMs":window.model_ms,"speed":window.request_speed,"latestRequest":turn.latest_request.as_ref().unwrap().request_speed})
+        );
     }
 
     #[test]
@@ -403,45 +564,73 @@ mod tests {
             }
             let (turns, _, _, _, _) = parser.finish_at(data.as_of);
             let suffixes = std::env::var("CODEX_PANE_TIMING_TURNS").unwrap_or_default();
-            let selected: Vec<_> = turns.iter().filter(|turn| if suffixes.is_empty() { Some(&turn.turn_id) == turns.last().map(|t| &t.turn_id) } else { suffixes.split(',').any(|suffix| turn.turn_id.ends_with(suffix)) }).collect();
-            assert_eq!(selected.len(), if suffixes.is_empty() { 1 } else { suffixes.split(',').count() });
+            let selected: Vec<_> = turns
+                .iter()
+                .filter(|turn| {
+                    if suffixes.is_empty() {
+                        Some(&turn.turn_id) == turns.last().map(|t| &t.turn_id)
+                    } else {
+                        suffixes
+                            .split(',')
+                            .any(|suffix| turn.turn_id.ends_with(suffix))
+                    }
+                })
+                .collect();
+            assert_eq!(
+                selected.len(),
+                if suffixes.is_empty() {
+                    1
+                } else {
+                    suffixes.split(',').count()
+                }
+            );
             for turn in selected {
-            let summary = &turn.metrics;
-            for r in &turn.requests {
-                if let (Some(output), Some(start), Some(end)) =
-                    (r.output_tokens, r.model_start_ms, r.settled_at)
-                {
-                    if r.model_excluded_reason.is_none() {
-                        assert!(r
-                            .model_intervals
-                            .iter()
-                            .all(|&(s, e)| s >= start && e <= end && e > s));
-                        assert!(summarize(std::slice::from_ref(r)).request_speed.is_some());
-                        assert_eq!(
-                            summarize(std::slice::from_ref(r)).timed_output_tokens,
-                            output
-                        );
+                let summary = &turn.metrics;
+                for r in &turn.requests {
+                    if let (Some(output), Some(start), Some(end)) =
+                        (r.output_tokens, r.model_start_ms, r.settled_at)
+                    {
+                        if r.model_excluded_reason.is_none() {
+                            assert!(r
+                                .model_intervals
+                                .iter()
+                                .all(|&(s, e)| s >= start && e <= end && e > s));
+                            assert!(summarize(std::slice::from_ref(r)).request_speed.is_some());
+                            assert_eq!(
+                                summarize(std::slice::from_ref(r)).timed_output_tokens,
+                                output
+                            );
+                        }
                     }
                 }
-            }
-            let last = turn
-                .requests
-                .last()
-                .map(|r| summarize(std::slice::from_ref(r)));
-            let expected = if turn.turn_id.ends_with("cbd0f91b") { Some((1797882,170391,None,1384348)) }
-                else if turn.turn_id.ends_with("45a74295") { Some((30954,4021,None,30954)) }
-                else if turn.turn_id.ends_with("cf251e85") { Some((556407,178799,Some(113431),450718)) }
-                else if turn.turn_id.ends_with("f7d717af") { Some((1754569,493997,None,1754569)) } else { None };
-            if let Some((generation,wait,compaction,speed_generation)) = expected {
-                assert_eq!(summary.generation_elapsed_ms, Some(generation));
-                assert_eq!(summary.model_wait_ms, Some(wait));
-                assert_eq!(summary.compaction_ms, compaction);
-                assert_eq!(summary.generation_ms, speed_generation, "speed samples remain unchanged");
-            }
-            println!(
-                "{}",
-                serde_json::json!({"threadId":id,"turnId":turn.turn_id,"status":turn.status,"asOf":data.as_of,"turns":turns.len(),"summary":summary,"latestRequest":last})
-            );
+                let last = turn
+                    .requests
+                    .last()
+                    .map(|r| summarize(std::slice::from_ref(r)));
+                let expected = if turn.turn_id.ends_with("cbd0f91b") {
+                    Some((1797882, 170391, None, 1384348))
+                } else if turn.turn_id.ends_with("45a74295") {
+                    Some((30954, 4021, None, 30954))
+                } else if turn.turn_id.ends_with("cf251e85") {
+                    Some((556407, 178799, Some(113431), 450718))
+                } else if turn.turn_id.ends_with("f7d717af") {
+                    Some((1754569, 493997, None, 1754569))
+                } else {
+                    None
+                };
+                if let Some((generation, wait, compaction, speed_generation)) = expected {
+                    assert_eq!(summary.generation_elapsed_ms, Some(generation));
+                    assert_eq!(summary.model_wait_ms, Some(wait));
+                    assert_eq!(summary.compaction_ms, compaction);
+                    assert_eq!(
+                        summary.generation_ms, speed_generation,
+                        "speed samples remain unchanged"
+                    );
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({"threadId":id,"turnId":turn.turn_id,"status":turn.status,"asOf":data.as_of,"turns":turns.len(),"summary":summary,"latestRequest":last})
+                );
             }
         }
     }

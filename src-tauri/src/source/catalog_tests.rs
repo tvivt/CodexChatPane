@@ -105,7 +105,8 @@ fn current_read_pin_order_and_explicit_membership() {
             if enabled { json!(["p1"]) } else { json!([]) },
         );
         let started = std::time::Instant::now();
-        crate::codex_app_mcp::verify_action_with("a", "pin", None, Some(enabled), None, scan).unwrap();
+        crate::codex_app_mcp::verify_action_with("a", "pin", None, Some(enabled), None, scan)
+            .unwrap();
         crate::codex_app_mcp::verify_project_pin_with("p1", enabled, scan).unwrap();
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
@@ -127,13 +128,23 @@ fn current_read_pin_order_and_explicit_membership() {
             enabled
         );
     }
-    set("thread-project-assignments",json!({"a":{"projectId":"p2"}}));
-    crate::codex_app_mcp::verify_action_with("a","move-project",None,None,Some("p2"),scan).unwrap();
-    assert_eq!(chat(&scan().unwrap(),"a").project_membership.as_deref(),Some("p2"));
-    set("projectless-thread-ids",json!(["a"]));
-    crate::codex_app_mcp::verify_action_with("a","move-project",None,None,None,scan).unwrap();
-    assert_eq!(chat(&scan().unwrap(),"a").project_membership.as_deref(),Some("synthetic:uncategorized"));
-    db.execute("DELETE FROM threads WHERE id='a'",[]).unwrap();
-    crate::codex_app_mcp::verify_action_with("a","delete",None,None,None,scan).unwrap();
-    assert!(!scan().unwrap().chats.iter().any(|chat|chat.id=="a"));
+    set(
+        "thread-project-assignments",
+        json!({"a":{"projectId":"p2"}}),
+    );
+    crate::codex_app_mcp::verify_action_with("a", "move-project", None, None, Some("p2"), scan)
+        .unwrap();
+    assert_eq!(
+        chat(&scan().unwrap(), "a").project_membership.as_deref(),
+        Some("p2")
+    );
+    set("projectless-thread-ids", json!(["a"]));
+    crate::codex_app_mcp::verify_action_with("a", "move-project", None, None, None, scan).unwrap();
+    assert_eq!(
+        chat(&scan().unwrap(), "a").project_membership.as_deref(),
+        Some("synthetic:uncategorized")
+    );
+    db.execute("DELETE FROM threads WHERE id='a'", []).unwrap();
+    crate::codex_app_mcp::verify_action_with("a", "delete", None, None, None, scan).unwrap();
+    assert!(!scan().unwrap().chats.iter().any(|chat| chat.id == "a"));
 }

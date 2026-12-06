@@ -432,7 +432,10 @@ fn feed(
                     if let Some(turn) = turn {
                         if parser.order.last().is_some_and(|old| old != turn) {
                             let old = parser.clone().finish().0.pop();
-                            recent.previous_turn = old.as_ref().filter(|turn| turn.started_at.is_some()).map(PreviousTurnSpeed::from);
+                            recent.previous_turn = old
+                                .as_ref()
+                                .filter(|turn| turn.started_at.is_some())
+                                .map(PreviousTurnSpeed::from);
                             if let Some(old) = &old {
                                 recent.capture(old);
                             }
@@ -502,7 +505,10 @@ fn snapshot(mut data: ChatMetrics, parser: &Parser, recent: &mut Recent) -> Chat
         data.recent_speed = recent.estimate();
         data.latest_turn_id = Some(turn.turn_id.clone());
         data.effort = turn.effort.clone();
-        turn.previous_turn_speed = recent.previous_turn.clone().filter(|previous| previous.speed.is_some());
+        turn.previous_turn_speed = recent
+            .previous_turn
+            .clone()
+            .filter(|previous| previous.speed.is_some());
         let metrics = turn.metrics.clone();
         turn.requests = turn.requests.last().cloned().into_iter().collect();
         turn.activities.clear();
@@ -583,7 +589,10 @@ mod tests {
         assert_ne!(data.latest_turn_id.as_deref(), Some(selected.as_str()));
         assert_eq!(turn.metrics.duration_ms, Some(17665));
         assert_eq!(turn.metrics.ttft_ms, Some(4264.0));
-        println!("model_wait_ms={:?} model_elapsed_ms={:?}",turn.metrics.model_wait_ms,turn.metrics.model_elapsed_ms);
+        println!(
+            "model_wait_ms={:?} model_elapsed_ms={:?}",
+            turn.metrics.model_wait_ms, turn.metrics.model_elapsed_ms
+        );
         assert!(turn.metrics.model_wait_ms.is_some());
         assert!(turn.metrics.model_wait_ms <= turn.metrics.model_elapsed_ms);
         assert_eq!(request.output_tokens, Some(63));
@@ -654,10 +663,13 @@ mod tests {
         let settled = read_cached(dir.path(), "main", &mut cache).unwrap();
         assert_eq!(settled.turns[0].recent_request_speed, Some(45.0));
 
-        append(&path, &[
-            json!({"type":"event_msg","timestamp":"1970-01-01T00:00:06Z","payload":{"type":"task_started","turn_id":"empty"}}),
-            json!({"type":"event_msg","timestamp":"1970-01-01T00:00:07Z","payload":{"type":"task_started","turn_id":"new"}}),
-        ]);
+        append(
+            &path,
+            &[
+                json!({"type":"event_msg","timestamp":"1970-01-01T00:00:06Z","payload":{"type":"task_started","turn_id":"empty"}}),
+                json!({"type":"event_msg","timestamp":"1970-01-01T00:00:07Z","payload":{"type":"task_started","turn_id":"new"}}),
+            ],
+        );
         let next = read_cached(dir.path(), "main", &mut cache).unwrap();
         assert_eq!(next.latest_turn_id.as_deref(), Some("new"));
         assert!(next.turns[0].previous_turn_speed.is_none());
@@ -669,11 +681,19 @@ mod tests {
         let mut cache = None;
         read_cached(dir.path(), "main", &mut cache).unwrap();
         let stamp = cache.as_ref().unwrap().stamp.clone();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
         for waiting in [true, false] {
             let entry = cache.as_mut().unwrap();
-            for metrics in std::iter::once(&mut entry.snapshot.summary)
-                .chain(entry.snapshot.turns.iter_mut().map(|turn| &mut turn.metrics)) {
+            for metrics in std::iter::once(&mut entry.snapshot.summary).chain(
+                entry
+                    .snapshot
+                    .turns
+                    .iter_mut()
+                    .map(|turn| &mut turn.metrics),
+            ) {
                 metrics.model_observed_at = Some(now - 19000);
                 metrics.model_wait_ms = Some(1000);
                 metrics.model_elapsed_ms = Some(1000);
@@ -688,7 +708,11 @@ mod tests {
                     assert_eq!(metrics.model_wait_ms, Some(1000));
                 }
             }
-            assert_eq!(cache.as_ref().unwrap().stamp, stamp, "no log append or parser replay");
+            assert_eq!(
+                cache.as_ref().unwrap().stamp,
+                stamp,
+                "no log append or parser replay"
+            );
         }
     }
 
