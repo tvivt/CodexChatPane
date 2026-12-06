@@ -171,7 +171,10 @@ impl State {
         {
             return;
         }
-        let next_start = Self::first_use(points, event.minutes, Some(event.before.at + 1), next);
+        // Old-window observations can lag a second-resolution timer start by a few milliseconds.
+        let after = &points[points.partition_point(|point| point.at <= event.before.at)..];
+        let lower = event.before.at.saturating_sub(FIXED_MS).max(previous.unwrap_or(i64::MIN));
+        let next_start = Self::first_use(after, event.minutes, Some(lower), next);
         let confirmed = next_start.map_or(event.after.at, |at| at.min(event.after.at));
         let stable_old = event.before.deadline.is_some_and(|deadline| {
             points.iter().any(|p| {
@@ -399,12 +402,11 @@ impl State {
                 let inferred = Self::first_use(rows, minutes, lower, upper);
                 let known = previous
                     .iter()
-                    .find(|c| c.id == id && c.minutes == minutes)
+                    .find(|c| c.id == id && c.minutes == minutes && c.start_reset_type.as_deref() != Some("plan_changed"))
                     .and_then(|c| c.started_at);
                 known
                     .filter(|old| {
-                        inferred.is_some_and(|at| (at - old).abs() <= DEADLINE_JITTER_MS)
-                            && lower.is_none_or(|at| *old >= at)
+                        lower.is_none_or(|at| *old >= at)
                             && upper.is_none_or(|at| *old < at)
                     })
                     .or(inferred)
@@ -420,6 +422,10 @@ impl State {
                 cycle.boundary_from = Some(closing.before.at);
                 cycle.boundary_to = Some(closing.after.at);
                 cycle.reset_type = Some(closing.kind.clone());
+                cycle.reset_time_estimated = closing.kind == "natural_pending"
+                    || matches!(closing.kind.as_str(), "early" | "card")
+                        && closing.before.at != closing.after.at
+                        && !closing.card_ids.iter().any(|id| id.starts_with("server:"));
                 cycle.notice_id = Some(closing.id.clone());
                 cycle.acknowledged = closing.historical;
                 if minutes == 10080 {

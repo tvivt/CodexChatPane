@@ -97,6 +97,40 @@ impl Cursor {
             .timestamp
             .as_deref()
             .and_then(super::diagnostics::timestamp);
+        if own && record.kind=="event_msg" && payload.item.as_ref().and_then(|item|item["type"].as_str()).is_some_and(|kind|matches!(payload.kind.as_str(),"item_started"|"item_completed")&&matches!(kind,"Reasoning"|"AgentMessage")||payload.kind=="item_completed"&&matches!(kind,"CommandExecution"|"FileChange"|"McpToolCall"|"FunctionCallOutput"|"ContextCompaction"|"WebSearch"|"ImageView")) {
+            if let (Some(activity),Some(at))=(self.activity.as_mut(),at) {activity.last_response_at=activity.last_response_at.max(at);}
+        }
+        if own
+            && record.kind == "event_msg"
+            && matches!(payload.kind.as_str(), "item_started" | "item_completed")
+            && self.activity.as_ref().is_some_and(|a| a.working)
+            && payload
+                .turn_id
+                .as_ref()
+                .is_none_or(|turn| self.turn_id.as_ref() == Some(turn))
+        {
+            let kind = payload
+                .item
+                .as_ref()
+                .and_then(|item| item["type"].as_str())
+                .unwrap_or("");
+            if matches!(kind, "Reasoning" | "AgentMessage")
+                && self.pending_tools.is_empty()
+                && (payload.kind == "item_started"
+                    || matches!(self.generation.value.phase.as_str(), "thinking" | "output"))
+            {
+                self.generation.phase(
+                    if payload.kind == "item_completed" {
+                        "waiting"
+                    } else if kind == "Reasoning" {
+                        "thinking"
+                    } else {
+                        "output"
+                    },
+                    at,
+                );
+            }
+        }
         if record.kind == "token_usage_record" {
             if self.activity.is_some()
                 && payload
@@ -110,9 +144,10 @@ impl Cursor {
             }
             return;
         }
+        let question_at=at.or_else(||self.activity.as_ref().map(|activity|activity.activity_at));
         if record.kind == "event_msg" && payload.kind == "item_completed" {
             if let Some(item) = &payload.item {
-                self.questions.item(item, at);
+                self.questions.item(item, question_at);
             }
         }
         if record.kind == "event_msg" && payload.kind == "user_message" {
@@ -134,7 +169,7 @@ impl Cursor {
                 if let (Some(call), Some(arguments)) = (&payload.call_id, &payload.arguments) {
                     if let Ok(value) = serde_json::from_str::<Value>(arguments) {
                         if let Some(questions) = value["questions"].as_array() {
-                            self.questions.add(call, questions.len(), at);
+                            self.questions.add(call, questions.len(), question_at);
                             if payload.name.as_deref() == Some("request_user_input") {
                                 self.synchronous_questions.insert(call.clone());
                             }
@@ -195,6 +230,7 @@ impl Cursor {
                     self.turn_id = None;
                     self.has_start = false;
                     self.pending_tools.clear();
+                    self.generation.phase("waiting", Some(at));
                 }
                 let Some(activity) = self.activity.as_mut() else {
                     return;
@@ -213,7 +249,22 @@ impl Cursor {
                     });
             if current_turn {
                 if let Some(call) = &payload.call_id {
-                    self.pending_tools.remove(call);
+                    if self.pending_tools.remove(call) {
+                        self.generation.phase(
+                            if self
+                                .synchronous_questions
+                                .iter()
+                                .any(|call| self.pending_tools.contains(call))
+                            {
+                                "user"
+                            } else if self.pending_tools.is_empty() {
+                                "waiting"
+                            } else {
+                                "tool"
+                            },
+                            at,
+                        );
+                    }
                 } else {
                     self.pending_tools.clear();
                 }
@@ -268,6 +319,18 @@ impl Cursor {
                     ) {
                         if let Some(call) = &payload.call_id {
                             self.pending_tools.insert(call.clone());
+                            self.generation.phase(
+                                if self
+                                    .synchronous_questions
+                                    .iter()
+                                    .any(|call| self.pending_tools.contains(call))
+                                {
+                                    "user"
+                                } else {
+                                    "tool"
+                                },
+                                Some(at),
+                            );
                         }
                     }
                     activity.waiting_for_tool = !self.pending_tools.is_empty();
@@ -319,33 +382,26 @@ impl Cursor {
             for call in self.synchronous_questions.drain() {
                 self.questions.resolve_call(&call);
             }
+            self.questions.finish(at.or_else(||payload.completed_at.map(seconds_or_millis)).or(Some(started_at)));
         }
-        let last_user_message_at = if !working {
-            self.activity
-                .as_ref()
-                .map_or(started_at, |activity| activity.last_user_message_at)
-        } else {
-            self.activity
-                .as_ref()
-                .filter(|activity| activity.working && activity.turn_id.is_none())
-                .map_or(started_at, |activity| activity.last_user_message_at)
-        };
+        let last_user_message_at = self.activity.as_ref().map_or(0, |activity| activity.last_user_message_at);
         if working {
             self.metrics_revision = None;
         }
         self.has_start |= working;
+        let new_turn = working && self.turn_id != payload.turn_id;
+        self.generation
+            .phase(if working { "waiting" } else { "idle" }, at);
+        if new_turn {
+            self.generation.value.since = Some(started_at);
+            self.generation.value.previous_phase = None;
+            self.generation.value.previous_ms = None;
+        }
         self.pending_message = false;
         self.pending_tools.clear();
         self.turn_id = payload.turn_id;
-        let activity_at = if working {
-            started_at
-        } else {
-            payload
-                .completed_at
-                .map(seconds_or_millis)
-                .or(at)
-                .unwrap_or(started_at)
-        };
+        let ended_at = (!working).then(|| payload.completed_at.filter(|end| *end > 0).map(seconds_or_millis).or(at)).flatten();
+        let activity_at = ended_at.unwrap_or(started_at);
         let diagnostic = payload
             .error
             .as_ref()
@@ -374,6 +430,11 @@ impl Cursor {
         };
         self.activity = Some(ThreadActivity {
             turn_id: self.turn_id.clone(),
+            turn_started_at: payload.started_at.map(seconds_or_millis).or_else(|| {
+                if working { Some(started_at) } else { self.activity.as_ref().and_then(|activity| activity.turn_started_at) }
+            }),
+            turn_ended_at: ended_at,
+            date_at: at.unwrap_or(activity_at),
             working,
             last_user_message_at,
             execution_started_at: working.then_some(started_at),
@@ -424,18 +485,39 @@ pub(super) fn read_rollout_snapshot(
     cutoff: Option<i64>,
     id: &str,
 ) -> Result<Option<ThreadActivity>, String> {
+    read_snapshot(path, cutoff, id, &mut "rollout", &mut false)
+}
+
+pub(super) fn read_rollout_for_refresh(
+    path: &Path, cutoff: Option<i64>, id: &str, reads: &mut super::refresh_trace::Reads,
+) -> Result<Option<ThreadActivity>, String> {
+    let mut source = "rollout";
+    let mut missing = false;
+    let result = read_snapshot(path, cutoff, id, &mut source, &mut missing);
+    reads.rollout(id, path, source, missing, &result);
+    result
+}
+
+fn read_snapshot(
+    path: &Path, cutoff: Option<i64>, id: &str, kind: &mut &'static str, missing: &mut bool,
+) -> Result<Option<ThreadActivity>, String> {
+    let io_error = |step| move |error: std::io::Error| format!("{step} {}", crate::diagnostics::io_error(&error));
     static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), Cursor>>> = OnceLock::new();
     let mut log = match rollout_log::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            *missing = true;
+            return Ok(None);
+        }
+        Err(error) => return Err(io_error("open")(error)),
     };
+    *kind = if log.compressed { "rollout_zst" } else { "rollout_jsonl" };
     let source = log.stamp.clone();
     let modified = source.modified;
     let mut cache = CACHE
         .get_or_init(Default::default)
         .lock()
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "cursor_lock unavailable".to_owned())?;
     let cursor = cache
         .entry((rollout_log::logical_path(path), id.into()))
         .or_default();
@@ -445,13 +527,13 @@ pub(super) fn read_rollout_snapshot(
             cursor.generation = generation::State::new(id);
             cursor
                 .read(
-                    log.reader_at(0).map_err(|error| error.to_string())?,
+                    log.reader_at(0).map_err(io_error("decompress_open"))?,
                     u64::MAX,
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(io_error("decompress_read"))?;
         }
     } else {
-        let length = log.len().map_err(|error| error.to_string())?;
+        let length = log.len().map_err(io_error("size"))?;
         if cursor
             .source
             .as_ref()
@@ -469,10 +551,10 @@ pub(super) fn read_rollout_snapshot(
                 BufReader::new(
                     rollout_log::open(path)
                         .and_then(|log| log.reader_at(0))
-                        .map_err(|e| e.to_string())?,
+                        .map_err(io_error("reopen_header"))?,
                 )
                 .read_line(&mut header)
-                .map_err(|e| e.to_string())?;
+                .map_err(io_error("read_header"))?;
                 if let Ok(record) = serde_json::from_str::<Record>(&header) {
                     if record.kind == "session_meta" {
                         cursor.generation.apply(&record);
@@ -481,17 +563,17 @@ pub(super) fn read_rollout_snapshot(
                 cursor.offset = length.saturating_sub(window);
                 let file = rollout_log::open(path)
                     .and_then(|log| log.reader_at(cursor.offset))
-                    .map_err(|error| error.to_string())?;
+                    .map_err(io_error("reopen_tail"))?;
                 let mut reader = BufReader::new(file);
                 if cursor.offset > 0 {
                     let skipped = reader
                         .read_until(b'\n', &mut Vec::new())
-                        .map_err(|error| error.to_string())?;
+                        .map_err(io_error("skip_partial_line"))?;
                     cursor.offset += skipped as u64;
                 }
                 cursor
                     .read(reader, length)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(io_error("read_tail"))?;
                 let old_terminal = cursor.activity.as_ref().is_some_and(|activity| {
                     !activity.working
                         && cutoff
@@ -512,10 +594,10 @@ pub(super) fn read_rollout_snapshot(
             cursor
                 .read(
                     log.reader_at(cursor.offset)
-                        .map_err(|error| error.to_string())?,
+                        .map_err(io_error("open_append"))?,
                     length,
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(io_error("read_append"))?;
         }
         cursor.length = length;
     }
@@ -523,6 +605,7 @@ pub(super) fn read_rollout_snapshot(
     cursor.source = Some(source);
     let mut activity = cursor.activity.clone();
     if let Some(activity) = activity.as_mut() {
+        activity.turn_owner = Some(rollout_log::fragment_id(path).unwrap_or(id).to_owned());
         activity.questions = cursor.questions.clone();
         activity.metrics_revision = cursor.metrics_revision.clone();
         activity.observed = true;
@@ -535,18 +618,32 @@ pub(super) fn read_rollout_snapshot(
         generation.phase = if activity.execution_status.as_deref() == Some("compacting") {
             "compacting"
         } else if activity.working {
-            "running"
+            if cursor
+                .synchronous_questions
+                .iter()
+                .any(|call| cursor.pending_tools.contains(call))
+            {
+                "user"
+            } else if activity.waiting_for_tool {
+                "tool"
+            } else if generation.phase.is_empty() || generation.phase == "idle" {
+                "processing"
+            } else {
+                &generation.phase
+            }
         } else {
             "idle"
         }
         .into();
         generation.at = Some(activity.last_response_at.max(activity.activity_at));
+        generation.waiting_since = activity.questions.pending_since();
         activity.generation = Some(generation);
         if activity.working
             && !cutoff.is_some_and(|cutoff| {
                 activity.execution_started_at.unwrap_or(0) >= seconds_or_millis(cutoff)
             })
         {
+            activity.unverified_work = cutoff.is_none();
             activity.working = false;
             activity.execution_started_at = None;
             activity.execution_status = None;
@@ -557,8 +654,78 @@ pub(super) fn read_rollout_snapshot(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore="replays the three confirmed local logs read-only at the screenshot boundaries"]
+    fn live_calendar_activity_replay() {
+        use std::io::{Seek,SeekFrom};
+        let home=super::super::codex_home().unwrap();let db=rusqlite::Connection::open_with_flags(home.join("state_5.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        for (id,boundary) in [
+            ("01a216de-584d-7332-ab96-ed30a191a8b5","2026-11-29T03:05:58.691Z"),
+            ("01a21c1b-1291-7613-92c5-515b3f347d33","2026-11-29T03:05:56.734Z"),
+            ("01a1f8a1-50fa-7112-a44d-773e603880ec","2026-11-29T03:07:23.476Z"),
+        ] {
+            let path:String=db.query_row("SELECT rollout_path FROM threads WHERE id=?1",[id],|r|r.get(0)).unwrap();let mut file=File::open(&path).unwrap();let offset=file.metadata().unwrap().len().saturating_sub(8*1024*1024);file.seek(SeekFrom::Start(offset)).unwrap();let mut reader=BufReader::new(file);if offset>0{let mut ignored=String::new();reader.read_line(&mut ignored).unwrap();}
+            let limit=super::super::diagnostics::timestamp(boundary).unwrap();let mut cursor=Cursor::default();cursor.generation=generation::State::new(id);
+            for line in reader.lines(){if let Ok(record)=serde_json::from_str::<Record>(&line.unwrap()){if record.timestamp.as_deref().and_then(super::super::diagnostics::timestamp).is_some_and(|at|at<=limit){cursor.apply(record);}}}
+            let activity=cursor.activity.unwrap();assert_eq!(activity.last_activity_at(),limit);println!("{id}: {boundary}, last user={}, status={:?}",activity.last_user_message_at,activity.execution_status);
+        }
+    }
+    #[test]
+    fn user_send_time_is_not_inferred_from_turn_or_output_events() {
+        let mut cursor = Cursor::default();
+        let apply = |cursor: &mut Cursor, second: u8, kind: &str, payload: Value| {
+            cursor.apply(serde_json::from_value(serde_json::json!({"type":kind,"timestamp":format!("2026-08-31T10:00:{second:02}Z"),"payload":payload})).unwrap());
+        };
+        apply(&mut cursor,0,"event_msg",serde_json::json!({"type":"task_started","turn_id":"a"}));
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,0);
+        apply(&mut cursor,1,"event_msg",serde_json::json!({"type":"user_message","message":"actual user input"}));
+        let sent=super::super::diagnostics::timestamp("2026-08-31T10:00:01Z").unwrap();
+        apply(&mut cursor,5,"response_item",serde_json::json!({"type":"message","role":"assistant","content":[{"text":"later output"}]}));
+        apply(&mut cursor,8,"event_msg",serde_json::json!({"type":"task_complete","turn_id":"a"}));
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,sent);
+        apply(&mut cursor,12,"event_msg",serde_json::json!({"type":"task_started","turn_id":"b"}));
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,sent);
+        apply(&mut cursor,13,"response_item",serde_json::json!({"type":"message","role":"user","content":[{"text":"next user input"}]}));
+        assert_eq!(cursor.activity.as_ref().unwrap().last_user_message_at,super::super::diagnostics::timestamp("2026-08-31T10:00:13Z").unwrap());
+    }
     use super::*;
     use std::{fs::File, io::Write};
+    #[test]
+    #[ignore = "read-only snapshot replay; requires CODEX_PANE_VERIFY_ROLLOUT_PATH and CODEX_PANE_VERIFY_METRICS_THREAD"]
+    fn live_activity_at_reported_screenshot_time() {
+        let path = std::env::var("CODEX_PANE_VERIFY_ROLLOUT_PATH").unwrap();
+        let id = std::env::var("CODEX_PANE_VERIFY_METRICS_THREAD").unwrap();
+        let mut output = tempfile::NamedTempFile::new().unwrap();
+        let mut cursor = Cursor {
+            generation: generation::State::new(&id),
+            ..Default::default()
+        };
+        for line in BufReader::new(File::open(path).unwrap()).lines() {
+            let line = line.unwrap();
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value["timestamp"]
+                .as_str()
+                .is_some_and(|at| at > "2026-11-27T11:43:02.999Z")
+            {
+                continue;
+            }
+            writeln!(output, "{line}").unwrap();
+            if let Ok(record) = serde_json::from_value(value) {
+                cursor.apply(record);
+            }
+        }
+        let cold = super::read_rollout_snapshot(output.path(), None, &id)
+            .unwrap()
+            .unwrap();
+        let warm = cursor.activity.unwrap();
+        println!(
+            "cold_turn={:?} cold_duration={:?} warm_turn={:?} warm_duration={:?}",
+            cold.turn_id, cold.execution_ms, warm.turn_id, warm.execution_ms
+        );
+        assert_eq!(cold.turn_id, warm.turn_id);
+    }
     fn read_rollout_snapshot(
         path: &Path,
         cutoff: Option<i64>,
@@ -566,6 +733,69 @@ mod tests {
         super::read_rollout_snapshot(path, cutoff, "main")
     }
 
+    #[test]
+    fn observable_request_phases_do_not_treat_completed_reasoning_as_live_thinking() {
+        let mut cursor = Cursor {
+            generation: generation::State::new("main"),
+            ..Default::default()
+        };
+        let apply = |cursor: &mut Cursor, payload: Value, second: u8| {
+            cursor.apply(serde_json::from_value(serde_json::json!({"type":"event_msg","timestamp":format!("2026-11-27T00:00:{second:02}Z"),"payload":payload})).unwrap())
+        };
+        cursor.apply(
+            serde_json::from_value(
+                serde_json::json!({"type":"session_meta","payload":{"id":"main"}}),
+            )
+            .unwrap(),
+        );
+        apply(
+            &mut cursor,
+            serde_json::json!({"type":"task_started","turn_id":"turn"}),
+            0,
+        );
+        assert_eq!(cursor.generation.value.phase, "waiting");
+        apply(
+            &mut cursor,
+            serde_json::json!({"type":"item_started","turn_id":"turn","item":{"type":"Reasoning"}}),
+            1,
+        );
+        assert_eq!(cursor.generation.value.phase, "thinking");
+        apply(
+            &mut cursor,
+            serde_json::json!({"type":"item_completed","turn_id":"turn","item":{"type":"Reasoning"}}),
+            2,
+        );
+        assert_eq!(cursor.generation.value.phase, "waiting");
+        cursor.apply(serde_json::from_value(serde_json::json!({"type":"response_item","timestamp":"2026-11-27T00:00:03Z","payload":{"type":"function_call","call_id":"tool"}})).unwrap());
+        assert_eq!(cursor.generation.value.phase, "tool");
+        cursor.apply(serde_json::from_value(serde_json::json!({"type":"response_item","timestamp":"2026-11-27T00:00:06Z","payload":{"type":"function_call_output","call_id":"tool"}})).unwrap());
+        assert_eq!(cursor.generation.value.phase, "waiting");
+        assert_eq!(
+            cursor.generation.value.since,
+            super::super::diagnostics::timestamp("2026-11-27T00:00:06Z")
+        );
+        assert_eq!(
+            cursor.generation.value.previous_phase.as_deref(),
+            Some("tool")
+        );
+        assert_eq!(cursor.generation.value.previous_ms, Some(3000));
+        cursor.generation.phase(
+            "waiting",
+            super::super::diagnostics::timestamp("2026-11-27T00:00:08Z"),
+        );
+        assert_eq!(cursor.generation.value.previous_ms, Some(3000));
+        assert_eq!(
+            cursor.generation.value.since,
+            super::super::diagnostics::timestamp("2026-11-27T00:00:06Z")
+        );
+        apply(
+            &mut cursor,
+            serde_json::json!({"type":"task_started","turn_id":"new"}),
+            10,
+        );
+        assert_eq!(cursor.generation.value.previous_phase, None);
+        assert_eq!(cursor.generation.value.previous_ms, None);
+    }
     #[test]
     fn generation_event_time_survives_compression_without_becoming_fresh() {
         let dir = tempfile::tempdir().unwrap();
@@ -646,6 +876,68 @@ mod tests {
         );
     }
     #[test]
+    fn pending_async_questions_are_not_synchronous_model_blockers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("question-phases.jsonl");
+        let mut events = vec![
+            serde_json::json!({"type":"session_meta","payload":{"id":"main"}}),
+            serde_json::json!({"type":"event_msg","timestamp":"2026-11-27T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}),
+        ];
+        let mut apply = |kind: &str, payload: Value, second: u8| {
+            events.push(serde_json::json!({"type":kind,"timestamp":format!("2026-11-27T00:00:{second:02}Z"),"payload":payload}));
+            std::fs::write(
+                &path,
+                events
+                    .iter()
+                    .map(|event| format!("{event}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+            read_rollout_snapshot(&path, Some(100)).unwrap().unwrap()
+        };
+        let call = |name: &str, id: &str| serde_json::json!({"type":"function_call","call_id":id,"name":name,"arguments":"{\"questions\":[{}]}"});
+        let returned = |id: &str| serde_json::json!({"type":"function_call_output","call_id":id});
+        apply(
+            "response_item",
+            call("request_user_input_async", "async"),
+            1,
+        );
+        apply("response_item", returned("async"), 2);
+        let output = apply(
+            "event_msg",
+            serde_json::json!({"type":"item_started","turn_id":"turn","item":{"type":"AgentMessage"}}),
+            3,
+        );
+        assert!(
+            output.questions.is_pending(),
+            "keep the unanswered-question hint"
+        );
+        assert_eq!(output.generation.unwrap().phase, "output");
+        apply("response_item", call("ordinary_tool", "tool"), 4);
+        let blocked = apply("response_item", call("request_user_input", "sync"), 5);
+        assert_eq!(blocked.generation.unwrap().phase, "user");
+        let resumed_tool = apply("response_item", returned("sync"), 7);
+        let generation = resumed_tool.generation.unwrap();
+        assert_eq!(generation.phase, "tool");
+        assert_eq!(generation.previous_phase.as_deref(), Some("user"));
+        assert_eq!(generation.previous_ms, Some(2000));
+        apply("response_item", returned("tool"), 8);
+        apply(
+            "response_item",
+            call("request_user_input", "second-sync"),
+            9,
+        );
+        let resumed_model = apply("response_item", returned("second-sync"), 11);
+        assert!(
+            resumed_model.questions.is_pending(),
+            "unanswered async question is still present"
+        );
+        let generation = resumed_model.generation.unwrap();
+        assert_eq!(generation.phase, "waiting");
+        assert_eq!(generation.previous_phase.as_deref(), Some("user"));
+        assert_eq!(generation.previous_ms, Some(2000));
+    }
+    #[test]
     fn question_events_follow_answers_across_turns_and_compression() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("questions.jsonl");
@@ -666,16 +958,20 @@ mod tests {
             )
             .unwrap()
         };
+        write(&events[..events.len()-1]);
+        let waiting=read_rollout_snapshot(&path,Some(100)).unwrap().unwrap();
+        assert!(waiting.working&&waiting.questions.is_pending(),"the ongoing question must remain waiting");
         write(&events);
         let completed = read_rollout_snapshot(&path, Some(100)).unwrap().unwrap();
         assert!(
-            completed.questions.is_pending(),
-            "accepted is not an answer and completion does not close async questions"
+            !completed.questions.is_pending(),
+            "explicit completion closes the async question"
         );
         assert!(!completed.working);
         events.push(serde_json::json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"second","started_at":140}}));
+        events.push(serde_json::json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"next-q","arguments":"{\"questions\":[{},{}]}"}}));
         for index in 0..2 {
-            let body = serde_json::json!([{"questionItemId":serde_json::json!(["request_user_input_async","q",index]).to_string(),"answer":"yes"}]);
+            let body = serde_json::json!([{"questionItemId":serde_json::json!(["request_user_input_async","next-q",index]).to_string(),"answer":"yes"}]);
             events.push(serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>")}]}}));
             write(&events);
             let active = read_rollout_snapshot(&path, Some(100)).unwrap().unwrap();

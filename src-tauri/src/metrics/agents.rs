@@ -3,7 +3,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{collections::BTreeMap, io::BufRead, path::Path};
 
-fn parent(value: &Value) -> Option<&str> {
+pub(crate) fn parent(value: &Value) -> Option<&str> {
     value["parent_thread_id"]
         .as_str()
         .or_else(|| value["subagent"]["thread_spawn"]["parent_thread_id"].as_str())

@@ -1,6 +1,6 @@
 # 文档总览 / Documentation index
 
-更新日期：2026-11-27。源码版本 v0.6.7（[说明 / Release notes](releases/v0.6.7.md)）；Windows 附件由对应标签工作流构建并发布，实际可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。本文是 CodexChatPane 的全功能入口。功能说明采用本批交付后的行为口径；历史测试、当前检查和实际部署证据单独记录，不以文档更新代表测试通过或 EXE 已更新。
+2026-12-06 更新。本文对应本地源码 **v0.9.6**（[版本说明 / Release notes](releases/v0.9.6.md)）。当前可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。
 
 This index covers the complete feature set. Feature descriptions use the delivery behavior; dated test results and actual deployment evidence remain separate. English guides summarize the same behavior; detailed numerical and parser references are in Chinese.
 
@@ -13,39 +13,42 @@ This index covers the complete feature set. Feature descriptions use the deliver
 | 数据所有权与功能边界 / Product model | [产品模型](product.zh-CN.md) | [Product](product.md) |
 | 启动、监听、并发、缓存 / Architecture | [架构](architecture.zh-CN.md) | [Architecture](architecture.md) |
 | 本地数据、MCP、内部测试入口 / Integration | [接入](integration.zh-CN.md) | [Integration](integration.md) |
+| AI 与脚本调用 Pane / Local CLI API (v1) | [CLI 接口与可运行示例](pane-cli-api.zh-CN.md) | Same API reference |
 | 统计公式、日志与请求归属 / Metrics | [对话性能与详情](conversation-metrics.zh-CN.md) | Same technical reference |
 | 重置周期、消费归属、计价 / Usage accounting | [额度与消耗](usage-history.zh-CN.md) | Same technical reference |
 | 测试、增量编译、安装和发布 / Development | [开发与验证](development.zh-CN.md) | [Development](development.md) |
+
+[单 Codex 对话树](conversation-tree.zh-CN.md)涵盖同项目挂载、三个入口、筛选与排序。[深色主界面](images/guide-activity.zh-CN.png)使用示例名称。
 
 ## 全功能清单 / Feature coverage
 
 | 功能 | 用户行为与数据边界 | 说明入口 |
 | --- | --- | --- |
-| 源码主界面 | 隐藏 Projects/Chats 切换，仅显示 Projects；保留独立 Chats 页代码；标题名加粗并显示包版本 | [主界面](usage.zh-CN.md#2-主界面) |
+| 主界面 | 顶栏列表、搜索、历史、雷达、窗口模式和托盘；Projects 内嵌树与独立 Chats 两种布局 | [主界面](usage.zh-CN.md#2-主界面) |
 | Project / Chat 目录 | 状态库元数据先显示；真实标题、项目关系、归档及 Pin；无项目对话单独归类 | [产品](product.zh-CN.md#4-project-与-chat-归类)、[启动数据流](architecture.zh-CN.md#3-启动与刷新) |
-| 动态列表 | 最近天数、独立标题搜索、手动加入/移出；状态单选与 ALL 显示全部；项目过滤多选；P 项目列显隐、独立项目排序与漏斗；窄栏更多菜单、开启即定位的文件夹联动 | [主界面](usage.zh-CN.md#2-主界面) |
-| 本地组织 | 多层 Folder、交叉 Group、Star、顺序、折叠、多选、拖动及本地回收；不改真实项目目录 | [常用操作](usage.zh-CN.md#3-常用操作)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
+| 动态区和所有对话 | 最近自然日与全日期两种范围；各自保存 `C`、`P`、置顶、项目、Star 和状态；支持挂载树、标题关键词移出及下方联动 | [主界面](usage.zh-CN.md#2-主界面) |
+| 本地组织 | 文件夹、Star、顺序、折叠、多选、拖动及本地回收；不改真实项目目录 | [常用操作](usage.zh-CN.md#3-常用操作)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
 | 分栏收起 | Projects 与 Chats 各自关闭、各自展开，恢复保留内容状态 | [主界面](usage.zh-CN.md#2-主界面) |
-| 状态与诊断 | 未读错误优先于待回答 `?`、完成待查看、工作中、已读；已读对话按时间倒序；错误已读后保留标识，解除或下一轮正常时清除 | [产品状态](product.zh-CN.md#5-排序与状态)、[使用](usage.zh-CN.md#2-主界面) |
-| 打开与新建 | Deep Link 定位对话，按项目路径新建；打开文件夹、所属项目、复制标题/链接/诊断 | [Deep Link](integration.zh-CN.md#2-deep-link)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
-| Codex 写操作 | 重命名、Pin、Project Pin、归档/恢复；新旧 MCP 管道发现、能力校验、结果回读 | [App MCP](integration.zh-CN.md#3-codex-app-mcp) |
-| 归档与菜单 | 归档行只显示恢复；面板不透明、不穿透；所有菜单在外部点击或失焦时关闭 | [菜单](usage.zh-CN.md#6-右键菜单速查) |
+| 状态与诊断 | 待回答、需关注错误、待查看、工作中、已读；同档保持相对顺序，新进入的排顶部 | [产品状态](product.zh-CN.md#5-排序与状态)、[使用](usage.zh-CN.md#2-主界面) |
+| 打开与新建 | Deep Link 定位对话，按项目路径新建；复制标题、链接或诊断，直接打开预览和详情 | [Deep Link](integration.zh-CN.md#2-deep-link)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
+| Codex 写操作 | 重命名、Pin、Project Pin、归档/恢复、迁移项目及永久删除；能力校验与结果回读 | [App MCP](integration.zh-CN.md#3-codex-app-mcp) |
+| 归档与菜单 | 归档行提供恢复与预览，按保存关系恢复所在对话树 | [菜单](usage.zh-CN.md#6-右键菜单速查) |
 | 对话预览 | 默认关闭，开启后按页读取目标正文；兼容压缩与续接，可显示继承正文 | [使用](usage.zh-CN.md#预览对话)、[读取器](conversation-metrics.zh-CN.md#21-自动压缩与历史片段2026-10-15) |
 | 选中对话指标 | 当前轮次最近有效结算请求的首字/速度/缓存率，含中断轮次，结算后自动更新；不读全部对话 | [统计](conversation-metrics.zh-CN.md#1-目标与已确定的边界) |
-| Σ 总速度 | 运行中主对话近期加权预测求和；工具等待保留，当前压缩排除，无静默过期；`Σ≈125t/s` / `Σ0t/s` / `Σ—` | [Σ 口径](conversation-metrics.zh-CN.md#45-σ-的近期请求预测2026-10-28) |
+| Σ 总速度 | 符合条件的运行中普通对话及子代理求和。`Σ(3)` 表示 3 条对话，`Σ(3\|2)` 另含 2 个子代理。悬停查看各自样本 | [使用](usage.zh-CN.md#查看对话统计) |
 | 对话详情 | 独立窗口、默认最新轮次、每页 50 轮、全会话汇总、活动记录数、工具汇总、消费、历史 Fast 标识；无请求/活动正文 | [详情](conversation-metrics.zh-CN.md#6-详情页可展示内容) |
 | 子代理 | 按直接父子关系列出并后台逐项回填自身统计，点击进入正常对话详情；消费保留主/子构成，主轮次与主速度不混子用量 | [子代理](conversation-metrics.zh-CN.md#34-主对话与子智能体)、[消费](usage-history.zh-CN.md#消耗与计价) |
 | 状态栏额度 | 5h/W 剩余百分比，5h 带重置时刻；无 5h 隐藏 W；右侧卡数量带 7/3 天到期标识，整块共用 tips | [额度入口](usage-history.zh-CN.md#入口与显示) |
 | 重置记录 | W 当前周期置顶、最近 5 次、每次更多 10 条；自然/待确认/提前/卡重置、预计值、最后剩余、总 Token、展开模型详情 | [额度周期](usage-history.zh-CN.md#额度周期) |
 | 周期识别与稳定边界 | 连续观察确认固定/浮动模式，证据不足保留候选；统一显示/查询边界，历史细化及误周期修正保留关闭状态 | [窗口模式](usage-history.zh-CN.md#窗口模式与候选)、[事件身份](usage-history.zh-CN.md#采用边界与事件身份) |
-| 提前重置通知 | 手动关闭、持久去重；重置时间、上一周期、剩余额度、模型 Token/占比/输入输出/缓存/推理/API 金额 | [通知布局](usage-history.zh-CN.md#入口与显示) |
+| 额度通知 | 从状态栏打开，可翻看进行中及历史，显示周期边界、Token、缓存率、Token 占比与 API 估值，右下角进入详情 | [使用](usage.zh-CN.md#查看对话统计) |
 | 消耗范围 | W 单周期/多周期并集/所有周期，或自然日/周/月/全部；两类不取交集，项目/来源/Fast 组合筛选 | [消耗界面](usage-history.zh-CN.md#入口与显示) |
 | 模型与趋势 | 顶部总计及模型表，默认 Token 的每日模型堆叠柱，可切 API 金额；tips 完整拆分，颜色稳定 | [模型展示](usage-history.zh-CN.md#入口与显示) |
 | 消耗汇总 | 项目/日期展开模型；按对话用真实标题，展开用户提问轮次和子代理；支持列排序 | [轮次与汇总](usage-history.zh-CN.md#入口与显示) |
 | API 等价计价 | 未缓存输入/缓存/输出分项，按模型、档位与上下文价格；未知保留，不冒充订阅 credits 或账单 | [计价](usage-history.zh-CN.md#消耗与计价) |
 | 懒加载与持久缓存 | 先缓存后补读，按范围/可见行/展开项读取，变化 ID 增量更新，跨机器/账号/数据源隔离 | [架构缓存](architecture.zh-CN.md#缓存与失效)、[消费缓存](usage-history.zh-CN.md#存储与性能) |
 | JSONL / ZST / 续接 | 共用逻辑读取器；完整行游标、历史链、线程身份与响应去重；继承正文可预览但不重复计量 | [解析](conversation-metrics.zh-CN.md#7-解析流程与降级) |
-| 窗口与外观 | 多主题、明暗、中文/英文、分级字号、列宽/分栏；普通/随 Codex/置顶、托盘、双屏物理位置记忆 | [设置](usage.zh-CN.md#4-设置) |
+| 窗口与外观 | 浅色、Tokyo Night 深色及跟随系统。切入随 Codex 模式时一次贴合，支持手动调整、托盘及双屏位置记忆 | [设置](usage.zh-CN.md#4-设置) |
 | 导入导出与诊断 | 只导出工具配置和整理关系；日志等级与日志路径；可选本机调试端口，默认关闭 | [设置与排障](usage.zh-CN.md#4-设置) |
 | 内部数据测试 | 第二实例提交 JSON 测试事件；已接通知预览，内存展示，不修改真实额度或关闭记录 | [测试协议及例子](integration.zh-CN.md#6-内部数据测试入口) |
 | 构建与发布 | 前端指纹/Cargo 增量缓存；本地固定 EXE，公开附件带版本；部署核对进程与哈希 | [开发交付](development.zh-CN.md#3-构建便携版-windows-exe) |

@@ -5,7 +5,73 @@ pub const PRICE_URL: &str = "https://developers.openai.com/api/docs/pricing";
 // March 1, 2027 at midnight Pacific (UTC-08:00).
 const ULTRAFAST_LIST_PRICE_START_MS: i64 = 1_803_888_000_000;
 
-pub fn estimate(
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Rates {
+    input: Option<f64>,
+    cached: Option<f64>,
+    output: Option<f64>,
+    write_30m: Option<f64>,
+    write_12h: Option<f64>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+struct Key {
+    model: String,
+    tier: String,
+    long: bool,
+}
+
+fn zero_policy(model: Option<&str>) -> bool {
+    model.is_none_or(|name| {
+        name.trim().is_empty()
+            || matches!(
+                name,
+                "gpt-reserve" | "codex-auto-review" | "gpt-5.3-codex-spark"
+            )
+    })
+}
+
+fn model_id(model: &str) -> &str {
+    match model {
+        "gpt-6.1-sol-latest" => "gpt-6.1-sol",
+        value => value,
+    }
+}
+
+fn tier_id(tier: Option<&str>) -> &str {
+    match tier {
+        None | Some("default" | "standard" | "auto") => "standard",
+        Some("priority" | "fast") => "fast",
+        Some(value) => value,
+    }
+}
+
+fn valid_usage(input: u64, cached: u64, writes: Option<u64>) -> bool {
+    cached <= input && writes.is_none_or(|n| n <= input - cached)
+}
+
+impl Rates {
+    fn cost(self, input: u64, cached: u64, output: u64, writes: Option<u64>) -> Option<f64> {
+        fn charge(tokens: u64, rate: Option<f64>) -> Option<f64> {
+            if tokens == 0 {
+                Some(0.0)
+            } else {
+                Some(tokens as f64 * rate?)
+            }
+        }
+        let writes = writes.unwrap_or(0);
+        Some(
+            (charge(input - cached - writes, self.input)?
+                + charge(cached, self.cached)?
+                + charge(output, self.output)?
+                + charge(writes, self.write_30m)?)
+                / 1_000_000.0,
+        )
+    }
+}
+
+#[cfg(test)]
+fn estimate(
     model: Option<&str>,
     tier: Option<&str>,
     input: u64,
@@ -14,87 +80,86 @@ pub fn estimate(
     writes: Option<u64>,
     settled_at: Option<i64>,
 ) -> Option<f64> {
-    if cached > input || writes.is_some_and(|n| n > input - cached) {
-        return None;
-    }
-    // User accounting policy: retain usage, but do not charge these records locally.
-    if model.is_none_or(|name| {
-        name.trim().is_empty()
-            || matches!(
-                name,
-                "gpt-reserve" | "codex-auto-review" | "gpt-5.3-codex-spark"
-            )
-    }) {
-        return Some(0.0);
-    }
-    let model = model?;
-    let (input_rate, cache_rate, output_rate, long_context, write_rate) = match model {
-        "gpt-6.2-astra" => (8.0, 0.4, 40.0, true, true),
-        "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6.1-sol-latest" => (2.0, 0.1, 10.0, true, true),
-        "gpt-6.1-terra" => (1.0, 0.05, 5.0, true, true),
-        "gpt-6-astra" => (10.0, 1.0, 50.0, true, true),
-        "gpt-6-sol" => (2.0, 0.2, 10.0, true, true),
-        "gpt-6-luna" => (0.1, 0.01, 0.5, true, true),
-        "gpt-5.6-sol" => (4.0, 0.4, 20.0, true, true),
-        "gpt-5.6-terra" => (2.0, 0.2, 12.0, true, true),
-        "gpt-5.6-luna" => (0.2, 0.02, 1.2, true, true),
-        "gpt-5.5" => (5.0, 0.5, 30.0, true, false),
-        "gpt-5.4" => (2.5, 0.25, 15.0, true, false),
-        "gpt-5.4-mini" => (0.75, 0.075, 4.5, false, false),
-        "gpt-5.4-nano" => (0.2, 0.02, 1.25, false, false),
-        "gpt-5.2" => (1.75, 0.175, 14.0, false, false),
-        "gpt-5.1" => (1.25, 0.125, 10.0, false, false),
-        "gpt-5" => (1.25, 0.125, 10.0, false, false),
-        _ => return None,
-    };
-    let long = long_context && input > 272000;
+    Book::default().estimate(
+        model,
+        tier,
+        input,
+        cached,
+        output,
+        writes,
+        settled_at,
+        &mut Dependencies::default(),
+    )
+}
+
+// This is the pre-update baseline. New price observations belong in the history.
+const BASE_MODELS: &[(&str, (f64, f64, f64, bool, bool))] = &[
+    ("gpt-6.2-astra", (8.0, 0.4, 40.0, true, true)),
+    ("gpt-6.2-sol", (2.0, 0.1, 10.0, true, true)),
+    ("gpt-6.1-sol", (2.0, 0.1, 10.0, true, true)),
+    ("gpt-6.1-terra", (1.0, 0.05, 5.0, true, true)),
+    ("gpt-6-astra", (10.0, 1.0, 50.0, true, true)),
+    ("gpt-6-sol", (2.0, 0.2, 10.0, true, true)),
+    ("gpt-6-luna", (0.1, 0.01, 0.5, true, true)),
+    ("gpt-5.6-sol", (4.0, 0.4, 20.0, true, true)),
+    ("gpt-5.6-terra", (2.0, 0.2, 12.0, true, true)),
+    ("gpt-5.6-luna", (0.2, 0.02, 1.2, true, true)),
+    ("gpt-5.5", (5.0, 0.5, 30.0, true, false)),
+    ("gpt-5.4", (2.5, 0.25, 15.0, true, false)),
+    ("gpt-5.4-mini", (0.75, 0.075, 4.5, false, false)),
+    ("gpt-5.4-nano", (0.2, 0.02, 1.25, false, false)),
+    ("gpt-5.2", (1.75, 0.175, 14.0, false, false)),
+    ("gpt-5.1", (1.25, 0.125, 10.0, false, false)),
+    ("gpt-5", (1.25, 0.125, 10.0, false, false)),
+];
+
+fn baseline(
+    model: &str,
+    tier: &str,
+    long: bool,
+    at: i64,
+    rates: (f64, f64, f64, bool, bool),
+) -> Option<Rates> {
+    let (input_rate, cache_rate, output_rate, long_context, write_rate) = rates;
+    let long = long_context && long;
     let gpt_62 = matches!(model, "gpt-6.2-astra" | "gpt-6.2-sol");
     let multiplier = match tier {
-        Some("priority" | "fast")
-            if model == "gpt-5.4-nano" || (long && matches!(model, "gpt-5.4" | "gpt-5.5")) =>
-        {
+        "fast" if model == "gpt-5.4-nano" || (long && matches!(model, "gpt-5.4" | "gpt-5.5")) => {
             return None
         }
-        Some("priority" | "fast") if model == "gpt-5.5" => 2.5,
-        Some("priority" | "fast") => 2.0,
-        Some("ultrafast") if gpt_62 => {
-            if settled_at? < ULTRAFAST_LIST_PRICE_START_MS {
+        "fast" if model == "gpt-5.5" => 2.5,
+        "fast" => 2.0,
+        "ultrafast" if gpt_62 => {
+            if at < ULTRAFAST_LIST_PRICE_START_MS {
                 3.0
             } else {
                 6.0
             }
         }
-        Some("ultrafast")
-            if matches!(model, "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-sol-latest") =>
-        {
-            6.0
-        }
-        Some("flex") if gpt_62 => return None,
-        Some("flex" | "batch") => 0.5,
-        None | Some("default" | "standard" | "auto") => 1.0,
+        "ultrafast" if matches!(model, "gpt-6-astra" | "gpt-6.1-sol") => 6.0,
+        "flex" if gpt_62 => return None,
+        "flex" | "batch" => 0.5,
+        "standard" => 1.0,
         _ => return None,
     };
     let input_multiplier = if long { 2.0 } else { 1.0 };
     let output_multiplier = if long { 1.5 } else { 1.0 };
     let input_rate = input_rate * multiplier;
     let output_rate = output_rate * multiplier;
-    let cache_rate = if model == "gpt-5.4" && !long && matches!(tier, Some("batch" | "flex")) {
+    let cache_rate = if model == "gpt-5.4" && !long && matches!(tier, "batch" | "flex") {
         0.13
     } else {
         cache_rate * multiplier
     };
     // Cache write TTL is absent in Codex logs; use the published 30m rate as the estimate.
-    let write_premium = if write_rate {
-        writes.unwrap_or(0) as f64 * input_rate * 0.25
-    } else {
-        0.0
-    };
-    Some(
-        (((input - cached) as f64 * input_rate + cached as f64 * cache_rate + write_premium)
-            * input_multiplier
-            + output as f64 * output_rate * output_multiplier)
-            / 1_000_000.0,
-    )
+    let input = input_rate * input_multiplier;
+    Some(Rates {
+        input: Some(input),
+        cached: Some(cache_rate * input_multiplier),
+        output: Some(output_rate * output_multiplier),
+        write_30m: Some(if write_rate { input * 1.25 } else { input }),
+        write_12h: write_rate.then_some(input * 2.0),
+    })
 }
 
 #[cfg(test)]
@@ -291,3 +356,11 @@ mod tests {
         );
     }
 }
+mod history;
+mod official;
+
+#[cfg(test)]
+pub(crate) use history::apply_test_prices;
+pub(crate) use history::{book, start, Book, Dependencies};
+
+use serde::{Deserialize, Serialize};

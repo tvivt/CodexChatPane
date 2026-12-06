@@ -156,6 +156,7 @@ pub(crate) fn database(home: &Path) -> Result<Connection, String> {
     let mut db = super::open_database(&directory.join(format!("usage-cache-{hash:016x}.sqlite")))?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS cache_identity(value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS usage_reports(key TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS usage_title_totals(thread_id TEXT PRIMARY KEY,signature TEXT NOT NULL,data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS usage_indexed_ranges(key TEXT PRIMARY KEY,from_at INTEGER,to_at INTEGER);
         CREATE TABLE IF NOT EXISTS usage_days(day INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS usage_metadata(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);

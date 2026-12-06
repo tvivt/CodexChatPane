@@ -1,69 +1,56 @@
 # CodexChatPane
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+English · [简体中文](README.zh-CN.md)
 
-CodexChatPane is a chat sidebar for Codex Desktop on Windows. When you work on several projects at once, see which chats are running, which have finished, and which are waiting for your answer in one place. Click a chat title to return to Codex and continue the conversation. By default, the pane shows and hides with Codex. Position it alongside the Codex window to keep projects, chats, and quotas in the same workspace.
+CodexChatPane is a chat sidebar for Codex Desktop on Windows. See which chats are running, which need an answer, and which have finished across your projects. Click a chat title to pick up where you left off in Codex.
 
-**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)**
+**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)** · [User guide](doc/usage.md) · [Release notes](doc/releases/v0.9.6.md#english)
 
-![CodexChatPane interface with English area labels](CodexChatPane.en.png)
-
-## Highlights
-
-- **Quotas and consumption in one place**: Track 5h/W quota, reset history, Token usage and API-equivalent cost. Compare projects, chats and periods, with model breakdowns and separate subagent usage.
-- **MCP operations without direct database edits**: Renaming, pinning, archiving and restoring use Codex's MCP tools. The app reads Codex's original databases without writing to them directly.
-- **Lightweight local app**: A Rust backend uses file-change notifications, incremental reads, cached results and on-demand details to reduce repeated scans of chat histories.
-
-## Recent activity · See which chats need attention
-
-See chats from the last few days across projects. Status order puts unread errors first, followed by questions `?`, finished unread chats, running chats and read chats. Read chats use conversation time, newest first. Acknowledging an error retains its current diagnostic icon; recovery or a healthy next turn clears it.
-
-Adjust the number of days, manually include or exclude chats, filter multiple projects, group by project, then sort by status or chat title.
-
-Status icons use a single selection, with ALL selected by default. Click a state to show it, or ALL to show every state. The red warning icon filters chats with errors. Project filtering supports multiple selections. Search recent chat titles independently. P toggles the project column, with separate project sorting and filtering controls. Enable folder linkage to locate the selected chat immediately. On narrow panes, additional tools move into More while all six status controls remain visible.
-
-## Projects · Organize work by project
-
-Select a project to show its chats in the Chats pane. Status indicators beside each project help you see whether it has running chats, finished chats to review, or chats waiting for an answer.
-
-Pin or star projects and organize them in folders. Chats without a project have their own entry.
-
-## Chats · Find and continue a conversation
-
-Search the current project's chats by title, organize frequent chats with folders, pins and stars, and use the context menu to rename, archive or restore them. Click a title to open the original chat in Codex. Enable chat previews in Settings when you want to read before opening.
-
-Collapse and expand the Projects and Chats panes independently to keep the lists you need visible.
-
-## Chat metrics and quota consumption
-
-- **Selected-chat metrics**: The bottom bar shows values such as `1.8s·62t/s·93.40%`: first-token latency, estimated generation speed, and input cache hit rate. Σ is the estimated total speed of running chats; hover to see each chat's speed.
-- **Turn details**: Open Chat details from the context menu to inspect each turn's model, input and output Tokens, cache usage and speed, along with activity counts, tools and subagents.
-- **Quotas and periods**: Check remaining 5h/W quota, reset countdowns, reset-card counts and expiry information. Click the quota area for period history, quota remaining before each reset and each period's API-equivalent cost. It opens with the current period plus five recent periods, with ten more available at a time.
-- **Usage and cost**: Trend charts use different colors for each model and switch between Tokens and API-equivalent cost. Summarize by project, chat or date, then expand a chat to inspect turns and subagent usage. Parent updates include descendant workers and refresh expanded details; selected time ranges still apply to each request. API-equivalent cost is an estimate, not your subscription bill.
+<img src="doc/images/guide-activity.zh-CN.png" width="390" alt="CodexChatPane in dark mode, with elapsed time shown beside the selected running chat">
 
 ## Get started
 
-Requires Windows, Codex Desktop and WebView2 Runtime. The download is an unsigned portable executable. Open Codex Desktop, then run CodexChatPane to see local projects and chats. Use Settings to adjust the theme, language, font size and window mode.
+You need Windows, Codex Desktop, and the WebView2 Runtime. Download the portable EXE, open Codex Desktop, then run CodexChatPane. Your existing projects and chats appear in the pane. If you minimize it, reopen it from the Windows system tray.
 
-This is an experimental personal project, not an official Codex Desktop component. Codex updates may affect compatibility.
+The main screenshot uses example project names, chat titles, and quota figures. The download page lists published builds.
 
-## Documentation
+## Features
 
-| Topic | Document |
-| --- | --- |
-| User guide and settings | [Usage](doc/usage.md) |
-| Complete feature index | [Documentation](doc/README.md) |
-| Latency, speed, and statistics definitions (Chinese) | [Conversation metrics](doc/conversation-metrics.zh-CN.md) |
-| Quotas, consumption, and cost estimates (Chinese) | [Usage and consumption](doc/usage-history.zh-CN.md) |
-| v0.6.7 changes | [Release notes](doc/releases/v0.6.7.md) |
-| Source setup, tests, and builds | [Development and validation](doc/development.md) |
+### Recent activity and All chats
 
-## Local data and MCP operations
+Recent activity shows chats from the last few days. Click the calendar to change the range. `3` includes today and the previous two days, and `0` shows all dates. A project or the pinned section can have its own range. You can filter by project, star, or status. Running chats show how long they have been working, and a question mark flags a chat waiting for your answer. You can turn on model labels in Settings to see the model at the end of each row.
 
-- The app opens Codex's original databases in read-only mode and does not directly edit them. Changes such as renaming, pinning, archiving and restoring go through Codex's MCP tools; enable write operations in settings before using them.
-- Local folders, groups, themes, window settings and statistics caches are saved separately on your computer.
-- The app does not upload or host your conversations.
+The chat tree lets you nest one chat under another within the same project. Use the arrow beside the parent chat to expand or collapse its children.
 
-## License
+To find older chats, click the list icon beside the search button in the title bar to open **All chats**. It keeps its own filters and sort order. Click the list icon again to return to recent activity. If you remember the title, you can search directly from the title bar.
 
-[MIT License](LICENSE)
+### Projects and folders
+
+Use **Projects** to browse chats by project. You can put related projects in a folder and organize chats into folders within a project. The layout button beside **Projects** switches between chats under each project and a separate **Chats** section.
+
+<img src="doc/images/guide-folders.zh-CN.png" width="390" alt="The expanded Projects section shows projects organized into folders">
+
+### Manage Codex chats from the pane
+
+Enable **Codex MCP actions** in **Settings** to rename, pin, archive, restore, or move chats between projects. These actions update the corresponding chats in Codex.
+
+### Status bar
+
+When you select a chat, the status bar shows the time to first response, generation speed, and cache hit rate. Click the numbers to open chat details. `Σ` shows the combined generation speed of running chats and subagents. Hover over it to see individual speeds. Your remaining quota is on the far right.
+
+### Quota and reset notifications
+
+Click the remaining quota to see how much you have used and what is left in the current cycle. Use the arrows to review earlier cycles. Pane shows a notification when the quota resets. Click **Details** to see model usage and trends.
+
+<img src="doc/images/guide-quota.zh-CN.png" width="510" alt="A quota reset notice showing the cycle, remaining quota before the reset, and usage by model">
+
+### A window that follows Codex
+
+The window mode button is just left of Minimize. Switch to **Show with Codex** to fit Pane to the Codex chat list once. You can still move and resize it. Pane keeps your position and size when Codex hides and reappears. **Normal** and **Always on top** are also available. Open **Settings** from the app icon to change the theme or font size.
+
+## More information
+
+- [User guide](doc/usage.md)
+- [v0.9.6 release notes](doc/releases/v0.9.6.md#english)
+- [Development and builds](doc/development.md)
+- [MIT License](LICENSE)

@@ -1,0 +1,16 @@
+import {readFileSync,writeFileSync} from 'node:fs';
+import {performanceScenario} from './pane-performance-scenario.mjs';
+const root=new URL('../',import.meta.url),read=path=>readFileSync(new URL(path,root),'utf8'),mode=process.argv[2]||'after';
+if(!['baseline','before','after'].includes(mode))throw Error('mode must be baseline, before or after');
+const base=read('tests/project-layout.mjs'),scenario=performanceScenario.toString().replace('PERF_DATA',read('.runtime/build-cache/click-perf-data.json')).replace('PERF_METRIC',read('.runtime/build-cache/click-perf-metrics.json'));
+let code=base.slice(0,base.indexOf('const scenario=async()=>{'))+'const scenario='+scenario+';\n'+base.slice(base.indexOf('const expression=`'));
+code=code.replace("import {readFileSync} from 'node:fs';","import {readFileSync,writeFileSync} from 'node:fs';").replace(/const root=.*?,read=path=>/,`const root=new URL(${JSON.stringify(root.href)}),read=path=>`).replace('const program=','let program=').replace('const html=','let html=');
+const artifact=path=>JSON.stringify(new URL('.runtime/test-pane/'+path,root).pathname.replace(/^\/([A-Z]:)/,'$1'));
+const freeze=mode==='baseline'?`writeFileSync(${artifact('baseline-program.js')},program);writeFileSync(${artifact('baseline.html')},html);writeFileSync(${artifact('baseline.css')},read('src/styles.css'));` : mode==='before'?`program=readFileSync(${artifact('baseline-program.js')},'utf8');html=readFileSync(${artifact('baseline.html')},'utf8');`:'';
+code=code.replace('const scenario=',freeze+'\nconst scenario=');
+if(mode==='before')code=code.replace("JSON.stringify(read('src/styles.css'))",`JSON.stringify(readFileSync(${artifact('baseline.css')},'utf8'))`);
+code=code.replace('const {testTarget}=','const {testTarget,testIdentity}=');
+const trace=`const traceEvents=[];let finishTrace;const traceDone=new Promise(resolve=>finishTrace=resolve);socket.addEventListener('message',event=>{const value=JSON.parse(event.data);if(value.method==='Tracing.dataCollected')traceEvents.push(...value.params.value);if(value.method==='Tracing.tracingComplete')finishTrace();});const traceCommand=(id,method,params={})=>new Promise(resolve=>{const receive=event=>{const value=JSON.parse(event.data);if(value.id===id){socket.removeEventListener('message',receive);resolve(value);}};socket.addEventListener('message',receive);socket.send(JSON.stringify({id,method,params}));});await traceCommand(800,'Tracing.start',{categories:'toplevel,devtools.timeline,blink.user_timing',options:'record-as-much-as-possible'});\n`;
+code=code.replace('const response=await',trace+'const response=await').replace('await focusEmulation(false);',`await traceCommand(801,'Tracing.end');await traceDone;writeFileSync(${artifact('performance-'+mode+'-trace.json')},JSON.stringify({identity:testIdentity,traceEvents}));await focusEmulation(false);`);
+code=code.replace('console.log(JSON.stringify(response.result.result.value,null,2));',`writeFileSync(${artifact('performance-'+mode+'.json')},JSON.stringify({identity:testIdentity,...response.result.result.value}));console.log(JSON.stringify({mode:${JSON.stringify(mode)},samples:response.result.result.value.samples.length,rendererPids:testIdentity.rendererPids}));`);
+const runner=new URL('.runtime/test-pane/performance-runner.mjs',root);writeFileSync(runner,code);await import(runner.href+'?'+Date.now());

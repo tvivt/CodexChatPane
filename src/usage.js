@@ -3,6 +3,8 @@ import {createUsagePreloader} from './usage-preload.js';
 
 const usageEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const usageNumber = value => Number.isFinite(value) ? value.toLocaleString() : '—';
+export const usagePriceDate = data => (data.priceDate || '—')
+  + (data.priceObserved ? ' · '+t('部分价格按首次观测时间生效') : '');
 const usageTime = value => {
   if (!Number.isFinite(value)) return t('未知');
   const date = new Date(value), pad = n => String(n).padStart(2,'0');
@@ -63,14 +65,14 @@ export function resetCardsTip(limits, now = Date.now()) {
 
 function quotaNoticeEvents(cycles) {
   const events = new Map();
-  for (const c of cycles.filter(c => !c.acknowledged && ['early','card'].includes(c.resetType))) {
-    const id=c.noticeId||c.id, previous=events.get(id);
+  for (const c of cycles.filter(c => c.endedAt==null&&c.minutes===10080 || Number.isFinite(c.endedAt) && ['early','card','natural','natural_pending'].includes(c.resetType))) {
+    const id=c.endedAt==null?c.id:c.noticeId||c.id, previous=events.get(id);
     if (!previous || c.minutes > previous.minutes) events.set(id,{...c,id});
   }
-  return [...events.values()];
+  return [...events.values()].sort((a,b)=>(a.endedAt??Infinity)-(b.endedAt??Infinity) || a.id.localeCompare(b.id));
 }
-const quotaNoticeTime = at => Number.isFinite(at) ? usageTime(at).slice(5) : '—';
-const quotaCompact = value => Number.isFinite(value) ? value.toLocaleString('en', {notation:'compact',maximumFractionDigits:2}) : '—';
+const quotaNoticeTime = (at, withYear = false) => Number.isFinite(at) ? usageTime(at).slice(withYear ? 0 : 5) : '—';
+export const quotaCompact = value => Number.isFinite(value) ? value.toLocaleString('en', {notation:'compact',maximumFractionDigits:2}) : '—';
 const quotaNoticeTokens = totals => quotaCompact(totals?.input + totals?.output);
 const quotaCycleDuration = (start, end) => {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—';
@@ -78,96 +80,161 @@ const quotaCycleDuration = (start, end) => {
   return `${Math.floor(hours/24)}d${hours%24}h`;
 };
 export function usageCycleLabel(cycle, duration=false, now=Date.now()) {
-  const start=cycle.startedAt??cycle.observedStart;
-  const date=Number.isFinite(start)?new Date(start):null;
-  const observed=date?`${date.getFullYear()}${language()==='en'?' ':'年 '}${usageTime(start).slice(5)}`:t('未知');
-  const from=cycle.startedAt==null?`${t('未知')} · ${t('从首次观测计算')} ${observed}`:observed;
-  if(cycle.endedAt==null)return `${from} ${t('进行中')}${duration?` (${quotaCycleDuration(cycle.startedAt,now)})`:''}`;
-  const end=cycle.endedAt;
+  const date = at => {
+    const value = new Date(at), year = value.getFullYear();
+    const prefix = year === new Date(now).getFullYear() ? '' : `${year}${language()==='en'?' ':'年'}`;
+    const day = language()==='en' ? value.toLocaleDateString('en',{month:'short',day:'numeric'}) : `${value.getMonth()+1}月${value.getDate()}日`;
+    return `${prefix}${day} ${usageTime(at).slice(-5)}`;
+  };
+  const start=cycle.startedAt, end=cycle.endedAt;
+  const hasStart=Number.isFinite(start), hasEnd=Number.isFinite(end);
   const estimated=cycle.resetType==='natural_pending'?`${t('预计')} `:'';
-  return `${from} - ${estimated}${usageTime(end).slice(5)}${duration?` (${estimated}${quotaCycleDuration(cycle.startedAt,end)})`:''}`;
+  if (hasStart) {
+    const from=`${new Date(start).getFullYear()}${language()==='en'?' ':'年 '}${usageTime(start).slice(5)}`;
+    if (!hasEnd) return `${from} ${t('进行中')}${duration?` (${quotaCycleDuration(start,now)})`:''}`;
+    return `${from} - ${estimated}${usageTime(end).slice(5)}${duration?` (${estimated}${quotaCycleDuration(start,end)})`:''}`;
+  }
+  if (!hasStart && !hasEnd) return [t('计费周期待确认'),Number.isFinite(cycle.observedStart)?`${t('额度记录始于')} ${date(cycle.observedStart)}`:''].filter(Boolean).join(' · ');
+  return `${t('本期：')}${t('截至')} ${estimated}${date(end)}${Number.isFinite(cycle.observedStart)?` · ${t('额度记录始于')} ${date(cycle.observedStart)}`:''}`;
 }
 const quotaModelShare = (part, total) => {
   const tokens=part?.input+part?.output, all=total?.input+total?.output;
   return Number.isFinite(tokens)&&Number.isFinite(all)&&all>0 ? `${(tokens/all*100).toFixed(1)}%` : '—';
 };
 function quotaNoticeTotalsTip(totals) {
-  return totals ? `${t('输入 token')}：${usageNumber(totals.input)}\n${t('缓存 token')}：${usageNumber(totals.cached)}\n${t('输出 token')}：${usageNumber(totals.output)}\n${t('推理 token')}：${usageNumber(totals.reasoning)}` : '';
-}
-function quotaNoticeBreakdown(totals) {
-  return `<small>${usageEscape(t('输入'))} ${quotaCompact(totals.input)} · ${usageEscape(t('缓存占比'))} ${usagePercent(totals)} · ${usageEscape(t('输出'))} ${quotaCompact(totals.output)} · ${usageEscape(t('推理'))} ${quotaCompact(totals.reasoning)}</small>`;
+  return totals ? `${t('总 Token')}：${usageNumber(totals.input+totals.output)}\n${t('输入 token')}：${usageNumber(totals.input)}\n${t('缓存 token')}：${usageNumber(totals.cached)}\n${t('输出 token')}：${usageNumber(totals.output)}\n${t('推理 token')}：${usageNumber(totals.reasoning)}` : '';
 }
 function quotaModelList(entry) {
   const data=entry?.data,totals=data?.totals;
   const pending=data||entry?.error||entry?.unavailable?'—':'…';
-  const rows=data ? usageSortedRows(data.rows).map(row=>`<div class="quota-notice-model"><div class="quota-notice-model-head"><span class="quota-notice-model-name" title="${usageEscape(row.label)}">${usageEscape(row.label)}</span><span title="${usageEscape(quotaNoticeTotalsTip(row.totals))}">${quotaNoticeTokens(row.totals)} Token</span><span title="${usageEscape(t('输入＋输出 Token 占比'))}">${quotaModelShare(row.totals,totals)}</span><span title="${usageEscape(t('API 等价金额，非订阅扣款'))}">${usageEscape(usageMoney(row.totals))}</span></div>${quotaNoticeBreakdown(row.totals)}</div>`).join('') : '';
-  return `<div class="quota-notice-models">${rows}<div class="quota-notice-model quota-notice-total" title="${usageEscape(entry?.error||data?.warnings?.join('\n')||'')}"><div class="quota-notice-model-head"><span class="quota-notice-model-name">${usageEscape(t('合计'))}</span><span title="${usageEscape(quotaNoticeTotalsTip(totals))}">${totals?quotaNoticeTokens(totals):pending} Token</span><span></span><span>${totals?usageEscape(usageMoney(totals)):pending}</span></div>${totals?quotaNoticeBreakdown(totals):''}</div></div>`;
+  const rows=data ? usageSortedRows(data.rows).map(row=>`<div class="quota-notice-model"><div class="quota-notice-model-head"><span class="quota-notice-model-name" title="${usageEscape(row.label)}">${usageEscape(row.label.replace(/^gpt-/i,''))}</span><span title="${usageEscape(quotaNoticeTotalsTip(row.totals))}">${quotaNoticeTokens(row.totals)}</span><span>${usagePercent(row.totals)}</span><span title="${usageEscape(t('输入＋输出 Token 占比'))}">${quotaModelShare(row.totals,totals)}</span><span title="${usageEscape(t('API 等价金额，非订阅扣款'))}">${usageEscape(usageMoney(row.totals).replace(/^≈/,''))}</span></div></div>`).join('') : '';
+  return `<div class="quota-notice-models"><div class="quota-notice-model-head quota-notice-columns"><span>${usageEscape(t('模型'))}</span><span>Token</span><span>${usageEscape(t('缓存率'))}</span><span>${usageEscape(t('Token 占比'))}</span><span>${usageEscape(t('API 估价'))}</span></div>${rows}<div class="quota-notice-model quota-notice-total" title="${usageEscape(entry?.error||data?.warnings?.join('\n')||'')}"><div class="quota-notice-model-head"><span class="quota-notice-model-name">${usageEscape(t('合计'))}</span><span title="${usageEscape(quotaNoticeTotalsTip(totals))}">${totals?quotaNoticeTokens(totals):pending}</span><span>${usagePercent(totals)}</span><span>${quotaModelShare(totals,totals)}</span><span>${totals?usageEscape(usageMoney(totals).replace(/^≈/,'')):pending}</span></div></div></div>`;
 }
-export function quotaNoticeMarkup(cycles, reports = new Map()) {
-  return quotaNoticeEvents(cycles).map(c => {
-    const at=c.endedAt, start=c.startedAt;
-    const duration=quotaCycleDuration(start,at);
-    const remaining=c.remainingKnown!==false&&Number.isFinite(c.remaining)?`${Math.round(c.remaining)}%`:'—';
-    return `<section><header class="quota-notice-head"><strong>${usageEscape(c.resetType==='card'?usageReset('card'):t('额度提前重置'))}</strong><time>${usageEscape(quotaNoticeTime(at))}</time><span title="${usageEscape(t('重置前剩余'))}">${usageEscape(t('剩余'))}${remaining}</span><button class="icon-button" data-quota-dismiss="${usageEscape(c.id)}" aria-label="${usageEscape(t('关闭'))}">×</button></header><p class="quota-notice-period"><span>${usageEscape(t('首次使用'))} ${usageEscape(quotaNoticeTime(start))}</span><span>${usageEscape(t('重置周期'))} ${duration}</span></p>${quotaModelList(reports.get(c.id))}</section>`;
-  }).join('');
+export function quotaNoticeMarkup(cycles, reports = new Map(), selected) {
+  const events=quotaNoticeEvents(cycles), index=selected===undefined?events.length-1:events.findIndex(c=>c.id===selected), c=events[index];
+  const ongoing=Boolean(c&&c.endedAt==null);
+  const label=ongoing?t('进行中'):c?.resetType==='early'?t('额度提前重置'):c?.resetType==='card'?t('重置卡重置'):c?usageReset(c.resetType):t('暂无额度通知');
+  const timestamp=ongoing?t('进行中'):c?quotaNoticeTime(c.endedAt,true):'';
+  const arrow=(action,char,label,disabled)=>`<button type="button" data-quota-action="${action}" aria-label="${usageEscape(t(label))}" title="${usageEscape(t(label))}" ${disabled?'disabled':''}>${char}</button>`;
+  const duration=quotaCycleDuration(c?.startedAt,c?c.endedAt??Date.now():null);
+  const head=`<header class="quota-notice-head">${arrow('prev','‹','上一条',index<=0)}<div class="quota-notice-heading"><span class="quota-notice-date"><time>${usageEscape(timestamp)}</time>${c?` (${duration})`:''}</span>${c?'':`<strong>${usageEscape(label)}</strong>`}</div>${arrow('next','›','下一条',index<0||index>=events.length-1)}<button type="button" data-quota-dismiss="${usageEscape(c?.id||'')}" aria-label="${usageEscape(t('关闭'))}">×</button></header>`;
+  const footer=`<footer class="quota-notice-footer"><button type="button" data-quota-action="details">${usageEscape(t('详情'))}</button></footer>`;
+  if (!c) return `<section>${head}${footer}</section>`;
+  const remaining=c.remainingKnown!==false&&Number.isFinite(c.remaining)?`${Math.round(c.remaining)}%`:'—';
+  return `<section>${head}<div class="quota-notice-body"><p class="quota-notice-period"><strong class="quota-notice-type">${usageEscape(label)}</strong><span>${usageEscape(t('开始'))} <strong>${usageEscape(quotaNoticeTime(c.startedAt,true))}</strong></span><span${c.endedAt==null?'':` title="${usageEscape(t('重置前剩余'))}"`}>${usageEscape(t('剩余'))} <strong>${remaining}</strong></span></p>${quotaModelList(reports.get(c.id))}</div>${footer}</section>`;
 }
 
 export function createQuotaNoticeView({invoke, element}) {
-  let cycles=[],generation=0,refreshVersion=0,consumption=Promise.resolve();
-  const reports=new Map();
+  let events=[],account=null,selected=null,generation=0,refreshVersion=0,consumption=Promise.resolve();
+  let selectionVersion=0, seenWrites=Promise.resolve();
+  const reports=new Map(), persisted=new Set();
   let preview=null;
   function render() {
     const notice=element();
     if (!notice) return;
+    const focus=globalThis.document?.activeElement?.dataset.quotaAction;
     notice.innerHTML=preview
       ? quotaNoticeMarkup([preview.cycle],new Map([[preview.cycle.id,{data:preview.report}]]))
-      : quotaNoticeMarkup(cycles,reports);
+      : selected===null?'':quotaNoticeMarkup(events,reports,selected);
     notice.hidden=!notice.innerHTML;
+    if(focus)notice.querySelector(`[data-quota-action="${focus}"]:enabled`)?.focus();
   }
-  return {
-    invalidate() {generation++;refreshVersion++;consumption=Promise.resolve();cycles=[];reports.clear();render();},
-    preview(data) {
-      if (!data?.cycle || !data?.report?.totals || !Array.isArray(data.report.rows)) return false;
-      preview={cycle:{...data.cycle,id:'internal-test-quota-reset',minutes:10080,resetType:'early',acknowledged:false},report:data.report};
-      render();
-      return true;
-    },
-    dismissPreview(id) {
-      if (preview?.cycle.id !== id) return false;
-      preview=null;
-      render();
-      return true;
-    },
-    async refresh() {
-      const version=++refreshVersion,context=generation;
-      const history=await invoke('get_quota_history',{liveOnly:true});
-      if(version!==refreshVersion||context!==generation)return;
-      cycles=history.cycles;
-      const events=quotaNoticeEvents(cycles),ids=new Set(events.map(c=>c.id));
-      for(const id of reports.keys())if(!ids.has(id))reports.delete(id);
-      for(const c of events) {
-        const from=c.startedAt??c.observedStart,to=c.endedAt;
-        const key=JSON.stringify([from,to]);
-        if(reports.has(c.id)&&reports.get(c.id).key===key&&!reports.get(c.id).error)continue;
-        const revised=reports.has(c.id)&&reports.get(c.id).key!==key;
-        const entry={key};reports.set(c.id,entry);
-        if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to){entry.unavailable=true;continue;}
-        // Only index this ended cycle; the shared persistent cache skips unchanged logs.
-        consumption=consumption.then(async()=>{
+  function update(refreshCurrent = false) {
+    const c=events.find(c=>c.id===selected);
+    if (c) {
+      const to=c.endedAt??null,from=to===null?c.startedAt:c.startedAt??c.observedStart,key=JSON.stringify([from,to]);
+      const prior=reports.get(c.id);
+      if (!prior || prior.key!==key || prior.error || refreshCurrent&&to===null) {
+        const [priorFrom,priorTo]=prior?JSON.parse(prior.key):[null,null];
+        const reusable=prior?.key===key||to===null&&Number.isFinite(from)&&priorTo===null&&Number.isFinite(priorFrom)&&from<=priorFrom;
+        const entry={key,data:reusable?prior?.data:undefined},context=generation;
+        reports.set(c.id,entry);
+        if (!Number.isFinite(from)||to!==null&&from>=to) entry.unavailable=true;
+        else consumption=consumption.then(async()=>{
           if(context!==generation||reports.get(c.id)!==entry)return;
           try {
-            const cached=await invoke('get_usage_consumption',{query:{from,to,group:'model',limit:200},refresh:false});
+            const query={from,to,group:'model',limit:200};
+            const cached=await invoke('get_usage_consumption',{query,refresh:false});
             if(context!==generation||reports.get(c.id)!==entry)return;
             if(cached.indexed||cached.totals?.requests){entry.data=cached;render();}
-            if(revised){if(!entry.data)entry.unavailable=true;render();return;}
-            const data=await invoke('get_usage_consumption',{query:{from,to,group:'model',limit:200},refresh:true});
+            if(to!==null&&prior?.key&&prior.key!==key){if(!entry.data)entry.unavailable=true;render();return;}
+            const data=await invoke('get_usage_consumption',{query,refresh:true});
             if(context===generation&&reports.get(c.id)===entry){if(data.indexed===false&&!data.totals?.requests)entry.unavailable=true;else entry.data=data;render();}
           } catch(error) {
             if(context===generation&&reports.get(c.id)===entry){entry.error=String(error);render();}
           }
         });
       }
+    }
+    render();
+  }
+  function unseen(c) {return Number.isFinite(c.endedAt)&&!c.acknowledged&&!persisted.has(c.id);}
+  function persistSeen(cycles) {
+    const context=generation;
+    seenWrites=seenWrites.catch(()=>{}).then(async()=>{
+      if(context!==generation||!account)return;
+      const eventIds=cycles.filter(unseen).map(c=>c.id);
+      if(!eventIds.length)return;
+      await invoke('mark_quota_notices_seen',{account,eventIds});
+      if(context===generation)for(const id of eventIds)persisted.add(id);
+    });
+    return seenWrites;
+  }
+  async function present(c) {
+    const context=generation,intent=++selectionVersion;
+    if(c&&unseen(c))await persistSeen([c]);
+    if(context!==generation||intent!==selectionVersion||c&&!events.some(event=>event.id===c.id))return;
+    selected=c?.id||'';
+    update(true);
+  }
+  function clearAccount() {generation++;consumption=Promise.resolve();seenWrites=Promise.resolve();account=null;events=[];selected=null;reports.clear();persisted.clear();}
+  return {
+    invalidate() {refreshVersion++;clearAccount();render();},
+    open() {return present(events.at(-1));},
+    close() {if(preview)preview=null;else{selectionVersion++;selected=null;}render();},
+    step(direction) {
+      if(preview)return;
+      const index=events.findIndex(c=>c.id===selected), c=events[index+direction];
+      if(index>=0&&c)return present(c);
+    },
+    pricesChanged() {
+      const context = generation;
+      consumption = consumption.then(async () => {
+        for (const [id,entry] of reports) {
+          if (context!==generation || !entry.data) continue;
+          const [from,to] = JSON.parse(entry.key);
+          try {
+            const data = await invoke('get_usage_consumption',{query:{from,to,group:'model',limit:200},refresh:false});
+            if (context===generation && reports.get(id)===entry) entry.data=data;
+          } catch { /* Keep previously displayed totals. */ }
+        }
+        if (context===generation) render();
+      });
+    },
+    preview(data) {
+      if (!data?.cycle || !data?.report?.totals || !Array.isArray(data.report.rows)) return false;
+      preview={cycle:{...data.cycle,id:'internal-test-quota-reset',minutes:10080,resetType:'early',acknowledged:false},report:data.report};
       render();
+      return true;
+    },
+    async refresh(auto = true) {
+      const version=++refreshVersion,context=generation;
+      const history=await invoke('get_quota_notices');
+      if(version!==refreshVersion||context!==generation)return;
+      if(history.account!==account){const open=account===null&&selected!==null;clearAccount();account=history.account;if(open)selected='';}
+      events=quotaNoticeEvents(history.current?[...history.cycles,history.current]:history.cycles);
+      const ids=new Set(events.map(c=>c.id));
+      for(const id of reports.keys())if(!ids.has(id))reports.delete(id);
+      const pending=auto?events.filter(unseen):[];
+      if(pending.length){
+        const current=generation,intent=selectionVersion;
+        await persistSeen(pending);
+        if(current!==generation||intent!==selectionVersion)return;
+        const newest=pending.at(-1).id;
+        if(events.some(c=>c.id===newest))selected=newest;
+      }
+      if(selected!==null&&!events.some(c=>c.id===selected))await present(events.at(-1));
+      else update(true);
     }
   };
 }
@@ -363,7 +430,7 @@ export function createUsageView({invoke,nativeWindow}) {
     if(!data?.rows?.length)return usageEmpty('所选范围没有消耗记录');
     const cells=values=>values.map(value=>`<td>${value}</td>`).join('');
     const modelRows=usageSortedRows(data.rows).map(row=>`<tr>${cells([usageEscape(row.label),usageNumber(row.totals.input+row.totals.output),quotaModelShare(row.totals,totals),usageNumber(row.totals.input),`<span title="${usageEscape(t('缓存输入'))} ${usageNumber(row.totals.cached)}">${usagePercent(row.totals)}</span>`,usageNumber(row.totals.output),usageNumber(row.totals.reasoning),usageNumber(row.totals.requests),usageEscape(usageMoney(row.totals))])}</tr>`).join('');
-    return `<div class="usage-table-scroll"><table class="usage-table usage-reset-model-table"><thead><tr>${['模型','总 Token','占比','输入 token','缓存占比','输出 token','其中推理','请求数','API 等价'].map(label=>`<th title="${usageEscape(label==='API 等价'?t('API 等价金额，非订阅扣款'):label==='占比'?t('输入＋输出 Token 占比'):'')}">${usageEscape(t(label))}</th>`).join('')}</tr></thead><tbody>${modelRows}</tbody><tfoot><tr>${cells([usageEscape(t('合计')),usageNumber(totals.input+totals.output),'',usageNumber(totals.input),`<span title="${usageEscape(t('缓存输入'))} ${usageNumber(totals.cached)}">${usagePercent(totals)}</span>`,usageNumber(totals.output),usageNumber(totals.reasoning),usageNumber(totals.requests),usageEscape(usageMoney(totals))])}</tr></tfoot></table></div><small class="usage-reset-warning">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(data.priceDate||'—')}${data.warnings?.length?` · ${usageEscape(t('记录覆盖说明'))}：${usageEscape(data.warnings.join('；'))}`:''}</small>`;
+    return `<div class="usage-table-scroll"><table class="usage-table usage-reset-model-table"><thead><tr>${['模型','总 Token','占比','输入 token','缓存占比','输出 token','其中推理','请求数','API 等价'].map(label=>`<th title="${usageEscape(label==='API 等价'?t('API 等价金额，非订阅扣款'):label==='占比'?t('输入＋输出 Token 占比'):'')}">${usageEscape(t(label))}</th>`).join('')}</tr></thead><tbody>${modelRows}</tbody><tfoot><tr>${cells([usageEscape(t('合计')),usageNumber(totals.input+totals.output),'',usageNumber(totals.input),`<span title="${usageEscape(t('缓存输入'))} ${usageNumber(totals.cached)}">${usagePercent(totals)}</span>`,usageNumber(totals.output),usageNumber(totals.reasoning),usageNumber(totals.requests),usageEscape(usageMoney(totals))])}</tr></tfoot></table></div><small class="usage-reset-warning">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(usagePriceDate(data))}${data.warnings?.length?` · ${usageEscape(t('记录覆盖说明'))}：${usageEscape(data.warnings.join('；'))}`:''}</small>`;
   }
   function resetDetail(c){
     const at=c.endedAt;
@@ -399,12 +466,12 @@ export function createUsageView({invoke,nativeWindow}) {
       if(context===contextGeneration&&revision===indexRevision){if(!threadIds&&indexed.indexed!==false)loaded.push(interval);if(indexed.indexed!==false||indexed.totals?.requests)rememberCycleTotals(interval,indexed.totals);}
     }finally{if(indexing.get(key)===pending)indexing.delete(key);}
   }
-  async function loadResetDetails(id,refresh=false,details=true,threadIds=null){
+  async function loadResetDetails(id,refresh=false,details=true,threadIds=null,priceOnly=false){
     const cycle=cycles().find(c=>resetCycleKey(c)===id);
     if(!cycle)return;
     const existing=cycleReports.get(id);
-    if(existing?.loading){await existing.pending;if((details||refresh)&&active&&tab==='resets'&&contextGeneration===existing.context)await loadResetDetails(id,refresh,details,threadIds);return;}
-    if(!refresh&&(details?existing?.data:existing?.totals))return;
+    if(existing?.loading){await existing.pending;if((details||refresh||priceOnly)&&active&&tab==='resets'&&contextGeneration===existing.context)await loadResetDetails(id,refresh,details,threadIds,priceOnly);return;}
+    if(!priceOnly&&!refresh&&(details?existing?.data:existing?.totals))return;
     const from=cycle.startedAt??cycle.observedStart,to=cycle.endedAt;
     if(!Number.isFinite(from)||to!=null&&(!Number.isFinite(to)||from>=to)){cycleReports.set(id,{error:t('时间范围无效')});render();return;}
     const entry={loading:true,data:existing?.data,totals:existing?.data?.totals||existing?.totals,context:contextGeneration};cycleReports.set(id,entry);
@@ -415,6 +482,7 @@ export function createUsageView({invoke,nativeWindow}) {
         const cached=await invoke('get_usage_consumption',{query:{from,to,group:details?'model':'project',limit:details?200:1},refresh:false});
         if(!valid())return;
         if(cached.indexed||cached.totals?.requests){entry.totals=cached.totals;if(details)entry.data=cached;render();}
+        if(priceOnly){cycleReports.set(id,{data:entry.data,totals:entry.totals});return;}
         if(cached.indexed&&!refresh)loaded.push(interval);
         await ensureIndexed(interval,refresh,threadIds);
         if(!valid())return;
@@ -459,7 +527,7 @@ export function createUsageView({invoke,nativeWindow}) {
     const estimatedRange=mode==='cycles'&&cycles().some(c=>c.resetType==='natural_pending'&&(selection.includes('all')||selection.includes(c.id)));
     const rangeText=(!selected?t('尚无可用的 W 周期'):selected.from==null?t('全部本地历史'):`${usageTime(selected.from)} ～ ${selected.to==null?t('现在'):usageTime(selected.to)}`)+(estimatedRange?` · ${t('含待确认周期，按预计截止统计')}`:'');
     const dateControls=mode==='calendar'&&unit!=='all'?`${usageAction('previous','‹',`aria-label="${usageEscape(t('上一时间段'))}"`)}<input type="${unit==='month'?'month':'date'}" data-usage-input="anchor" value="${usageEscape(unit==='month'?anchor.slice(0,7):anchor)}" aria-label="${usageEscape(t('日期'))}">${usageAction('next','›',`aria-label="${usageEscape(t('下一时间段'))}"`)}`:'';
-    dialog.innerHTML=`<header data-window-drag><span>${usageEscape(t('额度与消耗'))}</span><span class="toolbar-spacer"></span>${usageAction('minimize','−',`aria-label="${usageEscape(t('最小化'))}"`)}${usageAction('maximize','□',`aria-label="${usageEscape(t('最大化'))}"`)}${usageAction('close','×',`aria-label="${usageEscape(t('关闭'))}"`)}</header><div class="usage-shell"><nav class="usage-tabs">${usageAction('resets','重置记录',`aria-pressed="${tab==='resets'}"`)}${usageAction('consumption','消耗详情',`aria-pressed="${tab==='consumption'}"`)}<span class="toolbar-spacer"></span>${usageAction('refresh','刷新',busy?'disabled':'')}</nav>${error?`<p class="metrics-warning" role="alert">${usageEscape(error)}</p>`:''}${tab==='resets'?`<main class="usage-content">${resets()}</main>`:`<div class="usage-toolbar"><div class="usage-button-row">${controls('mode',[['cycles',t('重置周期')],['calendar',t('自然时间')]],mode)}</div>${mode==='cycles'?`<div class="usage-range">${usageAction('cycle-picker',selectionLabel()+' ▾',`aria-expanded="${Boolean(draft)}"`)}${cyclePicker()}</div>`:`<div class="usage-calendar-controls"><div class="usage-button-row">${controls('unit',[...unitChoices,['all',t('全部')]],unit)}</div>${dateControls}</div>`}<span class="toolbar-spacer"></span><input class="usage-search" type="search" data-usage-input="search" placeholder="${usageEscape(t('搜索对话、项目、模型'))}" aria-label="${usageEscape(t('搜索对话、项目、模型'))}" value="${usageEscape(search)}"></div><div class="usage-range-caption">${usageEscape(rangeText)}${mode==='cycles'&&selection.length>1&&!selection.includes('all')?' · '+usageEscape(t('仅统计所选周期，跳过未选周期')):''}</div>${filtersMarkup()}<main class="usage-content" aria-busy="${busy}">${overview()}${trend()}<section class="usage-data"><div class="usage-section-head"><h3>${usageEscape(t('消耗汇总'))}</h3><div class="usage-button-row">${controls('group',[['project',t('按项目')],['chat',t('按对话')],['day',t('按日期')]],group)}</div><small id="usage-progress" role="status">${usageEscape(busy?progress:t('本地缓存 · 按需读取'))}</small></div>${table()}</section>${report?`<footer class="usage-footnote">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(report.priceDate)}${report.totals.unpricedRequests?` · ${usageNumber(report.totals.unpricedRequests)} ${usageEscape(t('次请求未计价'))}`:''}${report.undatedRequests?` · ${usageNumber(report.undatedRequests)} ${usageEscape(t('条无时间记录仅在全部历史中统计'))}`:''}${mode==='cycles'?`<p>${usageEscape(t('周期统计限于已记录的时间边界；更早或缺口中的消耗可按自然时间查看。'))}</p>`:''}${report.warnings?.length?`<details><summary>${usageEscape(t('记录覆盖说明'))} (${usageNumber(report.warnings.length)})</summary>${report.warnings.map(w=>`<p>${usageEscape(w)}</p>`).join('')}</details>`:''}</footer>`:''}</main>`}</div>`;
+    dialog.innerHTML=`<header data-window-drag><span>${usageEscape(t('额度与消耗'))}</span><span class="toolbar-spacer"></span>${usageAction('minimize','−',`aria-label="${usageEscape(t('最小化'))}"`)}${usageAction('maximize','□',`aria-label="${usageEscape(t('最大化'))}"`)}${usageAction('close','×',`aria-label="${usageEscape(t('关闭'))}"`)}</header><div class="usage-shell"><nav class="usage-tabs">${usageAction('resets','重置记录',`aria-pressed="${tab==='resets'}"`)}${usageAction('consumption','消耗详情',`aria-pressed="${tab==='consumption'}"`)}<span class="toolbar-spacer"></span>${usageAction('refresh','刷新',busy?'disabled':'')}</nav>${error?`<p class="metrics-warning" role="alert">${usageEscape(error)}</p>`:''}${tab==='resets'?`<main class="usage-content">${resets()}</main>`:`<div class="usage-toolbar"><div class="usage-button-row">${controls('mode',[['cycles',t('重置周期')],['calendar',t('自然时间')]],mode)}</div>${mode==='cycles'?`<div class="usage-range">${usageAction('cycle-picker',selectionLabel()+' ▾',`aria-expanded="${Boolean(draft)}"`)}${cyclePicker()}</div>`:`<div class="usage-calendar-controls"><div class="usage-button-row">${controls('unit',[...unitChoices,['all',t('全部')]],unit)}</div>${dateControls}</div>`}<span class="toolbar-spacer"></span><input class="usage-search" type="search" data-usage-input="search" placeholder="${usageEscape(t('搜索对话、项目、模型'))}" aria-label="${usageEscape(t('搜索对话、项目、模型'))}" value="${usageEscape(search)}"></div><div class="usage-range-caption">${usageEscape(rangeText)}${mode==='cycles'&&selection.length>1&&!selection.includes('all')?' · '+usageEscape(t('仅统计所选周期，跳过未选周期')):''}</div>${filtersMarkup()}<main class="usage-content" aria-busy="${busy}">${overview()}${trend()}<section class="usage-data"><div class="usage-section-head"><h3>${usageEscape(t('消耗汇总'))}</h3><div class="usage-button-row">${controls('group',[['project',t('按项目')],['chat',t('按对话')],['day',t('按日期')]],group)}</div><small id="usage-progress" role="status">${usageEscape(busy?progress:t('本地缓存 · 按需读取'))}</small></div>${table()}</section>${report?`<footer class="usage-footnote">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(usagePriceDate(report))}${report.totals.unpricedRequests?` · ${usageNumber(report.totals.unpricedRequests)} ${usageEscape(t('次请求未计价'))}`:''}${report.undatedRequests?` · ${usageNumber(report.undatedRequests)} ${usageEscape(t('条无时间记录仅在全部历史中统计'))}`:''}${mode==='cycles'?`<p>${usageEscape(t('周期统计限于已记录的时间边界；更早或缺口中的消耗可按自然时间查看。'))}</p>`:''}${report.warnings?.length?`<details><summary>${usageEscape(t('记录覆盖说明'))} (${usageNumber(report.warnings.length)})</summary>${report.warnings.map(w=>`<p>${usageEscape(w)}</p>`).join('')}</details>`:''}</footer>`:''}</main>`}</div>`;
     const content=dialog.querySelector?.('.usage-content');if(content)content.scrollTop=scroll;
     const tableElement=dialog.querySelector?.('[data-usage-scroll]');if(tableElement)tableElement.scrollTop=tableScroll;
     const picker=dialog.querySelector?.('.usage-cycle-list');if(picker)picker.scrollTop=pickerScroll;
@@ -500,6 +568,7 @@ export function createUsageView({invoke,nativeWindow}) {
       return active&&context===contextGeneration&&valid();
     }finally{if(context===contextGeneration){historyLoading=--historyJobs>0;render();}}
   }
+  let repriceAfterLoad=false;
   async function load(refresh=false){
     const version=++generation,context=contextGeneration;
     expanded.clear();roundReports.clear();
@@ -533,7 +602,10 @@ export function createUsageView({invoke,nativeWindow}) {
         choices={projects,models};
       }
     }catch(e){if(version===generation)error=String(e);}
-    finally{if(version===generation){busy=false;render();}}
+    finally{if(version===generation){
+      busy=false;render();
+      if(repriceAfterLoad)void controller.pricesChanged();
+    }}
   }
   async function refresh(){
     const version=contextGeneration;
@@ -642,7 +714,7 @@ export function createUsageView({invoke,nativeWindow}) {
   });
   dialog.addEventListener('keydown',event=>{if(event.key==='Escape'&&draft){event.preventDefault();draft=null;render();}});
   document.addEventListener?.('visibilitychange',()=>{if(document.hidden)updates.pause();else updates.resume();});
-  return {
+  const controller={
     changed(change){
       if(change.full){loaded.length=0;++indexRevision;cycleReports.clear();if(active){if(tab==='consumption')void load(true);else render();}}
       else updates.changed(change.threads||[]);
@@ -652,8 +724,33 @@ export function createUsageView({invoke,nativeWindow}) {
       let previous;try{previous=JSON.stringify(range());}catch{}
       try{if(await readHistory()&&active&&tab==='consumption'&&mode==='cycles'&&previous!==JSON.stringify(range()))await load();}catch{}
     },
+    async pricesChanged(){
+      if(!active)return;
+      if(busy){repriceAfterLoad=true;return;}
+      repriceAfterLoad=false;
+      const context=contextGeneration,version=generation;
+      if(tab==='resets'){
+        const visible=new Set([...visibleResetCycles,...expandedCycles]);
+        for(const [id,entry] of cycleReports)if(!visible.has(id)&&!entry.loading)cycleReports.delete(id);
+        for(const id of visible){
+          if(!active||context!==contextGeneration||version!==generation||tab!=='resets')return;
+          await loadResetDetails(id,false,expandedCycles.has(id),null,true);
+        }
+        return;
+      }
+      cycleReports.clear();
+      if(!report)return;
+      try{
+        const current=report;
+        const data=await invoke('get_usage_consumption',{query:query(),refresh:false});
+        if(!active||version!==generation||context!==contextGeneration||tab!=='consumption'||report!==current)return;
+        report=data;render();
+        for(const id of expanded){if(!active||version!==generation||context!==contextGeneration)break;await loadChatDetails(id,true);}
+      }catch{ /* Keep previously displayed totals. */ }
+    },
     async open(){const version=contextGeneration;active=true;dialog.show();render();try{if(!await readHistory()||!active)return;let initial;try{initial=JSON.stringify(range());}catch{}await Promise.all([discoverHistory(false,true),tab==='consumption'&&initial?load():Promise.resolve()]);if(active&&version===contextGeneration){if(mode==='cycles'&&!cycles().length){mode='calendar';unit='month';}if(tab==='consumption'&&initial!==JSON.stringify(range()))await load();}}catch(e){if(version===contextGeneration){error=String(e);render();}}},
     async invalidate(){++contextGeneration;++generation;updates.invalidate();clearTimeout(searchTimer);busy=false;historyLoading=false;historyJobs=0;historyLimit=5;report=null;error='';history={cycles:[]};loaded.length=0;indexing.clear();historyReads.clear();expanded.clear();roundReports.clear();expandedGroups.clear();showAllModels=false;trendMetric='tokens';expandedCycles.clear();cycleReports.clear();choices={projects:[],models:[]};filters={};search='';selection=['current'];mode='cycles';unit='day';anchor=usageDate(new Date());draft=null;group='project';tab='resets';render();if(active)await this.open();},
     progress(value){progress=`${t('正在建立消耗索引…')} ${value.done}/${value.total}`;const el=document.getElementById('usage-progress');if(el&&busy)el.textContent=progress;}
   };
+  return controller;
 }

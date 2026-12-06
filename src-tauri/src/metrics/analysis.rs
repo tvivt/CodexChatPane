@@ -6,7 +6,7 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
-const VERSION: &str = "usage-analysis-v4";
+const VERSION: &str = "usage-analysis-v11";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Segment {
@@ -64,6 +64,7 @@ struct Payload {
     turn_id: Option<String>,
     root_turn_id: Option<String>,
     started_at: Option<Value>,
+    started_at_ms: Option<i64>,
     completed_at: Option<Value>,
     duration_ms: Option<Value>,
     time_to_first_token_ms: Option<Value>,
@@ -113,7 +114,7 @@ fn record(line: &str) -> Result<Option<Value>, serde_json::Error> {
     if head.kind == "compacted" {
         return serde_json::to_value(head).map(Some);
     }
-    let boundary = matches!(event, "task_started" | "task_complete" | "turn_aborted")
+    let boundary = matches!(event, "task_started" | "task_complete" | "turn_aborted" | "item_started")
         || head
             .payload
             .phase
@@ -515,7 +516,7 @@ mod tests {
                 rollout_log::read_stats(true);
                 let start = std::time::Instant::now();
                 let mut data = read_at_mode(&home, id, false, true).unwrap();
-                crate::usage::costs::attach_metrics(&mut data);
+                crate::usage::costs::attach_metrics(isolated.path(), &mut data);
                 println!(
                     "id={id} baseline_ms={} read={:?} digest={} requests={} input={:?} output={:?}",
                     start.elapsed().as_millis(),
@@ -536,7 +537,7 @@ mod tests {
                 rollout_log::read_stats(true);
                 let start = std::time::Instant::now();
                 let (mut data, rounds) = read_in(&home, id, Some(&db)).unwrap();
-                crate::usage::costs::attach_metrics(&mut data);
+                crate::usage::costs::attach_metrics(isolated.path(), &mut data);
                 if let Some(expected) = &expected {
                     assert_eq!(valid(&data), valid(expected));
                     assert_eq!(

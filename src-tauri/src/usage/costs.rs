@@ -23,8 +23,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn cost(&self, settled_at: Option<i64>) -> Option<f64> {
-        pricing::estimate(
+    fn cost(&self, book: &pricing::Book, settled_at: Option<i64>, deps: &mut pricing::Dependencies) -> Option<f64> {
+        book.estimate(
             self.model.as_deref(),
             self.tier.as_deref(),
             self.input,
@@ -32,7 +32,23 @@ impl Entry {
             self.output,
             self.writes,
             settled_at,
+            deps,
         )
+    }
+
+    fn from_request(model: &Option<String>, tier: &Option<String>, request: &metrics::Request) -> Option<Self> {
+        if matches!(request.excluded_reason.as_deref(), Some("用量冲突" | "用量字段无效")) {
+            return None;
+        }
+        let (input, cached, output) = (request.input_tokens?, request.cached_input_tokens?, request.output_tokens?);
+        if cached > input || request.reasoning_tokens.is_some_and(|n| n > output)
+            || request.cache_write_tokens.is_some_and(|n| n > input - cached) {
+            return None;
+        }
+        Some(Self {
+            model: model.clone(), tier: tier.clone(), input, cached, output,
+            reasoning: request.reasoning_tokens, writes: request.cache_write_tokens,
+        })
     }
 }
 
@@ -151,52 +167,127 @@ pub struct Totals {
 pub struct Consumption {
     totals: Totals,
     price_date: String,
+    #[serde(default)]
+    price_observed: bool,
+}
+
+pub(crate) struct Charges {
+    turns: HashMap<String, Vec<(Entry, Option<i64>)>>,
+}
+
+impl Charges {
+    pub(crate) fn own(data: &metrics::ChatMetrics) -> Self {
+        Self { turns: data.turns.iter().map(|turn| (turn.turn_id.clone(), turn.requests.iter()
+            .filter_map(|request| Some((Entry::from_request(&turn.model, &turn.service_tier, request)?, request.settled_at))).collect())).collect() }
+    }
+
+    pub(crate) fn apply(&self, data: &mut metrics::ChatMetrics, book: &pricing::Book) -> pricing::Dependencies {
+        let mut deps = pricing::Dependencies::default();
+        let mut total = Totals::default();
+        let mut turns = HashMap::new();
+        for (id, charges) in &self.turns {
+            let mut own = Totals::default();
+            for (entry, at) in charges {
+                let cost = entry.cost(book, *at, &mut deps);
+                add(&mut own, entry, false, cost);
+                add(&mut total, entry, false, cost);
+            }
+            own.conversations = usize::from(own.requests > 0);
+            turns.insert(id.as_str(), own);
+        }
+        for turn in &mut data.turns {
+            turn.consumption = Some(turns.remove(turn.turn_id.as_str()).unwrap_or_default());
+        }
+        data.consumption = Some(consumption(total, book, &deps));
+        deps
+    }
+}
+
+fn consumption(mut total: Totals, book: &pricing::Book, deps: &pricing::Dependencies) -> Consumption {
+    total.conversations = usize::from(total.requests > 0);
+    Consumption { totals: total, price_date: deps.date(book), price_observed: deps.observed(book) }
 }
 
 // Use the already parsed own requests; timing gaps do not invalidate settled token usage.
-pub fn attach_metrics(data: &mut metrics::ChatMetrics) {
+pub fn attach_metrics(home: &Path, data: &mut metrics::ChatMetrics) {
+    let book = pricing::book(home);
+    let mut deps = pricing::Dependencies::default();
     let mut total = Totals::default();
     for turn in &mut data.turns {
         let mut own = Totals::default();
+        let model = turn.model.clone();
+        let tier = turn.service_tier.clone();
         for request in &mut turn.requests {
             request.cost_usd = None;
-            if matches!(
-                request.excluded_reason.as_deref(),
-                Some("用量冲突" | "用量字段无效")
-            ) {
-                continue;
-            }
-            let (Some(input), Some(cached), Some(output)) = (
-                request.input_tokens,
-                request.cached_input_tokens,
-                request.output_tokens,
-            ) else {
-                continue;
-            };
-            if cached > input || request.reasoning_tokens.is_some_and(|n| n > output) {
-                continue;
-            }
-            let entry = Entry {
-                model: turn.model.clone(),
-                tier: turn.service_tier.clone(),
-                input,
-                cached,
-                output,
-                reasoning: request.reasoning_tokens,
-                writes: request.cache_write_tokens,
-            };
-            request.cost_usd = entry.cost(request.settled_at);
-            add(&mut own, &entry, false, request.cost_usd);
-            add(&mut total, &entry, false, request.cost_usd);
+            let Some(entry) = Entry::from_request(&model, &tier, request) else { continue };
+            let cost = entry.cost(&book, request.settled_at, &mut deps);
+            request.cost_usd = cost;
+            add(&mut own, &entry, false, cost);
+            add(&mut total, &entry, false, cost);
         }
         own.conversations = usize::from(own.requests > 0);
         turn.consumption = Some(own);
     }
-    total.conversations = usize::from(total.requests > 0);
-    data.consumption = Some(Consumption {
-        totals: total,
-        price_date: pricing::PRICE_DATE.into(),
+    data.consumption = Some(consumption(total, &book, &deps));
+    deps.check_missing(home);
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatTitleTotals {
+    pub thread_id: String,
+    pub turn_count: usize,
+    pub total_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_hit_rate: Option<f64>,
+    pub api_usd: Option<f64>,
+}
+
+pub(crate) fn chat_title_totals(home: &Path, id: &str) -> Result<ChatTitleTotals, String> {
+    let (path, _) = metrics::catalog(home, id)?;
+    let log = Path::new(&path);
+    let cache = database(home).ok();
+    let book = pricing::book(home);
+    let saved = cache.as_ref().and_then(|db| {
+        let (signature, data): (String, String) = db.query_row(
+            "SELECT signature,data FROM usage_title_totals WHERE thread_id=?1", [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).ok()?;
+        if !unchanged(&signature, log) { return None; }
+        let (totals, deps, stamp, version) = serde_json::from_str::<(ChatTitleTotals, pricing::Dependencies, String, u8)>(&data).ok()?;
+        if version != 3 || totals.thread_id != id || deps.stamp(&book) != stamp { return None; }
+        deps.check_missing(home);
+        Some(totals)
     });
+    if let Some(totals) = saved { return Ok(totals); }
+    let before = rollout_log::open(log).ok().map(|file| file.stamp);
+    let (mut data, inputs) = metrics::analysis::read(home, id)?;
+    let deps = Charges::own(&data).apply(&mut data, &book);
+    deps.check_missing(home);
+    let totals = data.consumption.as_ref().map(|value| &value.totals).unwrap();
+    let recorded = data.usage_complete && totals.requests > 0
+        && totals.requests == data.turns.iter().map(|turn| turn.requests.len()).sum::<usize>();
+    let pricing_known = recorded && totals.unpriced_requests == 0;
+    let result = ChatTitleTotals {
+        thread_id: data.thread_id,
+        turn_count: inputs.input_count,
+        total_tokens: recorded.then(|| totals.input.checked_add(totals.output)).flatten(),
+        output_tokens: recorded.then_some(totals.output),
+        cache_hit_rate: (recorded && totals.input > 0).then(|| totals.cached as f64 / totals.input as f64),
+        api_usd: pricing_known.then_some(totals.cost_usd),
+    };
+    // Cache only a complete analysis against the exact log checkpoint used for it.
+    if let Some(db) = cache.filter(|_| recorded && before.is_some()) {
+        if let Some(signature) = metrics::analysis::cached_signature(home, id, log).filter(|_| {
+            rollout_log::open(log).ok().map(|file| file.stamp) == before
+        }) {
+            if let (Ok(signature), Ok(body)) = (serde_json::to_string(&signature),
+                serde_json::to_string(&(&result, &deps, deps.stamp(&book), 3u8))) {
+                let _ = db.execute("INSERT OR REPLACE INTO usage_title_totals VALUES(?1,?2,?3)", params![id,signature,body]);
+            }
+        }
+    }
+    Ok(result)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -253,6 +344,10 @@ pub struct Report {
     warnings: Vec<String>,
     undated_requests: usize,
     price_date: String,
+    #[serde(default)]
+    price_observed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    price_cache: Option<(pricing::Dependencies, String)>,
     price_url: String,
     trend: Vec<Trend>,
     projects: Vec<Choice>,
@@ -699,6 +794,8 @@ fn sync_titles(home: &Path, db: &Connection) -> Result<(), String> {
 
 pub fn report(home: &Path, query: Query) -> Result<Report, String> {
     query.validate()?;
+    let book = pricing::book(home);
+    let mut prices = pricing::Dependencies::default();
     let offset = query.timezone_minutes.unwrap_or(480);
     let group = query.group.as_deref().unwrap_or("day");
     let round_details = if group == "round" {
@@ -741,7 +838,10 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if let Some(mut report) = cached.and_then(|s| serde_json::from_str::<Report>(&s).ok()) {
+    if let Some(mut report) = cached.and_then(|s| serde_json::from_str::<Report>(&s).ok()).filter(|report| {
+        report.price_cache.as_ref().is_some_and(|(deps, stamp)| deps.stamp(&book) == *stamp)
+    }) {
+        if let Some((deps, _)) = report.price_cache.take() { deps.check_missing(home); }
         report.indexed = covered(&db, &query)?;
         return Ok(report);
     }
@@ -947,7 +1047,7 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
                 row.models.push(model.clone());
             }
         }
-        let cost = entry.cost(at);
+        let cost = entry.cost(&book, at, &mut prices);
         add(&mut row.totals, &entry, child, cost);
         add(&mut totals, &entry, child, cost);
         let model_total = model_totals.entry(model.into()).or_default();
@@ -1061,12 +1161,14 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
             .take(query.limit.unwrap_or(50))
             .collect();
     }
-    let report = Report {
+    let mut report = Report {
         rows,
         totals,
         warnings,
         undated_requests: undated,
-        price_date: pricing::PRICE_DATE.into(),
+        price_date: prices.date(&book),
+        price_observed: prices.observed(&book),
+        price_cache: Some((prices.clone(), prices.stamp(&book))),
         price_url: pricing::PRICE_URL.into(),
         total_rows,
         model_totals: model_rows(model_totals),
@@ -1098,6 +1200,8 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
         ],
     )
     .map_err(|e| e.to_string())?;
+    report.price_cache = None;
+    prices.check_missing(home);
     Ok(report)
 }
 
@@ -2044,7 +2148,7 @@ mod tests {
         )
         .unwrap();
         let mut data = metrics::read_own(dir.path(), "main").unwrap();
-        attach_metrics(&mut data);
+        attach_metrics(dir.path(), &mut data);
         let own = data.consumption.as_ref().unwrap();
         assert_eq!(own.totals.requests, 2);
         assert_eq!(own.totals.input, 300);
@@ -2075,7 +2179,7 @@ mod tests {
         let before = serde_json::to_value(own).unwrap();
         crate::rollout_log::compress_fixture(&path);
         let mut compressed = metrics::read_own(dir.path(), "main").unwrap();
-        attach_metrics(&mut compressed);
+        attach_metrics(dir.path(), &mut compressed);
         assert_eq!(
             serde_json::to_value(compressed.consumption).unwrap(),
             before
@@ -2316,12 +2420,15 @@ mod tests {
             to: Some(86400000),
             ..Default::default()
         };
-        let mut first = report(dir.path(), query.clone()).unwrap();
+        let first = report(dir.path(), query.clone()).unwrap();
         assert_eq!(first.totals.requests, 1);
-        first.rows[0].label = "persisted report".into();
+        let mut stored: serde_json::Value = serde_json::from_str(&db.query_row(
+            "SELECT data FROM usage_reports", [], |r| r.get::<_, String>(0),
+        ).unwrap()).unwrap();
+        stored["rows"][0]["label"] = "persisted report".into();
         db.execute(
             "UPDATE usage_reports SET data=?1",
-            [serde_json::to_string(&first).unwrap()],
+            [stored.to_string()],
         )
         .unwrap();
         db.execute(

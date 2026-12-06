@@ -21,6 +21,7 @@ struct Entry {
 #[derive(Default)]
 struct Recent {
     config: SpeedConfig,
+    previous_turn: Option<PreviousTurnSpeed>,
     changed_known_config: bool,
     requests: Vec<Request>,
     skip: usize,
@@ -164,6 +165,10 @@ fn read_cached(home: &Path, id: &str, cache: &mut Option<Entry>) -> Result<ChatM
         let mut snapshot = entry.snapshot.clone();
         snapshot.as_of = data.as_of;
         snapshot.title = data.title;
+        super::timing::advance(&mut snapshot.summary, data.as_of);
+        for turn in &mut snapshot.turns {
+            super::timing::advance(&mut turn.metrics, data.as_of);
+        }
         return Ok(snapshot);
     }
     let append = matching.is_some_and(|entry| {
@@ -206,15 +211,14 @@ fn read_cached(home: &Path, id: &str, cache: &mut Option<Entry>) -> Result<ChatM
                         *end,
                     )?;
                 }
-                if let Some(turn) = parser.clone().finish().0.last() {
+                let turns = parser.clone().finish().0;
+                if let Some(turn) = turns.last() {
                     recent.capture(turn);
                 }
                 if (recent.requests.len() == 3 || recent.changed_known_config)
                     && from != 0
-                    && parser
-                        .order
-                        .last()
-                        .is_some_and(|id| parser.turns[id].turn.started_at.is_some())
+                    && recent.previous_turn.is_some()
+                    && turns.last().is_some_and(|turn| turn.started_at.is_some())
                 {
                     break (parser, recent, offset);
                 }
@@ -427,7 +431,9 @@ fn feed(
                 if own && boundary {
                     if let Some(turn) = turn {
                         if parser.order.last().is_some_and(|old| old != turn) {
-                            if let Some(old) = parser.clone().finish().0.last() {
+                            let old = parser.clone().finish().0.pop();
+                            recent.previous_turn = old.as_ref().filter(|turn| turn.started_at.is_some()).map(PreviousTurnSpeed::from);
+                            if let Some(old) = &old {
                                 recent.capture(old);
                             }
                             recent.skip = 0;
@@ -483,7 +489,7 @@ fn feed(
 }
 
 fn snapshot(mut data: ChatMetrics, parser: &Parser, recent: &mut Recent) -> ChatMetrics {
-    let (mut turns, _, _, warnings, complete) = parser.clone().finish();
+    let (mut turns, _, _, warnings, complete) = parser.clone().finish_at(data.as_of);
     data.usage_batches = turns
         .iter()
         .map(|t| (t.model.clone(), t.service_tier.clone(), t.requests.clone()))
@@ -492,28 +498,13 @@ fn snapshot(mut data: ChatMetrics, parser: &Parser, recent: &mut Recent) -> Chat
     data.warnings = warnings;
     if let Some(mut turn) = turns.pop() {
         recent.capture(&turn);
+        data.latest_request = turn.latest_request.clone();
         data.recent_speed = recent.estimate();
         data.latest_turn_id = Some(turn.turn_id.clone());
         data.effort = turn.effort.clone();
-        let selected = turn.requests.iter().rposition(|request| {
-            request.included
-                && turn
-                    .started_at
-                    .is_none_or(|start| request.start_ms.is_some_and(|at| at >= start))
-        });
-        let mut metrics = selected
-            .map(|index| summarize(&turn.requests[index..=index]))
-            .unwrap_or_default();
-        // Native turn TTFT describes the first request, never a later tool continuation.
-        if selected == Some(0) {
-            metrics.ttft_ms = turn.metrics.ttft_ms;
-            metrics.ttft_median_ms = turn.metrics.ttft_median_ms;
-            metrics.ttft_sample_count = turn.metrics.ttft_sample_count;
-            metrics.ttft_estimated = turn.metrics.ttft_estimated;
-        }
-        turn.requests = selected
-            .map(|index| vec![turn.requests[index].clone()])
-            .unwrap_or_default();
+        turn.previous_turn_speed = recent.previous_turn.clone().filter(|previous| previous.speed.is_some());
+        let metrics = turn.metrics.clone();
+        turn.requests = turn.requests.last().cloned().into_iter().collect();
         turn.activities.clear();
         turn.metrics = metrics.clone();
         data.summary = metrics;
@@ -527,6 +518,79 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn selected_older_turn_keeps_its_settled_request_after_later_turns() {
+        let mut records = vec![
+            json!({"type":"session_meta","payload":{"id":"main"}}),
+            started("earlier"),
+        ];
+        records.extend(request("earlier", "earlier-response", 2000, 3000, 50));
+        records.push(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:04Z","payload":{"type":"task_complete","turn_id":"earlier","duration_ms":2900,"time_to_first_token_ms":1234}}));
+        records.push(started("later"));
+        records.extend(request("later", "later-response", 5000, 6000, 200));
+        let (dir, _) = fixture(&records);
+        let data = super::super::read_latest(dir.path(), "main", Some("earlier")).unwrap();
+        assert_eq!(data.latest_turn_id.as_deref(), Some("later"));
+        let earlier = data
+            .turns
+            .iter()
+            .find(|turn| turn.turn_id == "earlier")
+            .unwrap();
+        assert_eq!(earlier.metrics.ttft_ms, Some(1234.0));
+        assert_eq!(
+            earlier.latest_request.as_ref().unwrap().output_tokens,
+            Some(50)
+        );
+        assert_eq!(
+            data.latest_request.as_ref().unwrap().output_tokens,
+            Some(200)
+        );
+        let repeated = super::super::read_latest(dir.path(), "main", Some("earlier")).unwrap();
+        assert_eq!(
+            repeated
+                .turns
+                .iter()
+                .find(|turn| turn.turn_id == "earlier")
+                .unwrap()
+                .latest_request
+                .as_ref()
+                .unwrap()
+                .output_tokens,
+            Some(50)
+        );
+        let absent = super::super::read_latest(dir.path(), "main", Some("no-such-turn")).unwrap();
+        assert!(absent
+            .turns
+            .iter()
+            .all(|turn| turn.turn_id != "no-such-turn"));
+    }
+
+    #[test]
+    #[ignore = "read-only replay; requires CODEX_PANE_VERIFY_METRICS_THREAD and CODEX_PANE_VERIFY_METRICS_TURN"]
+    fn live_selected_turn_with_later_history() {
+        let home = crate::source::codex_home().unwrap();
+        let id = std::env::var("CODEX_PANE_VERIFY_METRICS_THREAD").unwrap();
+        let selected = std::env::var("CODEX_PANE_VERIFY_METRICS_TURN").unwrap();
+        let data = super::super::read_latest(&home, &id, Some(&selected)).unwrap();
+        let turn = data
+            .turns
+            .iter()
+            .find(|turn| turn.turn_id == selected)
+            .unwrap();
+        let request = turn.latest_request.as_ref().unwrap();
+        println!("selected={} latest={} duration={:?} ttft={:?} count={} last_output={:?} last_input={:?} cache={:?} request_speed={:?}",selected,data.latest_turn_id.as_deref().unwrap_or(""),turn.metrics.duration_ms,turn.metrics.ttft_ms,turn.metrics.request_count,request.output_tokens,request.input_tokens,request.cache_hit_rate,request.request_speed);
+        assert_ne!(data.latest_turn_id.as_deref(), Some(selected.as_str()));
+        assert_eq!(turn.metrics.duration_ms, Some(17665));
+        assert_eq!(turn.metrics.ttft_ms, Some(4264.0));
+        println!("model_wait_ms={:?} model_elapsed_ms={:?}",turn.metrics.model_wait_ms,turn.metrics.model_elapsed_ms);
+        assert!(turn.metrics.model_wait_ms.is_some());
+        assert!(turn.metrics.model_wait_ms <= turn.metrics.model_elapsed_ms);
+        assert_eq!(request.output_tokens, Some(63));
+        assert_eq!(request.input_tokens, Some(95320));
+        assert!((request.cache_hit_rate.unwrap() - 95104.0 / 95320.0).abs() < 0.0000001);
+        assert_eq!(request.request_speed.unwrap().round(), 10.0);
+    }
 
     fn fixture(records: &[Value]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -561,6 +625,71 @@ mod tests {
             lines(records)
         )
         .unwrap();
+    }
+
+    #[test]
+    fn latest_status_speed_retains_only_the_adjacent_turn() {
+        let mut records = vec![
+            json!({"type":"session_meta","payload":{"id":"main"}}),
+            started("previous"),
+        ];
+        records.extend(request("previous", "a", 2000, 3100, 76));
+        records.last_mut().unwrap()["timestamp"] = json!("1970-01-01T00:00:03.100Z");
+        records.push(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:03.500Z","payload":{"type":"task_complete","turn_id":"previous","completed_at":3}}));
+        records.push(json!({"type":"ignored","padding":"x".repeat(80_000)}));
+        records.push(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:04.100Z","payload":{"type":"task_started","turn_id":"current"}}));
+        let (dir, path) = fixture(&records);
+        let mut cache = None;
+        let early = read_cached(dir.path(), "main", &mut cache).unwrap();
+        let current = &early.turns[0];
+        assert_eq!(current.recent_request_speed, None);
+        let previous = current.previous_turn_speed.as_ref().unwrap();
+        assert_eq!(previous.speed, Some(38.0));
+        assert_eq!(previous.ended_at, Some(3500));
+        assert_eq!(current.observed_start_at, Some(4100));
+
+        let mut first = request("current", "b", 4500, 5000, 45);
+        first.last_mut().unwrap()["timestamp"] = json!("1970-01-01T00:00:05.100Z");
+        append(&path, &first);
+        let settled = read_cached(dir.path(), "main", &mut cache).unwrap();
+        assert_eq!(settled.turns[0].recent_request_speed, Some(45.0));
+
+        append(&path, &[
+            json!({"type":"event_msg","timestamp":"1970-01-01T00:00:06Z","payload":{"type":"task_started","turn_id":"empty"}}),
+            json!({"type":"event_msg","timestamp":"1970-01-01T00:00:07Z","payload":{"type":"task_started","turn_id":"new"}}),
+        ]);
+        let next = read_cached(dir.path(), "main", &mut cache).unwrap();
+        assert_eq!(next.latest_turn_id.as_deref(), Some("new"));
+        assert!(next.turns[0].previous_turn_speed.is_none());
+    }
+
+    #[test]
+    fn unchanged_log_advances_silent_wait_but_not_started_output() {
+        let (dir, _) = fixture(&[started("turn")]);
+        let mut cache = None;
+        read_cached(dir.path(), "main", &mut cache).unwrap();
+        let stamp = cache.as_ref().unwrap().stamp.clone();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        for waiting in [true, false] {
+            let entry = cache.as_mut().unwrap();
+            for metrics in std::iter::once(&mut entry.snapshot.summary)
+                .chain(entry.snapshot.turns.iter_mut().map(|turn| &mut turn.metrics)) {
+                metrics.model_observed_at = Some(now - 19000);
+                metrics.model_wait_ms = Some(1000);
+                metrics.model_elapsed_ms = Some(1000);
+                metrics.model_active = true;
+                metrics.model_waiting = waiting;
+            }
+            let data = read_cached(dir.path(), "main", &mut cache).unwrap();
+            for metrics in [&data.summary, &data.turns[0].metrics] {
+                if waiting {
+                    assert!((20000..21000).contains(&metrics.model_wait_ms.unwrap()));
+                } else {
+                    assert_eq!(metrics.model_wait_ms, Some(1000));
+                }
+            }
+            assert_eq!(cache.as_ref().unwrap().stamp, stamp, "no log append or parser replay");
+        }
     }
 
     #[test]
@@ -614,7 +743,15 @@ mod tests {
         let (dir, path) = fixture(&records);
         let mut cache = None;
         let data = read_cached(dir.path(), "main", &mut cache).unwrap();
-        assert_eq!(data.summary.token_speed, Some(11.0));
+        assert_eq!(
+            data.latest_request.as_ref().unwrap().token_speed,
+            Some(11.0)
+        );
+        assert_eq!(
+            data.summary.token_speed,
+            Some(19.8),
+            "turn statistics keep their whole scope"
+        );
         assert_eq!(
             data.recent_speed.unwrap().token_speed,
             20.0,
@@ -846,14 +983,20 @@ mod tests {
             ],
         );
         let latest = read_cached(dir.path(), "main", &mut cache).unwrap();
-        assert_eq!(latest.summary.token_speed, Some(100.0));
-        assert_eq!(latest.summary.output_tokens, Some(101));
+        assert_eq!(latest.summary.token_speed, Some(65.0));
+        assert_eq!(latest.summary.output_tokens, Some(433));
+        assert_eq!(
+            latest.latest_request.as_ref().unwrap().token_speed,
+            None,
+            "latest settled request with missing timing remains unknown"
+        );
         assert_eq!(latest.summary.cache_hit_rate, Some(0.9));
         assert_eq!(
-            latest.summary.ttft_ms, None,
-            "turn TTFT cannot label a later request"
+            latest.summary.ttft_ms,
+            Some(800.0),
+            "turn TTFT stays attached to the turn, not a later request"
         );
-        assert_eq!(latest.turns[0].requests[0].response_id, "latest");
+        assert_eq!(latest.turns[0].requests[0].response_id, "invalid");
         assert_eq!(latest.turns[0].status, "interrupted");
         assert!(
             latest
@@ -887,7 +1030,7 @@ mod tests {
         let late_old = read_cached(dir.path(), "main", &mut cache).unwrap();
         assert_eq!(late_old.latest_turn_id.as_deref(), Some("turn"));
         assert_eq!(late_old.turns[0].status, "interrupted");
-        assert_eq!(late_old.summary.output_tokens, Some(101));
+        assert_eq!(late_old.summary.output_tokens, Some(433));
         let offset = cache.as_ref().unwrap().offset;
         write!(
             std::fs::File::options().append(true).open(&path).unwrap(),
@@ -895,7 +1038,7 @@ mod tests {
         )
         .unwrap();
         let partial = read_cached(dir.path(), "main", &mut cache).unwrap();
-        assert_eq!(partial.summary.token_speed, Some(100.0));
+        assert_eq!(partial.summary.token_speed, Some(65.0));
         assert_eq!(cache.as_ref().unwrap().offset, offset);
         writeln!(
             std::fs::File::options().append(true).open(&path).unwrap(),
@@ -953,7 +1096,7 @@ mod tests {
                 .unwrap()
                 .summary
                 .token_speed,
-            Some(100.0)
+            Some(65.0)
         );
         assert_eq!(
             read_multiple(second.path(), "main", &mut cache)
@@ -1009,9 +1152,16 @@ mod tests {
             .unwrap();
         let mut cache = None;
         let latest = read_cached(dir.path(), "main", &mut cache).unwrap();
-        assert_eq!(latest.summary.output_tokens, Some(101));
-        assert_eq!(latest.summary.token_speed, Some(100.0));
-        assert_eq!(latest.summary.ttft_ms, None);
+        assert_eq!(latest.summary.output_tokens, Some(142));
+        assert_eq!(
+            latest.latest_request.as_ref().unwrap().output_tokens,
+            Some(101)
+        );
+        assert_eq!(
+            latest.latest_request.as_ref().unwrap().token_speed,
+            Some(100.0)
+        );
+        assert_eq!(latest.latest_request.as_ref().unwrap().ttft_ms, None);
         assert_eq!(latest.turns.len(), 1);
         assert_eq!(latest.turns[0].turn_id, "turn");
         assert_eq!(

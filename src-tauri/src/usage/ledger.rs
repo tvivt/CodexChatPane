@@ -23,6 +23,8 @@ pub struct Cycle {
     pub scheduled_reset: Option<i64>,
     pub reset_type: Option<String>,
     #[serde(default)]
+    pub reset_time_estimated: bool,
+    #[serde(default)]
     pub start_reset_type: Option<String>,
     pub outcome: String,
     pub exhausted_at: Option<i64>,
@@ -44,6 +46,13 @@ pub struct History {
     pub limits: Option<RateLimits>,
     pub history_before: Option<i64>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Notices {
+    account: Option<String>,
+    cycles: Vec<Cycle>,
+    current: Option<Cycle>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -98,13 +107,62 @@ pub fn acknowledge(home: &Path, id: &str) -> Result<(), String> {
 }
 
 pub fn history(home: &Path) -> Result<History, String> {
-    history_cached(home, true)
+    history_cached(home, true, false)
 }
 pub fn history_live(home: &Path) -> Result<History, String> {
-    history_cached(home, false)
+    history_cached(home, false, false)
 }
 
-fn history_cached(home: &Path, include_logs: bool) -> Result<History, String> {
+pub fn start_notice_tracking(home: &Path, account: &str) -> Result<(), String> {
+    database(home)?.execute(
+        "INSERT OR IGNORE INTO quota_notice_scan SELECT ?1, COALESCE(MAX(until),?2), COALESCE(MAX(until),?2) FROM quota_samples WHERE account=?1",
+        params![account,now()],
+    ).map(|_|()).map_err(|e|e.to_string())
+}
+
+pub fn catch_up_notices(home: &Path) -> Result<(), String> {
+    let account = super::context::account(home)?;
+    let identity = super::context::identity(home)?;
+    let db = database(home)?;
+    let from: i64 = db.query_row("SELECT through FROM quota_notice_scan WHERE account=?1", [&account], |row| row.get(0))
+        .map_err(|e|e.to_string())?;
+    let to = now();
+    if from < to && logs::index_range(home, from, to, &identity)? {
+        if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
+        db.execute("UPDATE quota_notice_scan SET through=MAX(through,?2) WHERE account=?1",params![account,to])
+            .map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn notices(home: &Path) -> Result<Notices, String> {
+    let Ok(account) = super::context::account(home) else { return Ok(Notices { account: None, cycles: vec![], current: None }); };
+    let identity = super::context::identity(home)?;
+    let started = database(home)?.query_row("SELECT EXISTS(SELECT 1 FROM quota_notice_scan WHERE account=?1)",[&account],|row|row.get::<_,bool>(0))
+        .map_err(|e|e.to_string())?;
+    let history = if started { history_cached(home, true, true)?.cycles } else { vec![] };
+    let current = history.iter().filter(|cycle|cycle.minutes==10080 && cycle.ended_at.is_none())
+        .max_by_key(|cycle|cycle.observed_start).cloned();
+    let cycles = history.into_iter().filter(|cycle| {
+        cycle.ended_at.is_some() && matches!(cycle.reset_type.as_deref(), Some("early"|"natural"|"natural_pending"|"card"))
+    }).collect();
+    if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
+    Ok(Notices { account: Some(account), cycles, current })
+}
+
+pub fn mark_notices_seen(home: &Path, account: &str, ids: &[String]) -> Result<(), String> {
+    if super::context::account(home)? != account || ids.iter().any(|id|id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_digit()||b==b'-')) {
+        return Err("额度通知账号或 ID 无效".into());
+    }
+    let mut db=database(home)?;
+    let tx=db.transaction().map_err(|e|e.to_string())?;
+    for id in ids {
+        tx.execute("INSERT OR IGNORE INTO quota_notice_seen VALUES(?1,?2)",params![account,id]).map_err(|e|e.to_string())?;
+    }
+    tx.commit().map_err(|e|e.to_string())
+}
+
+fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<History, String> {
     let db = database(home)?;
     let latest: Option<(i64, String, i64)> = db
         .query_row(
@@ -120,7 +178,7 @@ fn history_cached(home: &Path, include_logs: bool) -> Result<History, String> {
         None
     };
     let ack: i64 = db
-        .query_row("SELECT COUNT(*) FROM quota_ack", [], |r| r.get(0))
+        .query_row(if notices {"SELECT (SELECT COUNT(*) FROM quota_ack)+(SELECT COUNT(*) FROM quota_notice_seen)"} else {"SELECT COUNT(*) FROM quota_ack"}, [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let cutoff = logs
         .as_ref()
@@ -147,7 +205,7 @@ fn history_cached(home: &Path, include_logs: bool) -> Result<History, String> {
         now() / 86_400_000
     );
     let key = format!(
-        "{include_logs}|{:?}|{:?}|{key}",
+        "{include_logs}|{notices}|{:?}|{:?}|{key}",
         super::context::identity(home).ok(),
         reset_cards::revision(home)?
     );
@@ -163,7 +221,7 @@ fn history_cached(home: &Path, include_logs: bool) -> Result<History, String> {
             return Ok(result);
         }
     }
-    let result = read_history(home, include_logs)?;
+    let result = read_history(home, include_logs, notices)?;
     let mut values = cache.lock().map_err(|e| e.to_string())?;
     values.push((key, result.clone()));
     if values.len() > 8 {
@@ -172,7 +230,7 @@ fn history_cached(home: &Path, include_logs: bool) -> Result<History, String> {
     Ok(result)
 }
 
-fn read_history(home: &Path, include_logs: bool) -> Result<History, String> {
+fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<History, String> {
     let db = database(home)?;
     let account: Option<String> = db
         .query_row(
@@ -182,7 +240,7 @@ fn read_history(home: &Path, include_logs: bool) -> Result<History, String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let account = super::context::account(home).ok().or(account);
+    let account = if notices { Some(super::context::account(home)?) } else { super::context::account(home).ok().or(account) };
     let mut samples = vec![];
     if let Some(account) = &account {
         let mut statement = db
@@ -239,7 +297,7 @@ fn read_history(home: &Path, include_logs: bool) -> Result<History, String> {
     let live_end = samples.last().map(|s| s.until);
     let limits = samples.last().map(|s| s.value.clone());
     let (history_before, mut warnings) = if include_logs {
-        logs::merge(home, live_end, &mut samples)?
+        logs::merge(home, live_end, &mut samples, notices)?
     } else {
         (None, vec![])
     };
@@ -248,7 +306,7 @@ fn read_history(home: &Path, include_logs: bool) -> Result<History, String> {
         recognizer::resolve(
             &db,
             account,
-            &format!("{identity}|history"),
+            &format!("{identity}|{}",if notices {"notices"} else {"history"}),
             &samples,
             Some(&live),
             &cards,
@@ -261,16 +319,22 @@ fn read_history(home: &Path, include_logs: bool) -> Result<History, String> {
         warnings.push("额度账号未知，观察不能证明跨账号周期连续".into());
     }
     let mut cycles = resolved.cycles();
+    let notice_floor: Option<i64> = if notices { db.query_row("SELECT since FROM quota_notice_scan WHERE account=?1",[account],|row|row.get(0)).optional().map_err(|e|e.to_string())? } else { None };
+    let seen_sql = "SELECT EXISTS(SELECT 1 FROM quota_notice_seen WHERE account=?2 AND (event_id=?1 OR event_id IN (SELECT old_id FROM quota_event_alias WHERE account=?2 AND minutes=?3 AND event_id=?1)))";
     for cycle in &mut cycles {
         cycle.incomplete |= account == "unknown";
-        cycle.acknowledged |= recognizer::historical(&resolved, cycle)
+        let historical=cycle.acknowledged || recognizer::historical(&resolved,cycle);
+        cycle.acknowledged = historical && (!notices || cycle.boundary_to.or(cycle.ended_at).zip(notice_floor).is_some_and(|(detected,floor)|detected<=floor))
             || db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM quota_ack WHERE event_id=?1 OR event_id IN (SELECT old_id FROM quota_event_alias WHERE account=?2 AND minutes=?3 AND event_id=?1))",
-                    params![cycle.notice_id.as_ref().unwrap_or(&cycle.id), account, cycle.minutes],
+                    "SELECT EXISTS(SELECT 1 FROM quota_ack WHERE (NOT ?4 OR event_id NOT LIKE '-%') AND (event_id=?1 OR event_id IN (SELECT old_id FROM quota_event_alias WHERE account=?2 AND minutes=?3 AND event_id=?1)))",
+                    params![cycle.notice_id.as_ref().unwrap_or(&cycle.id), account, cycle.minutes, notices],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
+        if notices && !cycle.acknowledged {
+            cycle.acknowledged = db.query_row(seen_sql,params![cycle.notice_id.as_ref().unwrap_or(&cycle.id),account,cycle.minutes],|r|r.get(0)).map_err(|e|e.to_string())?;
+        }
     }
     Ok(History {
         cycles,
@@ -461,15 +525,13 @@ mod tests {
             json!({"availableCount":1,"credits":[{"id":"card","status":"available"}]}),
         )
         .ok();
-        for kind in ["natural", "card", "plan_changed"] {
+        for kind in ["natural", "card"] {
             let mut after = sample(2, if kind == "natural" { 101 } else { 20 }, 1.0, 400);
             if kind == "card" {
                 after.value.reset_credits = serde_json::from_value(
                     json!({"availableCount":0,"credits":[{"id":"card","status":"consumed"}]}),
                 )
                 .ok();
-            } else if kind == "plan_changed" {
-                after.value.plan_type = Some("pro".into());
             }
             let rows = build(&[
                 Sample {
@@ -493,7 +555,7 @@ mod tests {
         }
     }
     #[test]
-    fn zero_to_zero_deadlines_need_natural_card_or_plan_evidence() {
+    fn zero_to_zero_deadlines_need_natural_or_card_evidence() {
         let idle = build(&[sample(1, 10, 0.0, 100), sample(2, 20, 0.0, 200)]);
         assert_eq!(idle.len(), 1);
         let natural = build(&[
@@ -535,9 +597,7 @@ mod tests {
         );
         let mut plan = sample(2, 20, 0.0, 200);
         plan.value.plan_type = Some("pro".into());
-        assert!(build(&[sample(1, 10, 0.0, 100), plan])
-            .iter()
-            .any(|c| c.reset_type.as_deref() == Some("plan_changed")));
+        assert_eq!(build(&[sample(1, 10, 0.0, 100), plan]).len(), 1);
         let busy = build(&[sample(1, 10, 20.0, 100), sample(2, 20, 30.0, 200)]);
         assert_eq!(
             busy.len(),
@@ -599,7 +659,7 @@ mod tests {
         for recovered in [
             history(home).unwrap(),
             history(home).unwrap(),
-            read_history(home, true).unwrap(),
+            read_history(home, true, false).unwrap(),
         ] {
             assert_eq!(
                 recovered.cycles.len(),
@@ -770,7 +830,7 @@ mod tests {
         }
         acknowledge(dir.path(), "447").unwrap();
         for _ in 0..2 {
-            let history = read_history(dir.path(), false).unwrap();
+            let history = read_history(dir.path(), false, false).unwrap();
             assert_eq!(history.cycles.len(), 2);
             let ended = history
                 .cycles
@@ -970,8 +1030,8 @@ mod tests {
             }
         }
         assert!(imported > 0);
-        let live = read_history(home, false).unwrap();
-        let merged = read_history(home, true).unwrap();
+        let live = read_history(home, false, false).unwrap();
+        let merged = read_history(home, true, false).unwrap();
         let ids: Vec<_> = live
             .cycles
             .iter()
@@ -1013,7 +1073,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, acks.len() as i64);
         // Reopen resolution from its saved checkpoint as well as the in-memory path.
-        let again = read_history(home, true).unwrap();
+        let again = read_history(home, true, false).unwrap();
         assert_eq!(again.cycles.len(), merged.cycles.len());
         println!("files={imported} live_weekly_events={} merged_weekly_events={} current_start={:?} preserved_acknowledgements={count}",ids.len(),merged.cycles.iter().filter(|c|c.minutes==10080&&c.ended_at.is_some()).count(),current.started_at);
     }

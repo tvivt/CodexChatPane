@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+const env={...process.env};delete env.PANE_TEST_MANIFEST;
+const missing=spawnSync(process.execPath,['tests/project-layout.mjs'],{env,encoding:'utf8'});
+assert.notEqual(missing.status,0);assert.match(missing.stderr,/PANE_TEST_MANIFEST is required/);
+const directory='.runtime/test-pane';
+mkdirSync(directory,{recursive:true});
+const badManifest=directory+'/rejected-target.json';
+writeFileSync(badManifest,JSON.stringify({port:18882,endpoint:'http://127.0.0.1:18882/json/list'}));
+const daily=spawnSync(process.execPath,['-e',"import('./tests/pane-test-target.mjs')"],{env:{...env,PANE_TEST_MANIFEST:badManifest},encoding:'utf8'});
+assert.notEqual(daily.status,0);assert.match(daily.stderr,/AssertionError/);
+assert.ok(!readFileSync('tests/project-layout.mjs','utf8').includes('18882'),'heavy layout entry has no daily endpoint fallback');
+console.log('Heavy UI tests reject a missing manifest and the daily port before connecting');

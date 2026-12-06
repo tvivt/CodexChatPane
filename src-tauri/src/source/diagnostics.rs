@@ -1,13 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{BufRead, BufReader, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
-    time::SystemTime,
-};
+use crate::desktop_logs::{Coverage,Reader,Source};
+use std::{collections::{HashMap, HashSet},path::Path,sync::Mutex};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 fn is_reconnect_error(code: &str, message: &str) -> bool {
@@ -28,7 +22,7 @@ fn is_reconnect_error(code: &str, message: &str) -> bool {
         .any(|text| message.contains(text))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     pub kind: String,
@@ -167,114 +161,75 @@ fn retry_record(line: &str) -> Option<(String, Diagnostic)> {
 }
 
 #[derive(Default)]
-struct LogCursor {
-    offset: u64,
-    length: u64,
-    modified: Option<SystemTime>,
-}
-#[derive(Default)]
 struct RetryCache {
-    files: HashMap<PathBuf, LogCursor>,
+    reader: Reader,
     turns: HashMap<String, Diagnostic>,
 }
 
+impl RetryCache {
+    fn read(&mut self, source: &Source, active: &HashSet<String>, cutoff: i64) -> (HashMap<String,Diagnostic>,Coverage) {
+        let coverage=self.reader.read(source,true,|line|{
+            if let Some((turn,diagnostic))=retry_record(line) {
+                if diagnostic.at>=cutoff && self.turns.get(&turn).is_none_or(|old|diagnostic.at>=old.at) {
+                    self.turns.insert(turn,diagnostic);
+                }
+            }
+        });
+        // A desktop warning can arrive before the catalog associates the turn with a chat.
+        let matched=active.iter().filter_map(|turn|self.turns.get(turn)
+            .filter(|diagnostic|diagnostic.at>=cutoff).map(|diagnostic|(turn.clone(),diagnostic.clone()))).collect();
+        (matched,coverage)
+    }
+}
+
+#[derive(Default)]
+struct DesktopCache {
+    source: Option<(std::path::PathBuf, Source)>,
+    retry: RetryCache,
+    report: Option<String>,
+    reported: Option<String>,
+}
+
+static DESKTOP: Mutex<Option<DesktopCache>>=Mutex::new(None);
+
 pub(super) fn read_retries(
-    root: &Path,
+    home: &Path,
     active_turns: &HashSet<String>,
     cutoff: Option<i64>,
+    desktop: Option<crate::desktop_logs::DesktopInstance>,
 ) -> HashMap<String, Diagnostic> {
-    static CACHE: OnceLock<Mutex<RetryCache>> = OnceLock::new();
-    let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() else {
+    if active_turns.is_empty() {return HashMap::new();}
+    let Ok(mut state)=DESKTOP.lock() else {return HashMap::new()};
+    let cache=state.get_or_insert_with(DesktopCache::default);
+    let Some(cutoff)=cutoff else {
+        cache.report=Some("desktop logs unavailable: 无法确认当前 Codex app-server 的启动边界".into());
         return HashMap::new();
     };
-    cache.turns.retain(|turn, _| active_turns.contains(turn));
-    if active_turns.is_empty() || cutoff.is_none() {
-        return HashMap::new();
+    let source=match Source::for_activity(desktop) {
+        Ok(source) => source,
+        Err(error) => {
+            cache.report=Some(format!("desktop logs unavailable: {error}"));
+            return HashMap::new();
+        }
+    };
+    if cache.source.as_ref().is_none_or(|(cached_home,cached)|cached_home!=home || cached!=&source) {
+        cache.source=Some((home.to_path_buf(),source.clone()));
+        cache.retry=RetryCache::default();
     }
-    let mut present = HashSet::new();
-    for date in [
-        OffsetDateTime::now_utc(),
-        OffsetDateTime::now_utc() - time::Duration::days(1),
-    ] {
-        let folder = root.join(format!(
-            "{:04}/{:02}/{:02}",
-            date.year(),
-            date.month() as u8,
-            date.day()
-        ));
-        let Ok(entries) = fs::read_dir(folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|v| v.to_str()) != Some("log") {
-                continue;
-            }
-            present.insert(path.clone());
-            let Ok(mut file) = File::open(&path) else {
-                continue;
-            };
-            let Ok(metadata) = file.metadata() else {
-                continue;
-            };
-            let length = metadata.len();
-            let modified = metadata.modified().ok();
-            let cursor = cache.files.entry(path).or_default();
-            if cursor.modified == modified && cursor.length == length {
-                continue;
-            }
-            if cursor.modified.is_none() || length < cursor.length || length == cursor.length {
-                // ponytail: bootstrap the last 512 KiB only; persistent live events are read incrementally.
-                cursor.offset = length.saturating_sub(512 * 1024);
-                if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
-                    continue;
-                }
-                if cursor.offset > 0 {
-                    let Ok(skipped) = BufReader::new(&mut file).read_until(b'\n', &mut Vec::new())
-                    else {
-                        continue;
-                    };
-                    cursor.offset += skipped as u64;
-                }
-            }
-            if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
-                continue;
-            }
-            let mut reader = BufReader::new(file);
-            let mut line = String::new();
-            let mut events = Vec::new();
-            while cursor.offset < length {
-                line.clear();
-                let Ok(read) = reader.read_line(&mut line) else {
-                    break;
-                };
-                if read == 0 || !line.ends_with('\n') {
-                    break;
-                }
-                cursor.offset += read as u64;
-                if let Some((turn, diagnostic)) = retry_record(&line) {
-                    if active_turns.contains(&turn)
-                        && diagnostic.at >= super::seconds_or_millis(cutoff.unwrap())
-                    {
-                        events.push((turn, diagnostic));
-                    }
-                }
-            }
-            cursor.length = length;
-            cursor.modified = modified;
-            for (turn, diagnostic) in events {
-                if cache
-                    .turns
-                    .get(&turn)
-                    .is_none_or(|old| diagnostic.at > old.at)
-                {
-                    cache.turns.insert(turn, diagnostic);
-                }
+    let (matched,coverage)=cache.retry.read(&source,active_turns,super::seconds_or_millis(cutoff.max(source.started())));
+    cache.report=Some(format!("desktop logs {coverage:?}: {source:?}"));
+    matched
+}
+
+pub(super) fn report_desktop_coverage(logger: &crate::diagnostics::Logger) {
+    if let Ok(mut state)=DESKTOP.lock() {
+        if let Some(cache)=state.as_mut() {
+            if cache.report!=cache.reported {
+                if let Some(report)=cache.report.as_ref() {logger.info(report);}
+                cache.reported=cache.report.clone();
             }
         }
     }
-    cache.files.retain(|path, _| present.contains(path));
-    cache.turns.clone()
 }
 
 #[cfg(test)]
@@ -283,6 +238,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn retry_log_reader_follows_appends_without_crossing_turns() {
+        use std::fs::{self,File};
         use std::io::Write;
         let directory = tempfile::tempdir().unwrap();
         let now = OffsetDateTime::now_utc();
@@ -293,7 +249,8 @@ mod tests {
             now.day()
         ));
         fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("desktop.log");
+        let source = Source::fixture(directory.path(),now.unix_timestamp()-1);
+        let path = folder.join("codex-desktop-00000000-0000-0000-0000-000000000001-1-0.log");
         let inner = json!({"timestamp":now.format(&Rfc3339).unwrap(),"target":"codex_core::responses_retry","fields":{"turn_id":"retry-fixture","sampling_error":"connection closed","retries":2,"max_retries":5}});
         let line = format!(
             "error={} hostId=local",
@@ -301,18 +258,14 @@ mod tests {
         );
         fs::write(&path, &line).unwrap();
         let active = HashSet::from(["retry-fixture".to_string()]);
-        let cutoff = Some(now.unix_timestamp() - 1);
-        assert!(read_retries(directory.path(), &active, cutoff).is_empty());
+        let cutoff = now.unix_timestamp() * 1000 - 1000;
+        let mut cache=RetryCache::default();
+        assert!(cache.read(&source,&active,cutoff).0.is_empty());
         writeln!(File::options().append(true).open(&path).unwrap()).unwrap();
-        let result = read_retries(directory.path(), &active, cutoff);
+        assert!(cache.read(&source,&HashSet::from(["another-turn".into()]),cutoff).0.is_empty());
+        let result = cache.read(&source,&active,cutoff).0;
         assert_eq!(result["retry-fixture"].retry, Some(2));
-        assert_eq!(read_retries(directory.path(), &active, cutoff).len(), 1);
-        assert!(read_retries(
-            directory.path(),
-            &HashSet::from(["another-turn".to_string()]),
-            cutoff
-        )
-        .is_empty());
+        assert_eq!(cache.read(&source,&active,cutoff).0.len(), 1);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 const FIXED_MS: i64 = 5_000;
 const FLOAT_MS: i64 = 5_000;
 const WIDE_MS: i64 = 120_000;
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Mode {
@@ -140,6 +140,7 @@ fn initial(point: &Point, minutes: i64) -> Cycle {
         boundary_to: None,
         scheduled_reset: point.deadline,
         reset_type: None,
+        reset_time_estimated: false,
         start_reset_type: None,
         outcome: if point.used >= 100.0 {
             "exhausted"
@@ -517,15 +518,13 @@ impl State {
                 && p.deadline.zip(w.last.deadline).is_some_and(|(new, old)| {
                     new >= old && new <= p.at + minutes * 60_000 + FLOAT_MS
                 });
-            if (sample.account_boundary || changed_plan || card || natural_at.is_some())
+            if (sample.account_boundary || card || natural_at.is_some())
                 && !conflict
                 && account_known
             {
                 let before = w.last.clone();
                 let kind = if sample.account_boundary {
                     "account_changed"
-                } else if changed_plan {
-                    "plan_changed"
                 } else if card {
                     "card"
                 } else {
@@ -543,7 +542,7 @@ impl State {
                 w.fixed_steps = 0;
                 w.floating_steps = 0;
                 self.accept(&mut w, p.clone());
-            } else if anchoring {
+            } else if changed_plan && !conflict || anchoring {
                 w.candidate = None;
                 self.accept(&mut w, p.clone());
             } else if let Some(mut candidate) = w.candidate.take() {
@@ -873,9 +872,14 @@ pub(super) fn resolve(
 ) -> Result<State, String> {
     let points = observations(samples);
     let saved:Option<(i64,usize,String,String)>=db.query_row("SELECT version,inputs,fingerprint,state FROM quota_derivations WHERE account=?1 AND scope=?2",params![account,scope],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional().map_err(|e|e.to_string())?;
-    let previous = saved
+    let mut previous = saved
         .as_ref()
         .and_then(|row| serde_json::from_str::<State>(&row.3).ok());
+    if saved.as_ref().is_some_and(|row| row.0 < VERSION) {
+        if let Some(previous) = &mut previous {
+            previous.events.retain(|event| event.kind != "plan_changed");
+        }
+    }
     let resume = previous.as_ref().is_some_and(|state| !state.ambiguous)
         && saved
             .as_ref()

@@ -1,12 +1,13 @@
 {
   "name": "CodexChatPane",
   "private": true,
-  "version": "0.6.7",
+  "version": "0.9.6",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check:codex-update": "node scripts/check-codex-update.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.8.0",

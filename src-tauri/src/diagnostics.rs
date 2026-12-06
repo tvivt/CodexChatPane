@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -65,6 +66,7 @@ struct LoggerInner {
     level: AtomicU8,
     path: PathBuf,
     write_lock: Mutex<()>,
+    issues: Mutex<HashMap<String, (String, u64)>>,
 }
 
 #[derive(Clone)]
@@ -76,6 +78,7 @@ impl Logger {
             level: AtomicU8::new(level.rank()),
             path,
             write_lock: Mutex::new(()),
+            issues: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -151,6 +154,31 @@ impl Logger {
     pub fn debug(&self, message: impl AsRef<str>) {
         self.log(Level::Debug, message);
     }
+
+    pub fn issue(&self, key: &str, reason: Option<&str>) -> Option<u64> {
+        let mut issues = self.0.issues.lock().ok()?;
+        let Some(reason) = reason else { return issues.remove(key).map(|(_, count)| count); };
+        if let Some((old, count)) = issues.get_mut(key) {
+            if old == reason {
+                *count += 1;
+                return None;
+            }
+            let previous = *count;
+            *old = reason.to_owned();
+            *count = 1;
+            return Some(previous);
+        }
+        if issues.len() >= 1024 {
+            let evicted = issues.keys().next().cloned()?;
+            issues.remove(&evicted);
+        }
+        issues.insert(key.to_owned(), (reason.to_owned(), 1));
+        Some(0)
+    }
+}
+
+pub(crate) fn io_error(error: &std::io::Error) -> String {
+    format!("kind={:?} os_code={:?}", error.kind(), error.raw_os_error())
 }
 
 fn rotate_logs(path: &Path) {

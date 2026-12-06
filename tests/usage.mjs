@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {setLanguage,configureLanguagePersistence} from '../src/i18n.js';
 import {createUsageView, createQuotaNoticeView, quotaNoticeMarkup, resetCardsTip, usageSortedRows, usageTrendPoints, usageCycleRanges, usageCalendarRange, usageCycleLabel, usageModelColor, usageRangeCovered} from '../src/usage.js';
 
 const now = new Date(2026,9,23,12).getTime();
@@ -13,22 +14,34 @@ assert.equal(resetCardsTip(null),'重置卡：未知');
 const start = new Date(2026,9,22,10).getTime(), end = new Date(2026,9,23,10).getTime();
 const cycle = {id:'1-10080',minutes:10080,startedAt:start,observedStart:start,endedAt:end,boundaryFrom:end-60000,boundaryTo:end,scheduledReset:end+86400000,resetType:'early',startResetType:'card',outcome:'unknown',remaining:60,remainingKnown:true,observedConsumed:40,incomplete:false,acknowledged:false};
 const notice = quotaNoticeMarkup([cycle]);
+const noticeTimeText=markup=>markup.match(/<time[^>]*>(.*?)<\/time>/)[1].replace(/<[^>]*>/g,'');
 assert.ok(notice.includes('额度提前重置'));
-assert.ok(quotaNoticeMarkup([{...cycle,remaining:0,remainingKnown:false}]).includes('剩余—'),'an unobserved balance is not presented as a real zero');
+assert.ok(quotaNoticeMarkup([{...cycle,remaining:0,remainingKnown:false}]).includes('剩余 <strong>—</strong>'),'an unobserved balance is not presented as a real zero');
 const cardNotice = quotaNoticeMarkup([{...cycle,resetType:'card'}]);
-assert.ok(cardNotice.includes('<strong>重置卡</strong>') && !cardNotice.includes('额度提前重置'));
+assert.ok(cardNotice.includes('<strong class="quota-notice-type">重置卡重置</strong>') && !cardNotice.includes('额度提前重置'));
 assert.ok(cardNotice.includes('data-quota-dismiss="1-10080"'), 'card reclassification retains the notice identity');
-assert.equal(quotaNoticeMarkup([{...cycle,resetType:'card',acknowledged:true}]),'', 'late card evidence does not reopen a dismissed notice');
-assert.ok(notice.includes('<time>10-23 10:00</time>') && !notice.includes('2026-') && !notice.includes('～'), 'reset time uses the adopted query boundary without a year or range');
-assert.ok(notice.includes('剩余60%') && notice.includes('首次使用 10-22 10:00'));
+assert.ok(quotaNoticeMarkup([{...cycle,resetType:'card',acknowledged:true}]).includes('重置卡重置'), 'dismissed events remain available in history');
+assert.equal(noticeTimeText(notice),'2026-10-23 10:00','notice header uses the actual cycle ending with its full year');
+assert.ok(notice.includes('剩余 <strong>60%</strong>') && notice.includes('开始 <strong>2026-10-22 10:00</strong>'));
 const longNotice=quotaNoticeMarkup([{...cycle,startedAt:end-60000-(5*24+5)*3600000}]);
-assert.ok(longNotice.includes('重置周期 5d5h') && !longNotice.split('</header>')[0].includes('5d5h'), 'duration sits on the previous reset line');
+assert.ok(longNotice.split('</header>')[0].includes('(5d5h)'), 'duration sits beside the ending date in the header');
 const unknownNotice=quotaNoticeMarkup([{...cycle,startedAt:null}]);
-assert.ok(unknownNotice.includes('首次使用 —') && unknownNotice.includes('重置周期 —'), 'unobserved starts are not invented');
+assert.ok(unknownNotice.includes('开始 <strong>—</strong>') && unknownNotice.includes('(—)'), 'unobserved starts are not invented');
 assert.ok(!notice.includes('来源未知') && !notice.includes('推测') && !notice.includes('已确认'));
 assert.ok(notice.includes('data-quota-dismiss="1-10080"'));
-assert.equal(quotaNoticeMarkup([{...cycle,acknowledged:true}]),'');
-assert.equal(quotaNoticeMarkup([{...cycle,resetType:'natural'}]),'');
+assert.ok(quotaNoticeMarkup([{...cycle,resetType:'natural'}]).includes('<strong class="quota-notice-type">自然重置</strong>'));
+const pendingNotice=quotaNoticeMarkup([{...cycle,resetType:'natural_pending'}]);
+assert.ok(!pendingNotice.includes('尚待确认')&&!pendingNotice.includes('预计')&&!noticeTimeText(pendingNotice).includes('≈'),'pending resets use the same concise display without accuracy notes');
+assert.ok(!pendingNotice.split('</header>')[0].includes('自然重置')&&pendingNotice.includes('quota-notice-period"><strong class="quota-notice-type">自然重置</strong>'),'the reset type moves to the second line');
+assert.match(quotaNoticeMarkup([]), /data-quota-action="prev"[^>]*disabled.*<time.*暂无额度通知.*data-quota-action="next"[^>]*disabled.*data-quota-dismiss=.*quota-notice-footer.*data-quota-action="details"/s);
+const currentYear=new Date().getFullYear();
+const noticeRange=(from,to,extra={})=>noticeTimeText(quotaNoticeMarkup([{...cycle,startedAt:from,endedAt:to,...extra}]));
+const localAt=(year,month,day)=>new Date(year,month-1,day,20,25,59).getTime();
+assert.equal(noticeRange(localAt(currentYear,11,25),localAt(currentYear,12,2)),`${currentYear}-12-02 20:25`);
+assert.equal(noticeRange(localAt(currentYear-1,12,28),localAt(currentYear,1,4)),`${currentYear}-01-04 20:25`);
+assert.equal(noticeRange(localAt(currentYear-1,11,25),localAt(currentYear-1,12,2)),`${currentYear-1}-12-02 20:25`);
+assert.equal(noticeRange(null,localAt(currentYear,12,2)),`${currentYear}-12-02 20:25`,'a missing cycle start does not affect its known ending');
+assert.equal(noticeRange(localAt(currentYear,11,25),localAt(currentYear,12,2),{resetTimeEstimated:true}),`${currentYear}-12-02 20:25`);
 const combined=quotaNoticeMarkup([{...cycle,noticeId:'3'},{...cycle,id:'2-300',minutes:300,noticeId:'3'}]);
 assert.equal((combined.match(/<section>/g)||[]).length,1,'one reset affecting both windows produces one notification');
 assert.ok(combined.includes('data-quota-dismiss="3"') && !combined.includes('W / 5h'), 'window labels are omitted');
@@ -37,13 +50,21 @@ const earlier={...cycle,id:'old',startedAt:start-2*86400000,observedStart:start-
 const current={...cycle,id:'live',startedAt:end,observedStart:end,endedAt:null,startResetType:'early'};
 const short={...current,id:'short',minutes:300};
 const allCycles=[current,cycle,earlier,short];
-assert.equal(usageCycleLabel(cycle,true),'2026年 10-22 10:00 - 10-23 10:00 (1d0h)');
-assert.equal(usageCycleLabel({...cycle,resetType:'natural_pending'},true),'2026年 10-22 10:00 - 预计 10-23 10:00 (预计 1d0h)');
+assert.equal(usageCycleLabel(cycle,true,now),'2026年 10-22 10:00 - 10-23 10:00 (1d0h)');
+assert.equal(usageCycleLabel({...cycle,resetType:'natural_pending'},true,now),'2026年 10-22 10:00 - 预计 10-23 10:00 (预计 1d0h)');
 assert.equal(usageCycleLabel(current,true,end+5*3600000),'2026年 10-23 10:00 进行中 (0d5h)');
-assert.equal(usageCycleLabel({...cycle,startedAt:new Date(2025,11,31,12).getTime(),endedAt:new Date(2026,0,2,12).getTime(),boundaryFrom:null},true),'2025年 12-31 12:00 - 01-02 12:00 (2d0h)');
-assert.equal(usageCycleLabel({...cycle,startedAt:null},true),'未知 · 从首次观测计算 2026年 10-22 10:00 - 10-23 10:00 (—)','an observed prefix cannot invent a duration since first use');
+assert.equal(usageCycleLabel({...cycle,startedAt:new Date(2025,11,31,12).getTime(),endedAt:new Date(2026,0,2,12).getTime(),boundaryFrom:null},true,now),'2025年 12-31 12:00 - 01-02 12:00 (2d0h)');
+assert.equal(usageCycleLabel({...cycle,startedAt:null},true,now),'本期：截至 10月23日 10:00 · 额度记录始于 10月22日 10:00','an observed prefix cannot invent a duration since first use');
+assert.equal(usageCycleLabel({...cycle,startedAt:null,endedAt:null},true,now),'计费周期待确认 · 额度记录始于 10月22日 10:00');
+assert.equal(usageCycleLabel({startedAt:null,endedAt:null},true,now),'计费周期待确认');
+configureLanguagePersistence(false);
+setLanguage('en');
+assert.equal(usageCycleLabel({...cycle,startedAt:null,endedAt:null},true,now),'Billing period unconfirmed · Quota records since Oct 22 10:00');
+setLanguage('zh');
+configureLanguagePersistence(true);
 const actualPeriod={...cycle,startedAt:new Date(2026,10,6,21,3,20).getTime(),endedAt:new Date(2026,10,7,2,47,34,232).getTime(),resetType:'card',remaining:59};
-assert.equal(usageCycleLabel(actualPeriod,true),'2026年 11-06 21:03 - 11-07 02:47 (0d5h)');
+assert.equal(usageCycleLabel(actualPeriod,true,now),'2026年 11-06 21:03 - 11-07 02:47 (0d5h)');
+assert.equal(usageCycleLabel({...current,startedAt:new Date(2026,10,26,20,25).getTime()},true,new Date(2026,10,28,20,25).getTime()),'2026年 11-26 20:25 进行中 (2d0h)');
 const afterIdle={...current,startedAt:actualPeriod.endedAt+35768};
 assert.deepEqual(usageCycleRanges([actualPeriod,afterIdle],['all']),[{from:actualPeriod.startedAt,to:actualPeriod.endedAt},{from:afterIdle.startedAt,to:null}],'selection retains the idle gap between closing and first use');
 assert.deepEqual(usageCycleRanges(allCycles,['old','current']),[{from:earlier.startedAt,to:earlier.endedAt},{from:end,to:null}]);
@@ -61,89 +82,190 @@ const row={key:'p',label:'<Project>',project:'A&B',models:['gpt-6.1-sol'],totals
 const sample={totals,rows:[row],projects:[{key:'p',label:'A&B'},{key:'',label:'无项目对话'}],models:['gpt-6.1-sol'],modelTotals:row.modelTotals,trend:[],warnings:[],priceDate:'2026-10-23',undatedRequests:0,totalRows:1};
 const pricedNotice=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:sample}]]));
 assert.ok(pricedNotice.includes('&lt;Project&gt;') && !pricedNotice.includes('><Project><'), 'model labels are escaped');
-assert.ok(pricedNotice.includes('>110 Token</span>') && pricedNotice.includes('≈$0.0100'), 'tokens are input plus output without adding cache or reasoning again');
-assert.ok(pricedNotice.includes('输入 100 · 缓存占比 90.0% · 输出 10 · 推理 5'), 'token breakdown is visible without expanding');
+assert.ok(pricedNotice.includes('>110</span>') && pricedNotice.includes('$0.0100') && !pricedNotice.includes('≈') && !pricedNotice.includes('110 Token'), 'tokens are input plus output, their unit appears only in the heading, and API amounts omit the approximate sign');
+const shortModels=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,rows:[{...row,key:'a',label:'gpt-6-astra'},{...row,key:'b',label:'GPT-6.1-sol'},{...row,key:'c',label:'local-gpt-model'}]}}]]));
+assert.ok(shortModels.includes('title="gpt-6-astra">6-astra</span>')&&shortModels.includes('title="GPT-6.1-sol">6.1-sol</span>')&&shortModels.includes('>local-gpt-model</span>'),'only the leading GPT prefix is hidden and the original model stays in its tooltip');
+assert.ok(!pricedNotice.includes('<small>')&&pricedNotice.includes('>缓存率</span><span>Token 占比</span>')&&pricedNotice.includes('>90.0%</span>'), 'cache rate gets its own column and small-print breakdown is removed');
 assert.ok(pricedNotice.includes('>100.0%</span>') && pricedNotice.includes('输入 token：100'), 'model share and exact counts remain available');
 const otherTotals={...totals,input:50,cached:0,output:40,reasoning:20,costUsd:.02};
 const mixedNotice=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,totals:{...totals,input:150,output:50,cached:90,reasoning:25,costUsd:.03},rows:[row,{...row,key:'other',label:'Other',totals:otherTotals}]}}]]));
 assert.ok(mixedNotice.includes('55.0%') && mixedNotice.includes('45.0%'), 'model percentages use input plus output across the cycle');
+assert.match(mixedNotice,/quota-notice-total.*>60.0%<\/span>/s,'the total cache rate uses cumulative cached input divided by cumulative input');
+assert.match(mixedNotice,/quota-notice-total.*>100.0%<\/span>/s,'the total uses the same share column');
 const unpricedNotice=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,totals:{...totals,unpricedRequests:1}}}]]));
 assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includes('>—</span>'), 'unknown prices are not shown as free');
 {
-  const element={innerHTML:'',hidden:true},noticeCalls=[],pending=[];
-  let noticeCycles=[{...cycle,noticeId:'3'},{...cycle,id:'2-300',minutes:300,startedAt:end-3600000,remaining:10,noticeId:'3'}];
-  const noticeView=createQuotaNoticeView({element:()=>element,invoke:async(command,args)=>{
-    noticeCalls.push({command,args});
-    if(command==='get_quota_history')return {cycles:noticeCycles};
-    if(!args.refresh)return sample;
-    return new Promise((resolve,reject)=>pending.push({resolve,reject}));
+  const current={...cycle,id:'current-week',startedAt:Date.now()-25*3600000,endedAt:null,resetType:null,remaining:35};
+  const markup=quotaNoticeMarkup([cycle,current]);
+  assert.equal(noticeTimeText(markup),'进行中');
+  assert.ok(markup.includes('(1d1h)')&&markup.includes('quota-notice-type">进行中')&&!markup.includes('重置前剩余'),'current-period header uses elapsed time and its own ongoing label');
+  assert.ok(quotaNoticeMarkup([{...current,startedAt:null}]).includes('(—)'),'missing starts keep an unknown elapsed time');
+  const element={innerHTML:'',hidden:true},calls=[];
+  let report=sample,account='current-account',savedCurrent=current;
+  const view=createQuotaNoticeView({element:()=>element,invoke:async(command,args)=>{
+    calls.push({command,args});
+    if(command==='get_quota_notices')return {account,cycles:[{...cycle,acknowledged:true}],current:savedCurrent};
+    if(command==='get_usage_consumption')return report;
+    throw Error('ongoing periods must never be acknowledged as reset notifications');
   }});
-  await noticeView.refresh();
-  await new Promise(setImmediate);
-  assert.ok(!element.hidden && element.innerHTML.includes('剩余60%'), 'notification is visible before consumption finishes and prefers the W cycle');
-  assert.equal(pending.length,1,'same-event 5h and W usage is queried once');
-  assert.deepEqual(noticeCalls[0].args,{liveOnly:true},'normal notice polling never merges imported history');
-  assert.deepEqual(noticeCalls[1].args,{query:{from:start,to:end,group:'model',limit:200},refresh:false},'cached usage is shown before indexing');
-  assert.ok(element.innerHTML.includes('≈$0.0100'),'cached consumption is visible while the fresh query is pending');
-  assert.deepEqual(noticeCalls[2].args,{query:{from:start,to:end,group:'model',limit:200},refresh:true}, 'only the ended cycle is indexed, including all models and agents');
-  await noticeView.refresh();
-  assert.equal(pending.length,1,'polling reuses an in-flight report');
-  pending[0].resolve(sample);await new Promise(setImmediate);
-  assert.ok(element.innerHTML.includes('≈$0.0100'));
-  await noticeView.refresh();
-  assert.equal(pending.length,1,'settled notification summaries are reused');
-  noticeCycles=noticeCycles.map(c=>({...c,resetType:'card'}));
-  await noticeView.refresh();
-  assert.ok(element.innerHTML.includes('<strong>重置卡</strong>'));
-  assert.equal(pending.length,1,'reclassification reuses the same cycle report without reindexing');
-  noticeCycles=[{...cycle,id:'later',noticeId:'later'}];
-  await noticeView.refresh();await new Promise(setImmediate);
-  noticeCycles=[];await noticeView.refresh();
-  assert.ok(element.hidden);
-  pending[1].resolve(sample);await new Promise(setImmediate);
-  assert.ok(element.hidden,'a dismissed notification cannot return when usage arrives');
-  noticeCycles=[cycle];await noticeView.refresh();await new Promise(setImmediate);
-  noticeView.invalidate();
-  await noticeView.refresh();await new Promise(setImmediate);
-  assert.equal(pending.length,4,'new-account consumption does not wait for an obsolete account request');
-  noticeView.invalidate();
-  pending[2].resolve(sample);await new Promise(setImmediate);
-  assert.ok(element.hidden,'an old-account report cannot repopulate a cleared notification');
-  pending[3].resolve(sample);await new Promise(setImmediate);
-  await noticeView.refresh();
-  await new Promise(setImmediate);pending[4].reject(Error('Retry later'));await new Promise(setImmediate);
-  assert.ok(element.innerHTML.includes('Retry later') && !element.innerHTML.includes('≈$0.0000'), 'failed reports show no invented zero');
-  await noticeView.refresh();await new Promise(setImmediate);pending[5].resolve(sample);await new Promise(setImmediate);
-  assert.ok(element.innerHTML.includes('≈$0.0100'),'failed consumption is retried on the next normal refresh');
+  await view.refresh(true);assert.ok(element.hidden,'an ongoing period does not create an automatic reset popup');
+  await view.open();await new Promise(setImmediate);
+  assert.equal(noticeTimeText(element.innerHTML),'进行中');
+  assert.ok(element.innerHTML.includes('$0.0100'));
+  assert.deepEqual(calls.filter(call=>call.command==='get_usage_consumption').map(call=>call.args.query.to),[null,null],'the current model report uses an open-ended period');
+  await view.step(-1);assert.equal(noticeTimeText(element.innerHTML),'2026-10-23 10:00','previous reaches the latest completed reset');
+  report={...sample,totals:{...totals,costUsd:.02}};
+  await view.step(1);await new Promise(setImmediate);
+  assert.ok(element.innerHTML.includes('$0.0200'),'returning to the current period refreshes its model consumption');
+  report={...sample,totals:{...totals,costUsd:.03}};
+  await view.refresh(true);await new Promise(setImmediate);
+  assert.ok(element.innerHTML.includes('$0.0300'),'quota source updates refresh the visible ongoing model totals');
+  view.close();await view.refresh(true);assert.ok(element.hidden,'ongoing periods stay closed after a manual dismissal');
+  account='another-account';savedCurrent=null;await view.refresh();await view.open();
+  assert.ok(!element.innerHTML.includes('current-week')&&!element.innerHTML.includes('$0.0300'),'account changes discard the previous current-period report');
+}
+{
+  const element={innerHTML:'',hidden:true},calls=[];
+  let current={...cycle,id:'revised-current',startedAt:start,endedAt:null};
+  let missing=false,finish;
+  const empty={...sample,indexed:false,rows:[],totals:{...totals,input:0,output:0,cached:0,reasoning:0,requests:0,costUsd:0}};
+  const view=createQuotaNoticeView({element:()=>element,invoke:async(command,args)=>{
+    if(command==='get_quota_notices')return {account:'correction',cycles:[],current};
+    assert.equal(command,'get_usage_consumption');
+    calls.push(args);
+    if(!missing)return {...sample,indexed:true};
+    return args.refresh?new Promise(resolve=>{finish=resolve;}):empty;
+  }});
+  const total=()=>element.innerHTML.split('quota-notice-total')[1];
+  await view.refresh(false);await view.open();await new Promise(setImmediate);
+  let amount=.01;
+  for(const delta of [-1424,5000]){
+    missing=true;calls.length=0;
+    current={...current,startedAt:current.startedAt+delta};
+    await view.refresh(false);await new Promise(setImmediate);
+    assert.deepEqual(calls.map(call=>[call.query.from,call.query.to,call.refresh]),[[current.startedAt,null,false],[current.startedAt,null,true]],'a corrected ongoing boundary immediately indexes the new full range after a cache miss');
+    assert.equal(total().includes('$'+amount.toFixed(4)),delta<0,'only an applicable subset of the same ongoing period can remain visible while updating');
+    amount+=.01;finish({...sample,indexed:true,totals:{...totals,costUsd:amount}});await new Promise(setImmediate);
+    assert.ok(total().includes('$'+amount.toFixed(4)),'the corrected current-period total replaces the prior value');
+  }
+  calls.length=0;current={...current,startedAt:null,observedStart:start};
+  await view.refresh(false);await new Promise(setImmediate);
+  assert.equal(calls.length,0,'a missing current-period start never queries from first observation');
+  assert.ok(element.innerHTML.includes('开始 <strong>—</strong>')&&!total().includes('$'),'missing starts clear prior totals rather than presenting partial usage as a whole period');
+  current={...current,startedAt:start-1424};
+  await view.refresh(false);await new Promise(setImmediate);
+  assert.deepEqual(calls.map(call=>call.refresh),[false,true],'a newly confirmed start immediately requests the whole current period');
+  current={...current,startedAt:null};await view.refresh(false);
+  finish({...sample,indexed:true,totals:{...totals,costUsd:.99}});await new Promise(setImmediate);
+  assert.ok(!total().includes('$'),'a late known-range response cannot repopulate an unknown current period');
+}
+{
+  const exactTotals={...totals,input:1200,output:34};
+  const exact=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,totals:exactTotals,rows:[{...row,totals:exactTotals}]}}]]));
+  assert.equal((exact.match(/title="总 Token：1,234\n/g)||[]).length,2,'model and total Token tooltips both include the exact input-plus-output total');
+}
+{
+  const element={innerHTML:'',hidden:true},calls=[],seen=new Set(),pending=[];
+  let account='alpha';
+  let cycles=[{...cycle,id:'10',endedAt:end-1000,resetType:'natural'},{...cycle,id:'20',resetType:'natural_pending'},{...cycle,id:'30',endedAt:end+1000,resetType:'card'}];
+  const invoke=async(command,args)=>{
+    calls.push({command,args});
+    if(command==='get_quota_notices')return {account,cycles:cycles.map(c=>({...c,acknowledged:seen.has(account+':'+c.id)}))};
+    if(command==='mark_quota_notices_seen'){for(const id of args.eventIds)seen.add(args.account+':'+id);return;}
+    if(!args.refresh)return {...sample,indexed:true};
+    return new Promise(resolve=>pending.push(resolve));
+  };
+  let view=createQuotaNoticeView({element:()=>element,invoke});
+  await view.refresh(false);assert.ok(element.hidden,'startup waits for catch-up before automatically showing old or partial events');
+  await view.refresh();await new Promise(setImmediate);
+  assert.equal(calls.filter(x=>x.command==='get_usage_consumption').length,2,'only the displayed event is indexed');
+  assert.ok(element.innerHTML.includes('重置卡重置')&&element.innerHTML.includes('$0.0100'));
+  assert.match(element.innerHTML,/data-quota-action="prev"[^>]*>‹.*data-quota-action="next"[^>]*disabled.*data-quota-dismiss="30".*quota-notice-footer.*data-quota-action="details"/s);
+  assert.deepEqual([...seen],['alpha:10','alpha:20','alpha:30'],'the recovered batch is marked once after presenting its newest row');
+  view.step(-1);assert.ok(element.innerHTML.includes('quota-notice-type">自然重置')&&!element.innerHTML.includes('尚待确认')&&!noticeTimeText(element.innerHTML).includes('≈'));
+  view.step(-1);assert.match(element.innerHTML,/data-quota-action="prev"[^>]*disabled.*data-quota-dismiss="10"/);
+  view.step(-1);assert.ok(element.innerHTML.includes('data-quota-dismiss="10"'));
+  view.step(1);view.close();assert.ok(element.hidden);
+  cycles=cycles.map(c=>c.id==='20'?{...c,resetType:'card',endedAt:end-1}:c);
+  await view.refresh();assert.ok(element.hidden,'a late type or time correction keeps the original notice dismissed');
+  pending[0](sample);await new Promise(setImmediate);assert.ok(element.hidden,'late usage cannot reopen the notice');
+  view=createQuotaNoticeView({element:()=>element,invoke});await view.refresh();assert.ok(element.hidden,'seen history stays closed after restart');
+  view.open();assert.ok(element.innerHTML.includes('data-quota-dismiss="30"'));view.step(-1);
+  assert.ok(element.innerHTML.includes('重置卡重置')&&noticeTimeText(element.innerHTML)==='2026-10-23 09:59','manual history displays the corrected cycle ending');
+  account='beta';cycles=[];view.invalidate();await view.refresh();view.open();
+  assert.ok(element.innerHTML.includes('暂无额度通知')&&element.innerHTML.includes('data-quota-action="details"'),'empty current-account history still links to details');
+}
+{
+  const older={...cycle,id:'1',endedAt:end-1000},newest={...cycle,id:'2'};
+  const element={innerHTML:'',hidden:true}, seen=new Set(), writes=[];
+  let account='alpha', cycles=[older];
+  const create=()=>createQuotaNoticeView({element:()=>element,invoke:async(command,args)=>{
+    if(command==='get_quota_notices')return {account,cycles:cycles.map(c=>({...c,acknowledged:seen.has(account+':'+c.id)}))};
+    if(command==='mark_quota_notices_seen')return new Promise((resolve,reject)=>writes.push({args,commit(){
+      for(const id of args.eventIds)seen.add(args.account+':'+id);resolve();
+    },reject}));
+    return sample;
+  }});
+  let view=create();
+  await view.refresh(false);
+  const open=view.open();await new Promise(setImmediate);
+  assert.ok(element.hidden,'an unconfirmed save must not count as a displayed manual notice');
+  assert.deepEqual(writes[0].args,{account:'alpha',eventIds:['1']});
+  writes[0].commit();await open;
+  assert.ok(element.innerHTML.includes('data-quota-dismiss="1"'));
+  view.close();view=create();await view.refresh(true);
+  assert.ok(element.hidden,'manual open then close then exit needs no further poll to prevent a restart popup');
+  await view.open();assert.ok(!element.hidden,'persisted history is still manually accessible');
+  view.close();
+
+  account='beta';cycles=[older,newest];seen.add('beta:2');
+  await view.refresh(false);await view.open();
+  const step=view.step(-1);await new Promise(setImmediate);
+  assert.ok(element.innerHTML.includes('data-quota-dismiss="2"'),'older unseen notification is only displayed after the write');
+  writes[1].reject(Error('disk busy'));await assert.rejects(step,/disk busy/);
+  const retry=view.step(-1);await new Promise(setImmediate);
+  assert.deepEqual(writes[2].args,{account:'beta',eventIds:['1']});
+  writes[2].commit();await retry;
+  assert.ok(element.innerHTML.includes('data-quota-dismiss="1"'));
+  view.close();view=create();await view.refresh(true);
+  assert.ok(element.hidden,'an unseen notification reached by paging is durable without another refresh');
+
+  account='gamma';cycles=[older];await view.refresh(false);
+  const stale=view.open();await new Promise(setImmediate);
+  view.close();view.invalidate();account='delta';cycles=[];await view.refresh(false);
+  writes[3].commit();await stale;
+  assert.ok(element.hidden,'late durable completion cannot reopen the popup after an account change');
+  assert.equal(seen.has('delta:1'),false);
 }
 {
   const element={innerHTML:'',hidden:true};
   const empty={...sample,indexed:false,rows:[],totals:{...totals,input:0,cached:0,output:0,reasoning:0,requests:0,costUsd:0}};
-  const view=createQuotaNoticeView({element:()=>element,invoke:async command=>command==='get_quota_history'?{cycles:[cycle]}:empty});
+  const view=createQuotaNoticeView({element:()=>element,invoke:async command=>command==='get_quota_notices'?{account:'alpha',cycles:[cycle]}:empty});
   await view.refresh();await new Promise(setImmediate);
-  assert.ok(element.innerHTML.includes('— Token')&&!element.innerHTML.includes('≈$0.0000'),'an unindexed empty notification stays unknown rather than reporting zero');
+  assert.ok(element.innerHTML.includes('>—</span>')&&!element.innerHTML.includes('$0.0000'),'an unindexed empty notification stays unknown rather than reporting zero');
 }
 {
   const element={innerHTML:'',hidden:true};
   const calls=[];
   const noticeView=createQuotaNoticeView({element:()=>element,invoke:async command=>{
     calls.push(command);
-    if(command==='get_quota_history')return {cycles:[]};
+    if(command==='get_quota_notices')return {account:null,cycles:[]};
     throw Error('test preview must not index consumption');
   }});
   assert.ok(noticeView.preview({cycle:{...cycle,acknowledged:true},report:sample}));
-  assert.ok(element.innerHTML.includes('剩余60%') && element.innerHTML.includes('≈$0.0100'));
+  assert.ok(element.innerHTML.includes('剩余 <strong>60%</strong>') && element.innerHTML.includes('$0.0100'));
   await noticeView.refresh();
   assert.ok(!element.hidden,'normal polling does not replace a test preview');
-  assert.ok(noticeView.dismissPreview('internal-test-quota-reset'));
+  noticeView.close();
   assert.ok(element.hidden,'closing the test preview only clears in-memory display');
-  assert.deepEqual(calls,['get_quota_history']);
+  assert.deepEqual(calls,['get_quota_notices']);
 }
 {
   const element={innerHTML:'',hidden:true},calls=[];
   let revised=cycle;
   const view=createQuotaNoticeView({element:()=>element,invoke:async(command,args)=>{
-    if(command==='get_quota_history')return {cycles:[revised]};
+    if(command==='get_quota_notices')return {account:'alpha',cycles:[revised]};
+    if(command==='mark_quota_notices_seen')return;
     calls.push(args);return {...sample,indexed:true};
   }});
   await view.refresh();await new Promise(setImmediate);
@@ -152,7 +274,7 @@ assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includ
   await view.refresh();await new Promise(setImmediate);
   assert.equal(calls.length,firstCalls+1,'a revised adopted boundary regroups only the affected cached report');
   assert.deepEqual(calls.at(-1),{query:{from:start,to:end-1,group:'model',limit:200},refresh:false});
-  assert.ok(element.innerHTML.includes('<time>10-23 09:59</time>'),'the same adopted boundary drives notification time and the actual query');
+  assert.equal(noticeTimeText(element.innerHTML),'2026-10-23 09:59','the same adopted boundary drives notification time and the actual query');
 }
 const childTotals={...totals,input:200,cached:180,output:20,reasoning:10,subagentRequests:1,costUsd:.02,mainUsd:0,subagentUsd:.02};
 const familyTotals={...totals,input:300,cached:270,output:30,reasoning:15,requests:2,subagentRequests:1,costUsd:.03,subagentUsd:.02};
@@ -342,6 +464,27 @@ try{
   histories[1]({cycles:[],observedSince:null});await switching;
   histories[0]({cycles:allCycles,observedSince:start});await oldOpening;
   assert.ok(!dialog.innerHTML.includes('当前 W 周期'),'old-account cycles cannot reappear after invalidation');
+
+  const priceCalls=[];
+  let amount=1;
+  const priced=createUsageView({invoke:async(command,args)=>{
+    if(command==='get_quota_history')return {cycles:allCycles};
+    priceCalls.push(args);
+    return {...sample,indexed:true,priceObserved:true,totals:{...totals,costUsd:amount},
+      rows:[{...row,totals:{...totals,costUsd:amount}}]};
+  },nativeWindow:{}});
+  await priced.open();
+  await click('consumption');
+  assert.ok(dialog.innerHTML.includes('≈$1.0000'));
+  amount=2;priceCalls.length=0;
+  await priced.pricesChanged();
+  assert.ok(dialog.innerHTML.includes('≈$2.0000')&&dialog.innerHTML.includes('部分价格按首次观测时间生效'));
+  assert.ok(priceCalls.length===1&&!priceCalls[0].refresh,'price changes reuse the indexed usage without refreshing logs');
+  await click('resets');await click('expand-reset',{id:cycle.id});
+  amount=3;priceCalls.length=0;
+  await priced.pricesChanged();
+  assert.ok(dialog.innerHTML.includes('≈$3.0000'),'the open cycle recalculates its API estimate');
+  assert.ok(priceCalls.length>0&&priceCalls.every(call=>!call.refresh),'cycle repricing only reads indexed usage');
 
   const pending=[];
   const lazy=createUsageView({invoke:async(command,args)=>{

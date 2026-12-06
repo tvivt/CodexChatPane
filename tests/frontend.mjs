@@ -9,35 +9,36 @@ const appVersion = JSON.parse(readFileSync(new URL('../package.json', import.met
 const rust = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
 assert.equal(tauriConf.app.windows.length, 0, 'Rust creates windows so they can share the CODEX_HOME data directory');
 assert.ok(rust.includes('source::codex_home()?.join(".codex-chat-pane")'), 'app data lives under CODEX_HOME/.codex-chat-pane');
-assert.equal((rust.match(/\.data_directory\(/g) || []).length, 4, 'main, preview, metrics and usage windows share the app data directory');
+assert.equal((rust.match(/\.data_directory\(/g) || []).length, 5, 'main and auxiliary windows share the app data directory');
 assert.match(rust, /#\[tauri::command\]\s+async fn open_conversation_preview_window\(/, 'Windows WebView creation must run in an async command to avoid deadlock');
 assert.match(rust, /#\[tauri::command\]\s+async fn open_chat_metrics_window\(/);
+assert.match(rust, /#\[tauri::command\]\s+async fn open_chat_tree_picker\(/);
 assert.ok(rust.includes('format!("index.html?metrics={}"'), 'metrics uses a separate window route');
-assert.match(rust,/matches!\(\s*window.label\(\),\s*"conversation-preview" \| "chat-metrics" \| "usage-history"\s*\)/, 'closing auxiliary windows must not mark the main pane as user-closed');
+assert.match(rust,/matches!\(\s*window.label\(\),\s*"conversation-preview" \| "chat-metrics" \| "usage-history" \| CHAT_TREE_PICKER_LABEL\s*\)/, 'closing auxiliary windows must not mark the main pane as user-closed');
 assert.ok(JSON.parse(readFileSync(new URL('../src-tauri/capabilities/default.json',import.meta.url),'utf8')).windows.includes('chat-metrics'));
 assert.ok(JSON.parse(readFileSync(new URL('../src-tauri/capabilities/default.json',import.meta.url),'utf8')).windows.includes('codex-radar'));
 assert.ok(rust.includes('.drag_and_drop(false)'), 'Windows HTML5 folder drag requires native file-drop intercept off');
+assert.ok(!rust.includes('fn open_dots('),'the canceled Dot command is removed');
+assert.match(rust,/WebviewWindowBuilder::new\(app, "main"[\s\S]*?\.decorations\(false\)\s*\.shadow\(false\)/,'main has no shadow-mode nonclient top strip');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8') + readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 assert.ok(html.includes('.chat-row.drag-ready'), 'grab cursor waits for a hold');
-assert.ok(html.includes('.chat-row:hover .chat-actions .icon-button'), 'hover still reveals pin actions');
-assert.ok(html.includes('.chat-actions .chat-star-button.active { color: var(--star); opacity:1; }'), 'active chat stars stay visible');
-assert.ok(html.includes('.chat-actions .codex-action-pin.active { opacity:1; }'), 'active chat pins stay visible');
+assert.ok(html.includes('.chat-row:hover .chat-actions .icon-button'), 'hover still reveals the folder action');
+assert.ok(html.includes('.chat-row .chat-star-button.active { color:var(--star); }'), 'active chat stars use the theme star color');
 assert.ok(!/\[draggable[^\]]*\][^\{]*\{[^}]*cursor:\s*grab/.test(html), 'rows do not show grab on hover');
 assert.match(html, /--row-status:\s*6ch/, 'chat status indent uses a fixed Chinese width');
-assert.match(html, /--text:\s*#fff;\s*\n\s*--selected-text:\s*#fff;/, 'normal and selected text are white');
-assert.match(html, /--project:\s*#89b4fa;/, 'project color stays blue');
+assert.match(html, /:root\s*\{[^}]*--text:\s*#fff;[^}]*--selected-text:\s*#fff;/, 'Tokyo Night normal and selected text are white');
+assert.match(html, /--project:\s*#7aa2f7;/, 'Tokyo Night project color stays blue');
 assert.doesNotMatch(html, /--project:\s*#fff;/, 'project color is not overwritten to white');
 assert.match(html, /#app\s*\{[^}]*grid-template-rows:\s*var\(--tab-height\)/, 'titlebar owns the tab row');
-assert.ok(html.includes('.window-drag .navigation-tabs { flex:0 0 128px; height:100%; margin-left:auto; margin-right:auto; }'), 'titlebar tabs keep a fixed compact width and center the surrounding space');
-assert.ok(html.includes('.chat-actions .chat-star-button.active .icon, .project-row .project-star-button.active .icon { fill:currentColor; }') && html.includes('.chat-actions .codex-action-pin.active:not(.processing) .icon, .project-row .project-pin-button.active:not(.processing) .icon { fill:currentColor; }'), 'active Star and Pin icons are filled');
-assert.ok(html.includes('.chat-actions .chat-star-button.active::after, .chat-actions .codex-action-pin.active::after,') && html.includes('.project-row .project-star-button.active::after, .project-row .project-pin-button.active::after { display:none; }'), 'active Star and Pin icons have no underline');
+assert.ok(html.includes('.chat-row .chat-star-button.active .icon { fill:currentColor; }') && html.includes('.project-row .project-pin-button.active:not(.processing) .icon { fill:currentColor; }'), 'active chat Star and project Pin icons are filled');
+assert.ok(html.includes('.chat-row .chat-star-button.active::after { display:none; }'), 'active chat Star has no underline');
 assert.match(html, /\.folder-row \{[^}]*color: var\(--project\)/, 'folder names use the project color token');
 assert.match(html, /body\.preview-window #chat-preview \{[^}]*top:0; right:0; width:100%; height:100%/, 'conversation preview fills its webview window');
 assert.ok(html.includes('.conversation-preview-head[data-window-drag]'), 'preview titlebar is draggable');
 assert.match(html, /body\.metrics-window \.project-chooser\.chat-metrics-dialog \{[^}]*width:100%; height:100%/, 'details fills its own window');
 assert.match(html, /\.status-sent \{ flex:0 0 auto;/, 'metrics do not shrink the left timing text');
-assert.match(html, /\.status-metrics \{[^}]*margin-left:auto;/, 'metrics align right before the quota');
-assert.match(html, /\.status-chat \{[^}]*gap:10px;/, 'timing and metrics retain a minimum gap');
+assert.doesNotMatch(html, /\.status-metrics \{[^}]*margin-left:auto;/, 'phase and metrics stay adjacent');
+assert.match(html, /\.status-chat \{[^}]*gap:8px;/, 'aggregate follows the selected request compactly');
 assert.match(rust, /"chat-metrics", url\)[\s\S]*?\.resizable\(true\)\s*\.decorations\(false\)/, 'details has no system titlebar');
 assert.ok(!html.includes('.status-chat { max-width:45%; }'), 'narrow pane can use the space freed by compact quotas');
 assert.match(html, /\.row-bar\.time-today,\s*\.chat-status-bar\.time-today\s*\{\s*background:var\(--danger\)/, 'today bars use the today color');
@@ -54,28 +55,25 @@ assert.ok(html.includes('.auto-folder > .folder-row .row-name'), 'auto 项目/�
 assert.match(html, /\.folder-editor \{ width:min\(260px,90vw\); height:fit-content/, 'folder editor stays compact instead of filling the viewport');
 assert.ok(!html.includes('id="close-prompt"') && !html.includes('.close-remember'), 'close action has no choice dialog');
 assert.match(html, /\.project-picker-menu \{[^}]*font-size:11px/, 'project filter menus use 11px on both tabs');
-assert.ok(html.includes('.days-count-label { display:inline-flex; align-items:center; gap:2px; color:var(--success); }') && html.includes('.days-count-input { width:3ch; min-width:3ch;') && html.includes('text-align:center;') && html.includes('appearance:textfield;'), '3 Days count is green and centered in a compact input without spinners');
-assert.ok(html.includes('.days-count-label > span { white-space:nowrap; }') && html.includes('.days-count-tip { position:relative; }') && !html.includes('.days-count-tip::before'), '3 Days keeps the 1:19 title trigger without the custom tooltip');
-assert.ok(html.includes('.global-chat-row[data-dynamic-item] .chat-actions .chat-star-button.active') && html.includes('.global-chat-row[data-dynamic-item] .chat-actions .codex-action-pin.active'), 'dynamic Star and Pin actions have scoped visibility');
+assert.match(html, /\.recent-days-button \{[^}]*align-items:center;[^}]*gap:3px;[^}]*font-variant-numeric:tabular-nums/,'all day controls use the same compact calendar and count');
+assert.match(html, /\.recent-days-button:focus-visible \{ outline:1px solid var\(--focus\)/,'calendar controls have a visible keyboard focus');
 assert.ok(html.includes('.settings-workspace') && html.includes('id="i-settings"'), 'settings page and gear icon exist');
 assert.ok(html.includes('.folder-row.drop-before::before') && html.includes('.folder-row.drop-after::after'), 'folder reorder uses an edge insertion line');
-assert.match(html, /\.tree-row\.project-row \{ grid-template-columns: var\(--row-bar\)/, 'ordinary project rows start with the time bar');
+assert.match(html, /\.tree-row\.project-row \{ grid-template-columns: 13px minmax/, 'separate project rows reserve only the compact project icon');
 assert.ok(html.includes('.chat-work-cell { box-sizing:content-box; width:var(--chat-lead,var(--row-status));') && html.includes('padding:0 2px; display:grid; grid-template-rows:15px 15px;'), 'chat indent uses a fixed lead column with compact padding');
-assert.ok(html.includes('.chat-work-day { width:var(--chat-lead,var(--row-status)); overflow:hidden; text-overflow:ellipsis; text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }') && html.includes('.chat-work-time { width:var(--chat-lead,var(--row-status)); font:600 9px/15px "Cascadia Mono",Consolas,monospace; text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }'), 'left time status retains monospace text and soft gray-white color');
-assert.match(html, /\.tree-row\.project-row\.has-check \{ grid-template-columns: 15px var\(--row-bar\)/, 'multi-select keeps space for the checkbox');
-assert.match(html, /\.project-recent-list \.global-chat-row\.without-type\s*\{[^}]*var\(--project-recent-time-width/);
-assert.ok(html.includes('.project-recent-column-resizer.time-column') && html.includes('.project-recent-column-resizer.project-column'), '3 Days columns have vertical resize handles');
+assert.ok(html.includes('.chat-work-day { width:var(--chat-lead,var(--row-status)); overflow:hidden; text-overflow:ellipsis; text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }') && html.includes('.chat-work-time { width:var(--chat-lead,var(--row-status)); font:var(--font-row-weight,600) 9px/15px var(--font-mono); text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }'), 'left time status retains monospace text and soft gray-white color at the configured weight');
+assert.match(html, /\.tree-row\.project-row\.with-disclosure\.has-check \{ grid-template-columns: 13px 13px 13px/, 'tree multi-select reserves compact checkbox, disclosure and icon');
+assert.match(html, /\.project-recent-panel\s*\{[^}]*--recent-tree-slot:max\(14px,calc\(var\(--font-row\)/);
+assert.match(html, /\.project-recent-list \.global-chat-row\.without-type\s*\{[^}]*var\(--recent-work-width/);
+assert.match(html, /\.recent-branch-work\s*\{[^}]*width:var\(--recent-work-width/);
+assert.ok(!html.includes('.project-recent-column-resizer.time-column') && html.includes('.project-recent-column-resizer.project-column'), 'only the project column has a vertical resize handle in the dynamic pane');
 assert.ok(html.includes('.project-recent-column-resizer::before { content:""; position:absolute; inset:0 3px; background:transparent; opacity:0; }'), '3 Days column lines stay hidden until hovered');
-assert.ok(html.includes('.project-recent-panel.project-column-hidden .global-chat-row.without-type') && html.includes('.project-recent-panel.project-column-hidden .global-chat-project, .project-recent-panel.project-column-hidden .project-recent-column-resizer.project-column { display:none; }'), 'hidden project column reclaims its width and hides its resize handle');
+assert.ok(html.includes('.project-recent-panel.project-column-hidden .recent-regular-list .global-chat-row.without-type {') && html.includes('.project-recent-panel.project-column-hidden .project-recent-column-resizer.project-column { display:none; }'), 'P reclaims the project column in the regular area');
 assert.ok(html.includes('.chat-column-resizer.time-column') && html.includes('.chat-column-resizer.project-column'), 'Chats columns have vertical resize handles');
-assert.ok(!html.includes(':root[data-theme-family][data-theme] {\n  --text: #fff;') && html.includes(':root[data-theme-family][data-theme="dark"]'), 'forced white text stays scoped to dark themes so light themes remain legible');
+assert.match(html, /:root\[data-theme="light"\]\s*\{[^}]*--drawer: #ffffff;[^}]*--text: #1f2937;[^}]*--selected: #e8f1ff;/, 'the light palette uses a white list, dark text, and the approved blue selection');
 assert.ok(html.includes('.folder-view-label {') && html.includes('background:var(--section-bar);') && !html.includes('color-mix(in srgb,var(--popup) 82%,#000); font-size:var(--font-pane)'), 'section bars use theme-aware --section-bar instead of mixing light backgrounds with black');
 assert.ok(!html.includes(':root[data-theme-family][data-theme="light"] .icon-button { color: var(--focus); }'), 'light mode preserves icon hierarchy instead of painting every button with --focus');
-for (const family of ['catppuccin', 'tokyo', 'gruvbox', 'everforest', 'ayu']) {
-  const block = html.match(new RegExp(`:root\\[data-theme-family="${family}"\\]\\[data-theme="light"\\]\\s*\\{([^}]*)\\}`));
-  assert.ok(block && block[1].includes('--text:') && block[1].includes('--selected-text:') && block[1].includes('--shadow:'), `${family} light theme defines text, selection text, and light shadow tokens`);
-}
-const script = ['dynamic.js','i18n.js','usage.js','usage-preload.js','codex-radar.js','codex-radar-view.js','chat-navigation.js','app.js'].map(file => readFileSync(new URL('../src/' + file, import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'')).join('\n').replace('const nativeInvoke =', 'let nativeInvoke =').replace('const isPreviewWindow =', 'let isPreviewWindow =').replace('const isMetricsWindow =', 'let isMetricsWindow =').replace('const isAuxiliaryWindow =', 'let isAuxiliaryWindow =');
+const script = ['dynamic.js','i18n.js','usage.js','usage-preload.js','codex-radar.js','codex-radar-view.js','chat-navigation.js','request-speed.js','chat-tree.js','app.js'].map(file => readFileSync(new URL('../src/' + file, import.meta.url),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'')).join('\n').replace('const nativeInvoke =', 'let nativeInvoke =').replace('const isPreviewWindow =', 'let isPreviewWindow =').replace('const isMetricsWindow =', 'let isMetricsWindow =').replace('const isAuxiliaryWindow =', 'let isAuxiliaryWindow =');
 assert.ok(!script.includes("if (nativeInvoke) void nativeInvoke('set_window_mode',{mode:state.windowMode}).catch(() => {});"), 'startup does not race the loaded window mode');
 assert.ok(script.includes("PREVIEW_WINDOW_LABEL = 'conversation-preview'"), 'preview uses a separate webview window');
 assert.ok(script.includes("nativeInvoke('open_conversation_preview_window'"), 'native preview creation shares the CODEX_HOME webview data');
@@ -95,7 +93,7 @@ const timeouts = [];
 const windowCalls = [];
 const savedLocal = new Map();
 const legacyStorage = new Map([
-  ['codex-chat-pane.preferences-v1', JSON.stringify({chatDays:0})],
+  ['codex-chat-pane.preferences-v1', JSON.stringify({chatDays:0,projectChatLayout:'separate',recentChatSort:'status-asc',recentProjectColumnVisible:true,projectRecentLinked:false})],
   ['codex-chat-pane.folders-v1', JSON.stringify({localProjectFolders:['Legacy']})],
   ['codex-chat-pane.dynamic-v1', JSON.stringify({groups:{projects:[{id:'legacy',name:'Legacy'}],chats:[]},members:{projects:{},chats:{}},views:{}})],
   ['codex-chat-pane.language', 'en'],
@@ -187,15 +185,35 @@ assert.equal(vm.runInContext('metricsView.threadId',standaloneContext),'another-
 vm.runInContext('closeChatMetrics()',standaloneContext);
 assert.deepEqual(metricsWindowCalls,['close'],'closing details closes its own native window');
 vm.runInContext(script, context);
-const filterInitialization=script.slice(0,script.indexOf("for (const field of ['openFolders', 'openChatFolders'])"));
+vm.runInContext(`{
+  const now=new Date(2026,10,30,13).getTime(),minute=60000;
+  const tones=['red','orange','gold','green','cyan','blue','violet','taupe','old'];
+  for(const [index,minutes] of [30,60,120,240,480,1440,2880,4320].entries()){
+    const boundary=now-minutes*minute;
+    assert.equal(chatInputTone(boundary+minute,now),'input-'+tones[index],'one minute before '+minutes+' minutes');
+    for(const at of [boundary,boundary-minute])assert.equal(chatInputTone(at,now),'input-'+tones[index+1],'at or one minute after '+minutes+' minutes');
+  }
+  for(const value of [null,undefined,0,NaN,Infinity,now+1])assert.equal(chatInputTone(value,now),'input-old','missing/future input has no invented recent date');
+  const midnight=new Date(2026,10,30).getTime();
+  for(const [minutes,tone] of [[20,'red'],[45,'orange'],[150,'green'],[360,'cyan'],[960,'blue'],[2160,'violet'],[3600,'taupe'],[4500,'old']]){
+    const at=midnight-minutes*minute;
+    for(const after of [-1,0,1])assert.equal(chatInputTone(at,midnight+after),'input-'+tone,'midnight alone keeps the band');
+  }
+  const before={id:'input',lastInputAt:now-20*minute,lastUserMessageAt:now-80*minute,lastActivityAt:now};
+  assert.equal(chatInputTone(before.lastUserMessageAt,now),'input-gold');
+  assert.equal(chatInputTone(before.lastInputAt,now),'input-red','confirmed receiving input can be later than direct user input');
+  assert.equal(chatStatusBar(before),chatStatusBar({...before,lastActivityAt:now+minute,activityAt:now+minute,codexUnread:false,executionStatus:'completed',openedAt:now+minute}),'open/read/output/completion cannot advance the input stripe');
+}`,context);
+const filterInitialization=script.slice(0,script.indexOf("for (const field of ['openFolders', 'openChatFolders'"));
 for (const [preferences,expected] of [
-  [{chatProjectFilter:[],recentProjectFilter:[]},[null,null]],
-  [{chatProjectFilter:['old-project'],recentProjectFilter:'old-project'},[['old-project'],['old-project']]],
-  [{projectFilterVersion:2,chatProjectFilter:[],recentProjectFilter:[]},[[],[]]],
+  [{chatProjectFilter:[],recentProjectFilter:[],recentProjectOrder:['old-project']},[null,[]]],
+  [{chatProjectFilter:['old-project'],recentProjectFilter:'old-project',recentProjectOrder:['old-project','not-selected']},[['old-project'],['not-selected']]],
+  [{projectFilterVersion:2,chatProjectFilter:[],recentProjectFilter:[],recentProjectOrder:['old-project'],recentPinnedProjectOrder:['pinned-project']},[[],['old-project','pinned-project']]],
+  [{recentProjectFilter:[],recentProjectOrder:['old-project'],recentExcludedProjectIds:['explicit','explicit']},[null,['explicit']]],
 ]) {
   const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify(preferences):null,setItem(){}}});
   vm.runInContext(filterInitialization,reloaded);
-  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([state.chatProjectFilter,state.recentProjectFilter])',reloaded)),expected,'project filter migration distinguishes old all from saved none');
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([state.chatProjectFilter,state.recentExcludedProjectIds])',reloaded)),expected,'project filter migration preserves known choices and prefers new exclusions');
 }
 {
   const saved={recentProjectSort:'custom',recentProjectOrder:['p2','p1','p2']};
@@ -204,6 +222,57 @@ for (const [preferences,expected] of [
   assert.equal(vm.runInContext('state.recentProjectSort',reloaded),'custom');
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentProjectOrder)',reloaded)),['p2','p1'],'custom project order survives restart and removes duplicate IDs');
 }
+for (const preferences of [
+  {},
+  {recentProjectMode:'blocks'},
+  {projectChatLayout:'separate',projectsCollapsed:true,recentProjectMode:'flat',recentChatSort:'status-asc',projectRecentLinked:false},
+  {projectChatLayout:'inline',openProjectId:'p1',openProjectBranch:'Folder',openPinnedProjectIds:['p1'],openChatFolders:['auto:p1','p1\u001fOne'],openPinnedChatFolders:['p1\u001fTwo'],archiveProjectIds:['p2'],chatFolderOpenVersion:2,recentPinnedChatOrder:['pin-2','pin-1','pin-2'],recentChatOrder:['new','old'],showRecentPinned:true},
+  {showRecentPinned:false},
+  {chatDays:7,pinnedChatDays:0},
+  {chatDays:7,pinnedChatDays:null},
+  {recentKeywordRules:[{pattern:'接口',mode:'contains'},{pattern:'检查*调用',mode:'whole'},{pattern:' ',mode:'contains'},{pattern:'ignored',mode:'invalid'}]},
+]) {
+  const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify(preferences):null,setItem(){}}});
+  vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
+  assert.equal(vm.runInContext('state.projectChatLayout',reloaded),preferences.projectChatLayout ?? 'inline','first run puts chats inside Projects; saved layouts survive restart');
+  assert.equal(vm.runInContext('state.projectsCollapsed',reloaded),preferences.projectsCollapsed ?? false,'Projects is open by default and honors the saved preference');
+  assert.equal(vm.runInContext('state.projectRecentLinked',reloaded),preferences.projectRecentLinked ?? true,'link is on by default and honors an explicit off');
+  assert.equal(vm.runInContext('state.recentChatSort',reloaded),preferences.recentChatSort ?? 'custom','dynamic C defaults to manual');
+  assert.equal(vm.runInContext('state.recentProjectMode',reloaded),preferences.recentProjectMode ?? 'groups','dynamic P defaults to collapsible project headings');
+  assert.equal(vm.runInContext('state.recentProjectColumnVisible',reloaded),['flat','blocks'].includes(preferences.recentProjectMode),'the project column follows the effective P mode');
+  assert.equal(vm.runInContext('state.showRecentPinned',reloaded),preferences.showRecentPinned===true,'new/missing preferences default Pin area off; explicit on/off survives restart');
+  assert.equal(vm.runInContext('pinnedRecentDays()',reloaded),preferences.pinnedChatDays ?? (preferences.chatDays ?? 3),'Pin days follow global by default; a saved 0 remains unlimited');
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentKeywordRules)',reloaded)),preferences.recentKeywordRules?.slice(0,2)||[],'valid keyword rules survive restart and invalid or blank entries are ignored');
+  if (preferences.openProjectId) {
+    for (const field of ['openProjectId','openProjectBranch','chatFolderOpenVersion']) assert.equal(vm.runInContext('state.'+field,reloaded),preferences[field]);
+    for (const field of ['openPinnedProjectIds','openChatFolders','openPinnedChatFolders','archiveProjectIds','recentPinnedChatOrder','recentChatOrder']) assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify([...state.'+field+'])',reloaded)),[...new Set(preferences[field])],field+' survives restart');
+  } else {
+    assert.equal(vm.runInContext('state.openChatFolders.size+state.openPinnedChatFolders.size',reloaded),0,'new preference state defaults both conversation-folder copies to collapsed');
+  }
+}
+{
+  const key='CodexChatPane.preferences-v1',values=new Map();
+  const initialization=script.slice(0,script.indexOf('if (!isAuxiliaryWindow && !Array.isArray(savedPreferences.recentExcludedProjectIds)'));
+  const storage={getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)};
+  const controls=vm.createContext({...context,localStorage:storage});vm.runInContext(initialization,controls);
+  assert.equal(vm.runInContext('state.allChatsControls.recentChatSort',controls),'status-asc');assert.equal(vm.runInContext('state.allChatsControls.recentProjectMode',controls),'flat','missing all-chats preferences default to status sort and project column only');
+  const normal={recentStatus:'waiting',recentStarOnly:true,recentExcludedProjectIds:['normal-excluded'],recentProjectMode:'groups',recentChatSort:'custom',recentProjectSort:'custom',showRecentPinned:false};
+  const all={recentStatus:'working',recentStarOnly:false,recentExcludedProjectIds:['all-excluded'],recentProjectMode:'hidden',recentChatSort:'status-asc',recentProjectSort:'off',showRecentPinned:true};
+  vm.runInContext(`Object.assign(state,${JSON.stringify(normal)});state.recentProjectColumnVisible=false;savePreferences();allChatsReturn={values:{...recentControls(state),recentProjectColumnVisible:false}};Object.assign(state,${JSON.stringify(all)});state.allChatsOpen=true;savePreferences();`,controls);
+  const saved=JSON.parse(values.get(key));
+  assert.deepEqual(Object.fromEntries(Object.keys(normal).map(field=>[field,saved[field]])),normal,'saving while all chats is active preserves every dynamic button value');
+  assert.deepEqual(saved.allChatsControls,all,'the active all-chats button values have their own persisted record');
+  const restarted=vm.createContext({...context,localStorage:storage});vm.runInContext(initialization,restarted);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(recentControls(state))',restarted)),normal,'restart restores the dynamic control record even if shutdown occurred in all chats');
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.allChatsControls)',restarted)),all,'restart also restores the separate all-chats record');
+  vm.runInContext('savePreferences()',restarted);assert.deepEqual(JSON.parse(values.get(key)).allChatsControls,all,'saving the normal view does not overwrite the all-chats record');
+  assert.throws(()=>vm.runInContext(`validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({allChatsControls:{recentProjectMode:'invalid'}})}})`,context),'import rejects invalid nested control values');
+  assert.throws(()=>vm.runInContext(`validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({recentStatus:'invalid'})}})`,context),'import rejects an invalid remembered dynamic status');
+}
+assert.equal(vm.runInContext("catalogCreatedAt({id:'017f22e2-79b0-7cc3-98c4-dc0c0c07398f',createdAt:1645557742000})",context),1645557742000,'RFC 9562 UUIDv7 creation vector matches its catalog second');
+assert.equal(vm.runInContext("catalogCreatedAt({id:'017f22e2-79ff-7cc3-98c4-dc0c0c07398f',createdAt:1645557742000})",context),1645557742079,'matching UUIDv7 supplies subsecond startup precision');
+assert.equal(vm.runInContext("catalogCreatedAt({id:'017f22e2-79ff-7cc3-98c4-dc0c0c07398f',createdAt:1600000000000})",context),1600000000000,'mismatched UUID time never overrides the catalog creation field');
+assert.equal(vm.runInContext("catalogCreatedAt({id:'legacy',createdAt:1645557742123})",context),1645557742123,'legacy identifiers retain available creation precision');
 for (const [key,value] of legacyStorage) {
   assert.ok(savedLocal.has(key.replace('codex-chat-pane.', 'CodexChatPane.')), `legacy storage key ${key} migrates before startup reads`);
   assert.equal(savedLocal.get(key), value, 'migration retains the old value for rollback');
@@ -214,21 +283,49 @@ assert.equal(vm.runInContext('dynamic.snapshot().groups.projects[0]?.name',conte
 assert.equal(vm.runInContext('language()',context), 'en', 'old language survives module initialization');
 vm.runInContext("state.chatDays = 3; state.localProjectFolders.clear(); dynamic.replace({groups:{projects:[],chats:[]},members:{projects:{},chats:{}},views:{}}); setLanguage('zh');", context);
 assert.ok(!app.innerHTML.includes('StockTool'), 'production starts without demo data');
+for (const [preferences,mode,sort] of [
+  [{recentProjectColumnVisible:false,recentChatSort:'name-desc',recentChatOrder:['kept']},'groups','status-asc'],
+  [{recentProjectColumnVisible:true,recentChatSort:'custom',recentChatOrder:['kept']},'flat','custom'],
+  ...['groups','blocks','flat','hidden'].map(mode=>[{recentProjectMode:mode,recentProjectColumnVisible:mode==='groups',recentChatSort:'custom',recentChatOrder:['kept']},mode,'custom'])
+]) {
+  const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify(preferences):null,setItem(){}}});
+  vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
+  assert.equal(vm.runInContext('state.recentProjectMode',reloaded),mode,'new mode wins over the legacy project-column flag');
+  assert.equal(vm.runInContext('state.recentChatSort',reloaded),sort,'legacy name sorting becomes status order while custom order survives');
+  assert.equal(vm.runInContext('state.recentChatOrder[0]',reloaded),'kept');
+}
+for (const showDateBars of [true,false]) {
+  const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify({showDateBars}):null,setItem(){}}});
+  vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
+  assert.equal(vm.runInContext('state.showDateBars',reloaded),showDateBars,'saved date-bar switch survives reopen');
+}
+{
+  const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify({projectChatLayout:'inline',projectChatsCollapsed:true}):null,setItem(){}}});
+  vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
+  assert.equal(vm.runInContext('state.projectChatLayout',reloaded),'inline','tree layout survives restart');
+  assert.equal(vm.runInContext('state.projectChatsCollapsed',reloaded),false,'legacy collapsed Chats preference cannot leave an empty title on restart');
+}
 vm.runInContext(fixtures + `\nprojects = makeProjects(); chats = makeChats(projects); state.projectId = 'stock'; state.sourceState = 'Ready';`, context);
 vm.runInContext(`
   assert.equal(configWindowMode({windowPinned:true}), 'global', 'legacy pinned config migrates to global mode');
   assert.equal(configWindowMode({windowMode:'codex',windowPinned:true}), 'codex', 'explicit window mode wins over legacy pin');
   assert.equal(state.tab,'project','Projects is the startup tab');
   assert.equal(document.documentElement.dataset.dateBars, 'on');
-  const initialNavigation = navigationHeader();
-  assert.ok(initialNavigation.indexOf('>Projects<') < initialNavigation.indexOf('>Chats<'));
-  assert.ok(navigationHeader().includes('data-tab="timeline"'));
-  assert.ok(!navigationHeader().includes('toggle-chats-dock'),'Chats uses tabs only');
   assert.ok(!renderTitlebar().includes('navigation-tabs') && !renderTitlebar().includes('data-tab='), 'main titlebar hides Projects and Chats tabs');
-  assert.ok(renderTitlebar().includes('title="CodexChatPane v' + appVersion + '"') && !renderTitlebar().includes('class="window-version"'), 'the runtime package version is in the app-name tooltip');
+  assert.ok(renderTitlebar().includes('CodexChatPane v' + appVersion + '"') && !renderTitlebar().includes('class="window-version"'), 'the runtime package version is in the app-name tooltip');
   assert.ok(!renderProjectPane().includes('navigation-tabs') && !renderChatPane().includes('navigation-tabs'), 'workspace panes do not duplicate the titlebar tabs');
   const fixture = { id: 'fixture', projectId: 'stock', title: 'Fixture', activityAt: 100, lastUserMessageAt: 100, createdAt: 1, updatedAt: 100, executionStatus: 'inProgress', working: true, codexPinned: true, codexUnread: false };
   let chat = nativeChat(fixture, 0, null);
+  const oldChat = {...chat,activitySynced:false,executionStatus:null,executionStartedAt:null,executionMs:null,working:false,codexUnread:false,attentionAt:0};
+  assert.equal(chatWorkStatus(oldChat),'','unsynchronized ordinary rows leave their status slot empty');
+  assert.equal(chatRegion(oldChat),'read');
+  const oldUnread={...oldChat,codexUnread:true};
+  assert.equal(chatRegion(oldUnread),'unread');
+  assert.ok(chatWorkStatus(oldUnread).includes('attention')&&chatWorkCell(oldUnread,true).includes('attention'),'missing turn timing never hides a real unread marker');
+  assert.ok(!chatWorkCell(oldUnread,true).includes('chat-work-time'),'missing timing does not display zero elapsed time');
+  assert.ok(chatWorkStatus({...oldChat,waitingForInput:true}).includes('waiting-input'));
+  assert.ok(chatWorkStatus({...oldChat,working:true}).includes('working-indicator'));
+  assert.ok(chatWorkStatus({...oldChat,diagnostic:{kind:'other',severity:'error',message:'failure',at:1}}).includes('diagnostic-icon'));
   toast.innerHTML = ''; timeouts.length = 0;
   showToast('opened','normal');
   assert.equal(toast.innerHTML, '', 'normal operation notifications stay hidden');
@@ -241,8 +338,8 @@ vm.runInContext(`
   assert.equal(chatTitleTip(tipChat),'[a8b5] Original title');
   assert.equal(chatTitleTip({...tipChat,id:'thread-000a'}),'[000a] Original title');
   assert.equal(chatTitleTip({...tipChat,id:'thread-a00B'}),'[a00B] Original title');
-  for(const markup of [chatRow(tipChat),chatRow(tipChat,true,true),globalChatRow(tipChat)]) {
-    assert.ok(markup.includes('title="[a8b5] Original title"'));
+  for(const markup of [chatRow(tipChat),globalChatRow(tipChat),globalChatRow(tipChat,true)]) {
+    assert.ok(markup.includes('title="[a8b5] Original title'));
     assert.ok(markup.includes('>Original title<')&&!markup.includes('>[a8b5] Original title<'),'visible titles remain unchanged');
   }
   assert.ok(!renderTitlebar().includes('data-radar-trigger'),'default configuration leaves no optional-feature icon or placeholder');
@@ -251,8 +348,17 @@ vm.runInContext(`
   state.codexRadarEnabled=true;
   assert.equal(toolConfig().codexRadarEnabled,true,'normal settings saves preserve an explicit enable');
   const topbar=renderTitlebar();
-  assert.ok(topbar.indexOf('window-name')<topbar.indexOf('data-radar-trigger'));
-  assert.ok(topbar.indexOf('data-radar-trigger')<topbar.indexOf('history-back')&&topbar.indexOf('history-back')<topbar.indexOf('history-forward')&&topbar.indexOf('history-forward')<topbar.indexOf('toggle-settings'));
+  assert.ok(!renderProjectPane().includes('<strong>Projects</strong><span class="count">'));
+  assert.ok(topbar.includes('window-name')&&topbar.includes('>ChatPane<'));
+  assert.ok(topbar.includes('CodexChatPane v'+appVersion),'actual version stays in the app-name tooltip');
+  assert.ok(!topbar.includes('open-dots'),'the canceled Dot entry is removed');
+  const actions=['app-menu','toggle-all-chats','toggle-main-search','history-back','history-forward','data-radar-trigger','toggle-window-pin','data-window-action="minimize"'];
+  for(let i=1;i<actions.length;i++)assert.ok(topbar.indexOf(actions[i-1])<topbar.indexOf(actions[i]));
+  assert.ok(!topbar.slice(topbar.indexOf('history-back'),topbar.indexOf('history-forward')).includes('window-controls-separator'));
+  assert.equal((topbar.match(/window-controls-separator/g)||[]).length,3);
+  assert.ok(topbar.indexOf('toggle-all-chats')<topbar.indexOf('toggle-main-search'),'all-chats toggle precedes the search button');
+  assert.ok(topbar.indexOf('window-actions')<topbar.indexOf('chat-history-controls'),'history starts the group on the right');
+  assert.ok(!topbar.includes('data-window-action="toggleMaximize"')&&!topbar.includes('data-window-action="close"')&&!topbar.includes('toggle-settings'),'main titlebar has only tray minimize and the app menu');
   assert.match(topbar,/data-action="history-back"[^>]*disabled/);
   assert.match(topbar,/data-action="history-forward"[^>]*disabled/);
   state.codexRadarEnabled=false;
@@ -281,24 +387,26 @@ vm.runInContext(`
   assert.ok(!effectiveReasons(nativeChat({...fixture, archived:false},0,{...chat,sourceArchived:true,reasons:['已归档']})).includes('已归档'), 'Codex unarchive returns the chat to the normal list');
   assert.ok(!/\stitle=/.test(chatRow(chat).split('>')[0]), 'row preview must survive refresh, not use a native title');
   assert.equal(chat.codexPinned, true);
-  assert.ok(chatRow(chat).includes('codex-action-pin active'));
-  assert.ok(chatRow({...chat,codexPinned:false}).includes('codex-action-pin') && !chatRow({...chat,codexPinned:false}).includes('codex-action-pin active'), 'unpinned chats still expose a hover pin');
+  assert.ok(!chatRow(chat).includes('codex-action-pin')&&!chatRow({...chat,codexPinned:false}).includes('codex-action-pin'),'structural rows omit the Pin button in either state');
   assert.ok(!chatRow(chat).includes('data-codexaction="rename"'), 'rename belongs in the context menu only');
   assert.ok(!chatRow({...chat, sourceArchived:false}).includes('data-codexaction="archive"'), 'active chats archive through the context menu');
   const archivedRow = chatRow({...chat, sourceArchived:true});
   assert.ok(archivedRow.includes('data-codexaction="archive"') && archivedRow.includes('#i-restore'), 'archived chats retain a restore button');
   assert.ok(archivedRow.indexOf('codex-action-archive') < archivedRow.indexOf('class="chat-title"'), 'restore stays before the chat title');
   assert.ok(!chatRow(chat).match(/chat-actions[\s\S]*codex-action-archive/));
-  assert.ok(chatRow(chat).indexOf('chat-work-cell') < chatRow(chat).indexOf('chat-status-bar'));
-  assert.ok(chatRow(chat).indexOf('chat-status-bar') < chatRow(chat).indexOf('chat-main'));
-  assert.ok(chatRow(chat).indexOf('chat-work-time') < chatRow(chat).indexOf('chat-title'));
+  assert.ok(chatRow(chat).includes('chat-status-slot')&&chatRow(chat).includes('chat-status-bar'),'structural rows restore the configured stripe after the status slot');
+  state.showDateBars=false;
+  assert.ok(!chatRow(chat).includes('chat-status-bar')&&!globalChatRow(chat).includes('chat-status-bar'),'disabled date bars remove their main-panel DOM');
+  state.showDateBars=true;
+  assert.ok(chatRow(chat).includes('chat-status-slot') && !chatRow(chat).includes('chat-work-time'),'structural rows omit duration');
   assert.ok(!chatRow(chat).includes('chat-preview-icon') && !chatRow(chat).includes('with-preview'), 'disabled preview removes both the icon and its grid column');
   state.previewEnabled = true;
   assert.ok(chatRow(chat).includes('with-preview') && chatRow(chat).lastIndexOf('chat-preview-icon') > chatRow(chat).lastIndexOf('chat-actions'));
   assert.ok(chatRow(chat).includes('data-action="toggle-chat-star"'));
-  assert.ok(chatRow(chat).indexOf('toggle-chat-star') < chatRow(chat).indexOf('codex-action-pin'), 'Star sits before Codex Pin');
+  const structuralTitle=chatRow(chat);
+  assert.ok(!structuralTitle.includes('structure-chat-icon')&&structuralTitle.indexOf('chat-star-button')<structuralTitle.indexOf('class="chat-title"'),'structural rows place Star directly before the title without a display-only bubble');
   const activeActions = chatRow({...chat, starred:true, codexPinned:true});
-  assert.ok(activeActions.includes('chat-star-button active') && activeActions.includes('codex-action-pin active'), 'active Star and Pin controls stay present');
+  assert.ok(activeActions.includes('chat-star-button active'), 'the active Star control stays present');
   chat = nativeChat({ ...fixture, activityAt: 150, updatedAt: 200 }, 0, chat);
   chat = nativeChat({ ...fixture, executionStatus: 'completed', working: false, activityAt: 300, codexUnread: true }, 0, chat);
   assert.equal(chatRegion(chat), 'unread');
@@ -307,7 +415,7 @@ vm.runInContext(`
   assert.equal(chatRegion(chat), 'unread', 'tool clicks must not override Codex unread');
   const interruptedUnread = nativeChat({ ...fixture, executionStatus: 'interrupted', working: false, activityAt: 301, codexUnread: true }, 0, chat);
   assert.equal(interruptedUnread.attentionAt, 0, 'unread interrupted chats are not labelled as completed');
-  assert.ok(chatWorkCell(interruptedUnread, true).includes('date-cell'), 'non-completed unread chats keep their date lead');
+  assert.ok(chatWorkCell(interruptedUnread, true).includes('attention')&&!chatWorkCell(interruptedUnread,true).includes('chat-work-time'), 'non-completed unread chats retain their unread marker without inventing elapsed time');
   chat = nativeChat({ ...fixture, executionStatus: 'completed', working: false, activityAt: 300 }, 0, chat);
   assert.equal(chatRegion(chat), 'read');
   chat = nativeChat({ ...fixture, executionStatus: 'completed', working: false, activityAt: 300 }, 0, chat);
@@ -327,13 +435,10 @@ vm.runInContext(`
   const otherProjectError = projectStateIcon({...project, path:'C:\\Projects\\Skill', pathValid:true, error:'项目配置读取失败'});
   assert.ok(otherProjectError.includes('#i-alert') && otherProjectError.includes('项目配置读取失败'), 'other project errors keep their reason');
   state.globalTimelineIncludesArchived = false;
-  assert.ok(globalTimelineChats().some(c => c.projectId === project.id));
   state.globalTimelineIncludesArchived = true;
-  assert.ok(globalTimelineChats().some(c => c.projectId === project.id));
   assert.ok(!globalChatRow(example).includes('#i-chat-x'), 'removed projects are not a product state');
 
   assert.ok(renderProjectPane().includes('project-chat-structure'));
-  assert.ok(!timelineRows(chats).includes('dynamic-label'));
   assert.equal(formatExecutionTime(59000), '59s');
   assert.equal(formatExecutionTime(60000), '1m0s');
   assert.equal(formatExecutionTime(3600000), '1h0m');
@@ -343,21 +448,14 @@ vm.runInContext(`
   assert.equal(formatExecutionSlot(152000), '2m32s');
   assert.equal(formatExecutionSlot(10920000), '3h2m');
   assert.equal(formatExecutionSlot(266400000), '3d2h');
-  const finishedTimer = {...example, working:false, executionStatus:'completed', executionMs:12000, timelineAt:Date.UTC(2026, 9, 1, 20, 16), time:'20:16'};
-  assert.ok(!chatRow(finishedTimer,true,false,true).includes('execution-bracket'));
-  for (const compact of [false, true]) {
-    const finishedRow = chatRow(finishedTimer,true,!compact,compact);
-    assert.ok(!finishedRow.includes('20:16') && !finishedRow.includes('timeline-row-time') && finishedRow.includes('chat-work-time">12s</span>'), 'timeline rows omit clock time and keep duration');
-    const olderRow = chatRow(finishedTimer,true,!compact,compact,false,true);
-    assert.ok(olderRow.includes('chat-work-time">12s</span>'), 'older completed rows also show duration');
-    assert.equal(olderRow.includes('timeline-row-date">261001</span>'), !compact, 'older full timeline rows retain their date');
-    const unknownDuration = chatRow({...finishedTimer,executionMs:null},true,!compact,compact);
-    assert.ok(!unknownDuration.includes('execution-bracket'));
-    assert.ok(!unknownDuration.includes('timeline-row-time') && !unknownDuration.includes('with-date'), 'recent rows do not reserve a clock-time column');
-  }
+  const finishedTimer = {...example, working:false, codexUnread:true, executionStatus:'completed', executionMs:12000, timelineAt:new Date(2026, 9, 1, 20, 16).getTime(), time:'20:16'};
+  const finishedRow=globalChatRow(finishedTimer,true);
+  assert.ok(!finishedRow.includes('20:16')&&finishedRow.includes('chat-work-time">12s</span>'),'activity rows show duration rather than clock time');
+  assert.ok(!globalChatRow({...finishedTimer,executionMs:null},true).includes('chat-work-time'),'unknown duration has no time label');
   const unreadDone = {...example, working:false, executionStatus:'completed', executionMs:5000, codexUnread:true, attentionAt:Date.now(), lastUserMessageAt:Date.now()};
-  assert.ok(chatRow(unreadDone).includes('chat-work-time">5s</span>'), 'unclicked completed chats keep execution time in the lead');
-  const readNow = {...example, working:false, executionStatus:'completed', executionMs:5000, codexUnread:false, attentionAt:0, lastUserMessageAt:Date.now()};
+  assert.ok(globalChatRow(unreadDone).includes('chat-work-time">5s</span>'), 'dynamic completed chats keep execution time in the lead');
+  assert.ok(!chatRow(unreadDone).includes('chat-work-time'),'structural completed chats omit execution time');
+  const readNow = {...example, working:false, executionStatus:'completed', executionMs:5000, codexUnread:false, attentionAt:0, lastUserMessageAt:Date.now(),timelineAt:Date.now()};
   const daysAgoAt = n => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 15, 4).getTime(); };
   const dated = (at) => ({...readNow, lastUserMessageAt:at, completedAt:at, activityAt:at, timelineAt:at});
   const nowLocal = new Date(), month = (nowLocal.getMonth()+6)%12;
@@ -368,27 +466,27 @@ vm.runInContext(`
   assert.ok(statusLocalTime(nowLocal.getTime()).startsWith('今天 '));
   nowLocal.setDate(nowLocal.getDate()-1);
   assert.ok(statusLocalTime(nowLocal.getTime()).startsWith('昨天 '));
-  assert.ok(chatRow(readNow).includes('chat-work-day">今天</span>'), 'clicked chats show 今天 in Chinese');
-  assert.ok(chatRow(readNow).includes('chat-work-cell date-cell'));
-  assert.ok(!chatWorkCell(readNow,true).includes('chat-work-time'), 'shared date leads omit clock time in all lists');
-  assert.ok(!chatRow(readNow).includes('chat-work-time">5s</span>'), 'clicked chats do not keep execution time in the lead');
-  assert.ok(chatRow(dated(daysAgoAt(1))).includes('chat-work-day">昨天</span>'), 'clicked chats from yesterday show 昨天');
-  assert.ok(chatRow(dated(daysAgoAt(2))).includes('chat-work-day">前天</span>'), 'clicked chats from two days ago show 前天');
-  assert.ok(chatRow(dated(daysAgoAt(4))).includes('chat-work-day">4天前</span>'), 'days 3-7 use N天前 in Chinese');
-  assert.ok(chatRow(dated(daysAgoAt(7))).includes('chat-work-day">7天前</span>'), 'the 7th day stays relative');
+  assert.ok(globalChatRow(readNow).includes('chat-work-day">今天</span>'), 'clicked chats show 今天 in Chinese');
+  assert.ok(globalChatRow(readNow).includes('chat-work-cell date-cell'));
+  assert.ok(!chatWorkCell(readNow,true).includes('chat-work-time'), 'dynamic read rows display a date without the available final duration');
+  assert.ok(!globalChatRow(readNow).includes('chat-work-time">5s</span>'), 'clicked chats do not keep execution time in the lead');
+  assert.ok(globalChatRow(dated(daysAgoAt(1))).includes('chat-work-day">昨天</span>'), 'clicked chats from yesterday show 昨天');
+  assert.ok(globalChatRow(dated(daysAgoAt(2))).includes('chat-work-day">前天</span>'), 'clicked chats from two days ago show 前天');
+  assert.ok(globalChatRow(dated(daysAgoAt(4))).includes('chat-work-day">4天前</span>'), 'days 3-7 use N天前 in Chinese');
+  assert.ok(globalChatRow(dated(daysAgoAt(7))).includes('chat-work-day">7天前</span>'), 'the 7th day stays relative');
   const padDate = n => String(n).padStart(2, '0');
   const olderDate = new Date(daysAgoAt(20));
   const lastYear = new Date(new Date().getFullYear() - 1, 7, 12, 15, 4);
   const olderStamp = 'chat-work-day">' + padDate(olderDate.getMonth() + 1) + '-' + padDate(olderDate.getDate()) + '</span>';
-  assert.ok(chatRow(dated(olderDate.getTime())).includes(olderStamp), 'this year omits the year');
-  assert.ok(!chatRow(dated(olderDate.getTime())).includes('chat-work-day">' + olderDate.getFullYear() + '-'), 'this year does not prefix YYYY');
-  assert.ok(chatRow(dated(lastYear.getTime())).includes('chat-work-day">08-12</span>'), 'Chinese other years use the compact month-day label');
+  assert.ok(globalChatRow(dated(olderDate.getTime())).includes(olderStamp), 'this year omits the year');
+  assert.ok(!globalChatRow(dated(olderDate.getTime())).includes('chat-work-day">' + olderDate.getFullYear() + '-'), 'this year does not prefix YYYY');
+  assert.ok(globalChatRow(dated(lastYear.getTime())).includes('chat-work-day">08-12</span>'), 'Chinese other years use the compact month-day label');
   setLanguage('en');
-  assert.ok(chatRow(readNow).includes('chat-work-day">Today</span>'), 'English lead uses Today');
-  assert.ok(chatRow(dated(daysAgoAt(1))).includes('chat-work-day">Yesterday</span>'), 'English lead uses Yesterday');
-  assert.ok(chatRow(dated(daysAgoAt(2))).includes('chat-work-day">2 Days</span>'), 'English lead uses 2 Days');
-  assert.ok(chatRow(dated(daysAgoAt(5))).includes('chat-work-day">5 Days</span>'), 'days 3-7 use N Days in English');
-  assert.ok(chatRow(dated(olderDate.getTime())).includes(olderStamp), 'English this year also omits the year');
+  assert.ok(globalChatRow(readNow).includes('chat-work-day">Today</span>'), 'English lead uses Today');
+  assert.ok(globalChatRow(dated(daysAgoAt(1))).includes('chat-work-day">Yesterday</span>'), 'English lead uses Yesterday');
+  assert.ok(globalChatRow(dated(daysAgoAt(2))).includes('chat-work-day">2 Days</span>'), 'English lead uses 2 Days');
+  assert.ok(globalChatRow(dated(daysAgoAt(5))).includes('chat-work-day">5 Days</span>'), 'days 3-7 use N Days in English');
+  assert.ok(globalChatRow(dated(olderDate.getTime())).includes(olderStamp), 'English this year also omits the year');
   assert.equal(displayWidth('今天'), 4);
   assert.equal(displayWidth('2 Days'), 6);
   applyChatLeadWidth();
@@ -401,31 +499,34 @@ vm.runInContext(`
   assert.equal(counts, '2 | 3 | 12');
   assert.equal(folderActivityCounts({}, 0), '0');
   const chatMenu = itemMenu(example, project, '');
+  assert.ok(chatMenu.indexOf('>对话</span>')>=0&&chatMenu.indexOf('>对话</span>')<chatMenu.indexOf('>对话文件夹</span>'),'conversation actions are the first submenu');
+  assert.ok(chatMenu.indexOf('data-codexaction="pin"')>=0&&chatMenu.indexOf('data-codexaction="pin"')<chatMenu.indexOf('data-codexaction="archive"'),'Pin precedes Archive');
+  assert.ok(itemMenu({...example,codexPinned:true},project,'').includes('>取消置顶</button>'));
   assert.ok(chatMenu.includes('data-codexaction="rename"'));
   assert.ok(chatMenu.includes('data-codexaction="archive"'));
-  assert.ok(chatMenu.includes('动态显示') && chatMenu.includes('>自动<') && chatMenu.includes('>加入<') && chatMenu.includes('>移出<') && chatMenu.includes('移动对话') && chatMenu.includes('归档对话'));
+  assert.ok(chatMenu.includes('动态区') && chatMenu.includes('>自动<') && chatMenu.includes('>始终加入<') && chatMenu.includes('>移出<') && chatMenu.includes('移动到对话文件夹') && chatMenu.includes('>归档<'));
   assert.ok(chatMenu.includes('context-submenu-popup') && chatMenu.includes('data-menu-action="recent-auto"') && chatMenu.includes('data-menu-action="recent-include"') && chatMenu.includes('data-menu-action="recent-exclude"'));
   const recentPanelMarkup = projectRecentPanel();
   assert.ok(recentPanelMarkup.includes('data-action="open-recent-rules"'), 'activity rules have a toolbar button');
   assert.ok(recentRulesDialogMarkup().includes('role="tablist"') && recentRulesDialogMarkup().includes('data-rule-tab="include"') && recentRulesDialogMarkup().includes('data-rule-tab="exclude"'), 'activity rules dialog has include and exclude tabs');
-  assert.ok(!chatMenu.includes('在 Codex 打开') && !chatMenu.includes('data-menu-action="toggle-chat-star"') && !chatMenu.includes('data-codexaction="pin"') && !chatMenu.includes('复制 ID'), 'conversation menus only keep shared actions');
+  assert.ok(!chatMenu.includes('在 Codex 打开') && !chatMenu.includes('data-menu-action="toggle-chat-star"') && !chatMenu.includes('复制 ID'), 'conversation menus only keep shared actions');
   const projectMenu = itemMenu(null, project, '');
-  assert.ok(projectMenu.includes('data-menu-action="new"') && projectMenu.includes('移动到项目文件夹') && projectMenu.includes('打开文件夹') && projectMenu.includes('data-menu-action="directory"'), 'project menu keeps folder actions separate');
-  assert.ok(!projectMenu.includes('data-menu-action="toggle-project-star"') && !projectMenu.includes('data-menu-action="codex-project-pin"'), 'project menu has no Star or Pin actions');
-  assert.ok(chatMenu.includes('打开文件夹') && chatMenu.includes('data-menu-action="directory"') && !chatMenu.includes('data-menu-action="new"'), 'chat context menu can open the project folder');
-  assert.ok(chatMenu.includes('所属项目') && !chatMenu.includes('定位所属项目'), 'project locator uses the shorter label');
+  assert.ok(projectMenu.includes('data-menu-action="new"') && projectMenu.includes('项目文件夹') && projectMenu.includes('打开路径') && projectMenu.includes('data-menu-action="directory"'), 'project menu keeps folder actions separate');
+  assert.ok(projectMenu.includes('data-menu-action="toggle-project-star"') && projectMenu.includes('data-menu-action="codex-project-pin"'), 'project menu retains Star and Pin after row controls are simplified');
+  assert.ok(!chatMenu.includes('打开文件夹')&&!chatMenu.includes('data-menu-action="directory"')&&!chatMenu.includes('所属项目'),'chat context menu omits project locator and directory');
+  assert.ok(chatMenu.indexOf('新建对话文件夹')<chatMenu.indexOf('移动到对话文件夹')&&chatMenu.indexOf('移动到对话文件夹')<chatMenu.indexOf('动态区'),'chat menu begins with new folder, move folder, activity');
   assert.ok(!itemMenu(null, {...project,synthetic:true,pathValid:false}, '').includes('打开文件夹'));
   codexMcpEnabled = true;
   const archivedMenu = itemMenu({...example,sourceArchived:true}, project, '');
-  assert.equal((archivedMenu.match(/data-menu-action=/g) || []).length, 2, 'archived chat menu offers restore and explicit preview');
+  assert.ok(!archivedMenu.includes('data-codexaction="delete"')&&!archivedMenu.includes('move-project')&&!archivedMenu.includes('codex-project'),'archived menu preserves its original two-action scope');
   assert.ok(archivedMenu.includes('data-menu-action="chat-preview"'));
   assert.ok(!archivedMenu.includes('在 Codex 打开'));
   assert.ok(archivedMenu.includes('data-codexaction="archive"') && archivedMenu.includes('恢复对话'), 'archived chats offer restore through the archive MCP action');
-  assert.ok(!archivedMenu.includes('data-codexaction="rename"'), 'restore replaces the unavailable rename action');
+  assert.ok(!archivedMenu.includes('data-codexaction="rename"'), 'archived rename stays absent until restored');
   assert.ok(!archivedMenu.includes('data-codexaction="pin"'));
   const projectMarkup = projectRow(project, 0);
   assert.ok(!projectMarkup.includes('row-status'), 'single-select has no leading status cell');
-  assert.ok(projectMarkup.indexOf('chat-status-bar') < projectMarkup.indexOf('project-icon'), 'color bar sits immediately left of the icon');
+  assert.ok(!projectMarkup.includes('chat-status-bar') && !projectMarkup.includes('toggle-project-box') && projectMarkup.includes('project-icon'), 'separate project rows show original icon without a disclosure slot');
   assert.ok(/special-project[^>]*style="--depth:0"/.test(projectTree()), 'unprojected chats sit at the first folder indent');
   const uncat = projects.find(item => item.synthetic);
   const previousProjectId = state.projectId;
@@ -434,18 +535,18 @@ vm.runInContext(`
   assert.ok(!newChatButton().includes('disabled') && newChatButton().includes('在 Codex 新建无项目对话'), 'selected 无项目对话 creates a projectless chat');
   assert.ok(itemMenu(null, uncat, '').includes('在 Codex 新建无项目对话') && itemMenu(null, uncat, '').includes('data-menu-action="new"'));
   state.projectId = previousProjectId;
-  assert.ok(projectMarkup.includes('project-count-badge'));
+  assert.ok(projectMarkup.includes('project-status-end'));
   assert.ok(renderProjectPane().includes('data-resize="project-structure"'));
   assert.ok(renderProjectPane().includes('<strong>Chats</strong>'));
-  assert.ok(renderProjectPane().includes('data-input="chat-days"') && renderProjectPane().includes('>Days<'));
+  assert.ok(renderProjectPane().includes('data-day-scope="global"') && renderProjectPane().includes('#i-calendar'));
   assert.ok(renderProjectPane().includes('<strong>Projects</strong>'));
-  assert.ok(renderProjectPane().includes('data-action="cycle-project-name-sort"') && renderProjectPane().includes('data-action="cycle-name-sort"'), 'Projects and Chats each have a name-sort control');
+  assert.ok(!renderProjectPane().includes('data-action="cycle-project-name-sort"') && !renderProjectPane().includes('data-action="cycle-name-sort"'), 'structural name-sort controls are hidden');
   const alpha = {id:'alpha',name:'Zed',order:0}, beta = {id:'beta',name:'Ace',order:1};
   assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['alpha','beta']);
   state.projectNameSort = 'asc';
-  assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['beta','alpha'], 'Projects name sort is ascending');
+  assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['alpha','beta'], 'legacy Projects ascending preference is ignored');
   state.projectNameSort = 'desc';
-  assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['alpha','beta'], 'Projects name sort is descending');
+  assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['alpha','beta'], 'legacy Projects descending preference is ignored');
   state.nameSort = 'asc';
   assert.deepEqual(sortProjects([alpha,beta]).map(item => item.id), ['alpha','beta'], 'chat name sort does not change Projects order');
   state.projectNameSort = 'asc';
@@ -454,18 +555,22 @@ vm.runInContext(`
   state.nameSort = 'off';
   assert.ok(!renderProjectPane().includes('class="view-head scope-head"'),'folder controls live in the View headers');
   assert.ok(!renderProjectPane().includes('<span class="pane-title">' + project.name + '</span>'));
-  const chatsPaneMarkup = renderChatPane();
+  state.allChatsOpen=true;const chatsPaneMarkup = renderChatPane();state.allChatsOpen=false;
   assert.ok(!chatsPaneMarkup.includes('data-action="toggle-chats-timeline"'), 'Chats no longer exposes a lower Timeline toggle');
-  assert.ok(chatsPaneMarkup.includes('data-action="toggle-chats-archive"'));
-  assert.ok(chatsPaneMarkup.indexOf('data-action="toggle-chats-archive"') < chatsPaneMarkup.indexOf('data-action="toggle-search" data-search-scope="chat"'), 'Chats archive button precedes search');
+  assert.ok(!chatsPaneMarkup.includes('data-action="toggle-chats-archive"'));
+  assert.ok(!chatsPaneMarkup.includes('data-action="toggle-search" data-search-scope="chat"'),'all chats uses the one titlebar search entry');
   const projectChatsPaneMarkup = renderProjectPane();
-  assert.ok(projectChatsPaneMarkup.indexOf('data-action="toggle-project-archive"') < projectChatsPaneMarkup.indexOf('data-action="toggle-search" data-search-scope="project-chat"'), 'Project Chats archive button precedes search');
-  assert.ok(/archive-fab[^>]*data-tip="/.test(renderChatPane()) && !/archive-fab[^>]*title=/.test(renderChatPane()), 'Chats archive fab uses a fast custom tip');
-  assert.ok(/project-archive-fab[^>]*data-tip="/.test(renderProjectPane()) && !/project-archive-fab[^>]*title=/.test(renderProjectPane()), 'Projects archive fab uses a fast custom tip');
+  assert.ok(projectChatsPaneMarkup.includes('data-action="toggle-project-archive"') && !projectChatsPaneMarkup.includes('data-search-scope="project-chat"'), 'project archive control is on the project row; search is unified');
+  state.allChatsOpen=true;
+  assert.ok(!renderChatPane().includes('recent-archive-button')&&!renderChatPane().includes('data-action="new-chat"'),'all-chats header omits only archive and new-chat actions');
+  assert.ok(renderProjectPane().includes('title="显示归档对话 (')&&renderProjectPane().includes('archive-chat-count'), 'project archive toggle includes the count in its explicit label');
   state.tab = 'timeline';
   state.chatsLowerPanel = 'timeline';
-  assert.ok(renderChatPane().includes('timeline-view-block'));
-  assert.ok(renderChatPane().includes('global-dynamic'));
+  assert.ok(!renderChatPane().includes('timeline-view-block'));
+  state.allChatsOpen=true;
+  assert.ok(renderChatPane().includes('project-recent-panel')&&!renderChatPane().includes('global-dynamic')&&!renderChatPane().includes('data-day-scope="global"'));
+  state.allChatsOpen=false;
+  state.allChatsOpen=false;
   assert.ok(!renderTitlebar().includes('data-tab="timeline"'));
   syncLiveTimers();
   assert.ok(intervals.some(timer => timer.milliseconds === 600 && timer.callback === updateWorkingFrame));
@@ -474,7 +579,7 @@ vm.runInContext(`
     assert.equal(document.documentElement.dataset.workingFrame, String(frame % 3));
   }
   assert.equal((workingIndicator('spine-node', chat).match(/class="working-frame"/g) || []).length, 3);
-  assert.ok(renderTitlebar().includes('data-action="toggle-settings"') && renderTitlebar().includes('#i-settings'));
+  assert.ok(renderTitlebar().includes('data-action="app-menu"')&&!renderTitlebar().includes('data-action="toggle-settings"'));
   assert.ok(renderTitlebar().includes('data-action="toggle-window-pin"'));
   assert.ok(/window-mode-button[^>]*data-tip="/.test(renderTitlebar()) && !/window-mode-button[^>]*title=/.test(renderTitlebar()), 'window mode uses a stable custom tip');
   assert.ok(!preferenceFields.includes('windowMode') && !preferenceFields.includes('theme') && !preferenceFields.includes('singlePaneWidth') && !preferenceFields.includes('showDateBars'), 'native preferences exclude stable settings owned by settings.toml');
@@ -488,17 +593,18 @@ vm.runInContext(`
   assert.ok(!renderTitlebar().includes('theme-control'));
   assert.ok(!renderTitlebar().includes('toggle-codex-mcp') && !renderTitlebar().includes('toggle-language'));
   const settings = renderSettingsPane();
-  assert.ok(settings.includes('data-action="set-language"') && settings.includes('data-action="set-theme"') && settings.includes('data-input="theme-family"'));
-  assert.ok(settings.includes('<option value="tokyo" selected>Tokyo Night</option>'));
+  assert.ok(settings.includes('data-action="set-language"') && settings.includes('data-action="set-theme"') && settings.includes('data-theme="system"') && !settings.includes('data-input="theme-family"'));
+  assert.ok(settings.includes('data-theme="light"') && settings.includes('data-theme="dark"'),'both appearance modes stay available');
   assert.ok(settings.includes('data-action="nudge-font"') && settings.includes('data-action="toggle-codex-mcp"'));
-  assert.ok(!renderTitlebar().includes('data-window-action="minimize"'), 'titlebar hides minimize control');
-  assert.ok(settings.includes('data-action="set-date-bars"') && settings.includes('data-date-bars="on"') && settings.includes('data-date-bars="off"'));
+  assert.ok(renderTitlebar().includes('data-window-action="minimize"'), 'titlebar keeps only the tray minimize control');
   assert.ok(settings.includes('data-action="toggle-conversation-preview"') && toolConfig().previewEnabled === true, 'settings persist the preview switch');
+  for(const action of ['toggle-font-row-bold','toggle-date-bars','toggle-chat-models','toggle-conversation-preview','toggle-codex-mcp'])assert.equal((settings.match(new RegExp('data-action="'+action+'"','g'))||[]).length,1,'each boolean setting has one toggle');
+  assert.ok(!settings.includes('toggle-recent-pinned')&&!settings.includes('导入将覆盖工具分组、排序和布局；不会修改 Codex 数据。'),'settings remove only the obsolete Pin-area control and import note');
   assert.ok(settings.includes('data-action="set-log-level"') && settings.includes('data-log-level="debug"'), 'settings expose diagnostic log levels');
   assert.ok(!settings.includes('data-action="set-close-pref"') && settings.includes('关闭窗口会最小化到托盘') && settings.includes('data-action="export-config"') && settings.includes('data-action="import-config"'));
   assert.ok(!renderProjectPane().includes('settings-workspace'));
   assert.ok(!renderProjectPane().includes('toggle-window-pin'));
-  assert.ok(renderChatPane().includes('timeline-view-block'));
+  assert.ok(!renderChatPane().includes('timeline-view-block'),'all chats no longer renders a second legacy Timeline');
   const countFixture = {...project, count: 9876};
   assert.ok(!projectRow(countFixture, 0, false, false, false).includes('9876'));
   assert.ok(!projectRow(countFixture, 0).includes('9876'),'project rows show active chats, not the archived-inclusive backend aggregate');
@@ -507,7 +613,7 @@ vm.runInContext(`
   updateWorkingClocks(1000);
   assert.equal(executionLabel(timerChat), '0s');
   updateWorkingFrame(1250);
-  assert.ok(chatRow(timerChat, true, false, true).includes('0s'), 'repaint must reuse the clock, not advance its own seconds');
+  assert.ok(globalChatRow(timerChat,true).includes('0s'), 'repaint must reuse the clock, not advance its own seconds');
   updateWorkingClocks(2000);
   assert.equal(executionLabel(timerChat), '1s');
   updateWorkingFrame(2280);
@@ -515,7 +621,7 @@ vm.runInContext(`
   updateWorkingClocks(3000);
   assert.equal(executionLabel(timerChat), '2s');
   assert.ok(timeouts.some(timer => timer.callback === tickExecutionClock && timer.milliseconds > 0 && timer.milliseconds <= 1000));
-  const interruptedRow = chatRow({...timerChat, working:false, executionStatus:'interrupted'}, true, false, true);
+  const interruptedRow = globalChatRow({...timerChat,working:false,executionStatus:'interrupted'},true);
   assert.ok(!interruptedRow.includes('execution-bracket'), 'interrupted is an outcome in the tooltip, not an execution time');
 
   const projectPane = { clientHeight: 800, clientWidth: 252, getBoundingClientRect() {return {width:this.clientWidth};}, style: { setProperty(name, value) { this[name] = value; } } };
@@ -552,23 +658,18 @@ vm.runInContext(`
   assert.equal(state.projectRecentHeight + state.projectStructureHeight,sectionTotal,'middle header keeps the lower pane fixed');
   assert.equal(state.projectStructureHeight,240);
   {
-    const saved = {projectsCollapsed:state.projectsCollapsed,projectChatsCollapsed:state.projectChatsCollapsed,projectArchiveOpen:state.projectArchiveOpen,projectRecentHeight:state.projectRecentHeight,projectStructureHeight:state.projectStructureHeight};
-    const folderState = JSON.stringify([[...state.openFolders],[...state.openChatFolders]]);
+    const saved = Object.fromEntries(Object.entries(state).map(([key,value])=>[key,value instanceof Set ? new Set(value) : value]));
+    const expandedFolders = [...state.openFolders];
     const toggle = kind => dispatch('click',{target:{dataset:{action:'toggle-project-section',kind},closest(selector){return selector==='[data-action]'?this:null;}}});
     try {
-      state.projectsCollapsed = state.projectChatsCollapsed = false;
+      state.projectChatLayout='separate';state.projectsCollapsed = state.projectChatsCollapsed = false;
       state.projectArchiveOpen = true;
       const expanded = renderProjectPane();
       assert.ok(expanded.includes('data-action="toggle-project-section" data-kind="project"') && expanded.includes('data-action="toggle-project-section" data-kind="chat"'));
-      for (const kind of ['project','chat']) {
-        const header = collapsedFolderSection(kind);
-        assert.equal((header.match(/<button/g)||[]).length,1,'each section keeps its own restore button');
-        assert.ok(!header.includes('class="count"') && !header.includes('data-resize'));
-        assert.ok(header.includes('href="#i-chevrons-up"'));
-        const label = '恢复 ' + (kind === 'project' ? 'Projects' : 'Chats');
-        assert.ok(header.includes('title="' + label + '"') && header.includes('aria-label="' + label + '"'));
-        assert.ok(header.includes('data-kind="' + kind + '"'));
-      }
+      const header=collapsedFolderSection('project');
+      assert.equal((header.match(/<button/g)||[]).length,4,'collapsed Projects retains layout, archive, new chat and restore');
+      assert.ok(!header.includes('data-resize')&&header.includes('href="#i-chevrons-up"')&&header.includes('title="恢复 Projects"'));
+      assert.ok(projectSectionButton('chat').includes('关闭 Chats，在项目下展开'));
       toggle('project');
       assert.equal(state.projectsCollapsed,true);
       assert.equal(state.projectChatsCollapsed,false,'closing Projects keeps Chats open');
@@ -581,37 +682,15 @@ vm.runInContext(`
       assert.ok(validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({projectsCollapsed:true,projectChatsCollapsed:false})}}));
       assert.throws(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({projectsCollapsed:'true'})}}));
       toggle('chat');
-      assert.equal(state.projectsCollapsed,true);assert.equal(state.projectChatsCollapsed,true);
+      assert.equal(state.projectChatLayout,'inline');assert.equal(state.projectsCollapsed,false);assert.equal(state.projectChatsCollapsed,false);
       markup = renderProjectPane();
-      assert.ok(markup.includes(collapsedFolderSection('chat')) && !markup.includes('class="scroll project-chat-list"'));
-      assert.ok(!markup.includes('project-archive-panel') && state.projectArchiveOpen,'closing Chats hides its archive without resetting the switch');
-      const recent = state.projectRecentHeight;
-      resizePanel('project-recent',recent+40);
-      assert.equal(state.projectRecentHeight,recent,'both collapsed sections have no active height separator');
-      resizePanel('project-structure',999);
-      assert.equal(state.projectStructureHeight,saved.projectStructureHeight,'a hidden separator cannot overwrite the saved height');
+      assert.ok(!markup.includes('project-chat-structure')&&markup.includes('class="scroll tree"'),'Chats close switches to the visible tree without an empty Chats header');
+      assert.ok(markup.includes('project-archive-panel')&&projectArchivesShown(state.projectId),'both layouts reuse the same archive view');
       toggle('project');
-      assert.equal(state.projectsCollapsed,false);assert.equal(state.projectChatsCollapsed,true,'restoring Projects leaves Chats closed');
-      markup = renderProjectPane();
-      assert.ok(markup.includes('class="scroll tree"') && !markup.includes('class="scroll project-chat-list"'));
-      toggle('chat');
-      markup = renderProjectPane();
-      assert.equal(state.projectsCollapsed,false);assert.equal(state.projectChatsCollapsed,false);
-      assert.ok(markup.includes('class="scroll tree"') && markup.includes('class="scroll project-chat-list"') && markup.includes('project-archive-panel'));
-      assert.equal(state.projectRecentHeight,recent);
-      assert.equal(state.projectStructureHeight,saved.projectStructureHeight);
-      assert.equal(JSON.stringify([[...state.openFolders],[...state.openChatFolders]]),folderState,'collapse and restore preserve folder expansion');
-      for (const collapsed of [true,false]) {
-        state.projectsCollapsed = collapsed;
-        state.projectChatsCollapsed = !collapsed;
-        markup = renderProjectPane();
-        assert.equal(state.projectChatsCollapsed,!collapsed,'rendering preserves independent saved states');
-        assert.equal(markup.includes('class="scroll tree"'),!collapsed);
-        assert.equal(markup.includes('class="scroll project-chat-list"'),collapsed);
-        render();
-        const persisted = JSON.parse(localStorage.getItem(PREFERENCES_KEY));
-        assert.equal(persisted.projectsCollapsed,collapsed);assert.equal(persisted.projectChatsCollapsed,!collapsed);
-      }
+      assert.equal(state.projectsCollapsed,true);toggle('project');assert.equal(state.projectsCollapsed,false,'Projects restore remains available in tree mode');
+      dispatch('click',{target:{dataset:{action:'toggle-project-chat-layout'},closest(selector){return selector==='[data-action]'?this:null;}}});
+      assert.equal(state.projectChatLayout,'separate');assert.ok(renderProjectPane().includes('class="scroll project-chat-list"'),'switching back always restores Chats');
+      assert.ok(expandedFolders.every(folder=>state.openFolders.has(folder)),'layout transitions keep unrelated expanded branches');
     } finally { Object.assign(state,saved); }
   }
 `, context);
@@ -643,7 +722,7 @@ vm.runInContext(`
   assert.equal(actionContext.codexActionInFlight, false);
   assert.deepEqual(errors, []);
 }
-await vm.runInContext(`(async () => { await windowAction('minimize'); await windowAction('toggleMaximize'); assert.equal(state.windowMaximized,true); assert.ok(renderTitlebar().includes('#i-window-restore')); assert.ok(renderTitlebar().includes('class="window-titlebar" data-window-drag')); await windowAction('startDragging'); await windowAction('close'); await windowAction('invalid'); })()`, context);
+await vm.runInContext(`(async () => { await windowAction('minimize'); await windowAction('toggleMaximize'); assert.equal(state.windowMaximized,true); assert.ok(!renderTitlebar().includes('data-window-action="toggleMaximize"')); assert.ok(renderTitlebar().includes('class="window-titlebar" data-window-drag')); await windowAction('startDragging'); await windowAction('close'); await windowAction('invalid'); })()`, context);
 await vm.runInContext(`(async () => {
   const first = projects[0], second = projects[1];
   const firstChat = chats[0];
@@ -656,7 +735,7 @@ await vm.runInContext(`(async () => {
   recentRulesTab = 'include';
   assert.ok(recentRulesDialogMarkup().includes(firstChat.title) && recentRulesDialogMarkup().includes('manual-include') && recentRulesDialogMarkup().includes('clear-recent-rule'), 'included chats appear in the rules dialog and can return to automatic');
   assert.match(itemMenu(firstChat, projects.find(item=>item.id===firstChat.projectId), ''), /data-menu-action="recent-include"[^>]*aria-checked="true"/);
-  assert.ok(chatStatusBar(firstChat).includes('manual-include') && !projectTimeBar([firstChat]).includes('manual-include'), 'manual include overrides only the chat date bar');
+  assert.equal(chatStatusBar(firstChat),projectTimeBar([firstChat]),'manual inclusion never overrides input-time colors');
   await handleMenuAction({dataset:{menuAction:'recent-auto',id:firstChat.id,ids:firstChat.id}});
   assert.ok(!state.recentIncludedChatIds.has(firstChat.id), 'automatic returns to time-based activity rules');
   await handleMenuAction({dataset:{menuAction:'recent-exclude',id:firstChat.id,ids:firstChat.id}});
@@ -664,18 +743,24 @@ await vm.runInContext(`(async () => {
   recentRulesTab = 'exclude';
   assert.ok(recentRulesDialogMarkup().includes(firstChat.title) && recentRulesDialogMarkup().includes('manual-exclude'), 'excluded chats appear in the rules dialog');
   assert.match(itemMenu(firstChat, projects.find(item=>item.id===firstChat.projectId), ''), /data-menu-action="recent-exclude"[^>]*aria-checked="true"/);
-  assert.ok(chatStatusBar(firstChat).includes('manual-exclude'), 'manual exclude uses the striped bar state');
+  assert.ok(!chatStatusBar(firstChat).includes('manual-exclude'),'manual exclusion never overrides input-time colors');
   await handleMenuAction({dataset:{menuAction:'recent-auto',id:firstChat.id,ids:firstChat.id}});
   assert.ok(!state.recentExcludedChatIds.has(firstChat.id), 'automatic clears the exclude override');
   state.recentIncludedChatIds = new Set(recentState.included); state.recentExcludedChatIds = new Set(recentState.excluded);
 })()`, context);
 assert.deepEqual(windowCalls, ['minimize', 'toggleMaximize', 'startDragging', 'close']);
+await vm.runInContext(`(async()=>{const previous=nativeInvoke,calls=[];nativeInvoke=async command=>calls.push(command);await windowAction('minimize');assert.deepEqual(calls,['minimize_to_tray'],'main minimize uses the existing tray command');nativeInvoke=previous;})()`,context);
 await vm.runInContext(`(async () => {
   assert.ok(renderSettingsPane().includes('data-action="nudge-font"'));
   assert.ok(renderSettingsPane().includes('font-step'));
   assert.equal(toolConfig().fontTab, 15);
   assert.equal(toolConfig().fontPane, 13);
   assert.equal(toolConfig().fontRow, 11.5);
+  for(const size of [14,16]){
+    state.fontRow=size;applyFontSize();
+    assert.equal(document.documentElement.style['--font-row'],size+'px','changing chat font updates the shared row font');
+  }
+  state.fontRow=11.5;applyFontSize();
   assert.equal(toolConfig().windowWidth, state.singlePaneWidth);
   assert.equal(toolConfig().logLevel, 'info');
   assert.equal(toolConfig().remoteDebuggingPort, 0, 'remote debugging is disabled by default');
@@ -742,33 +827,24 @@ assert.ok(windowCalls.includes('size:840'), 'restored width is applied through s
 assert.ok(windowCalls.includes('position:120,80'), 'restored position is applied through setPosition');
 windowSize = {width:720,height:900};
 windowPosition = {x:0,y:0};
-assert.match(html, /\.timeline-status-dot\.attention, \.spine-node\.attention\s*\{ background:var\(--danger\)/);
 assert.ok(!html.includes('@keyframes working-frame'));
 assert.ok(!html.includes('.working-frame:last-child'));
-assert.match(html, /\.timeless-row\s*\{ grid-template-columns: 3px 48px minmax\(0, 1fr\) auto/);
-assert.match(html, /\.compact-timeline-row\s*\{ grid-template-columns: 3px 48px minmax\(0, 1fr\) auto/);
-assert.match(html, /\.timeline-row\s*\{[^}]*grid-template-columns: 3px 48px minmax\(0, 1fr\) auto/, 'recent timeline rows reclaim the clock-time column');
-assert.match(html, /\.timeline-row\.with-date\s*\{ grid-template-columns: 3px 48px 48px minmax\(0, 1fr\) auto/, 'older timeline rows keep a compact date column');
-assert.match(html, /\.timeline-row-date\s*\{ width: 48px;[^}]*text-align: left/);
 assert.match(html, /\.chat-work-cell\.time-only, \.chat-work-cell\.date-cell\s*\{ grid-template-rows:30px;/, 'single date labels have no empty second row');
 assert.ok(!/\.execution-time\s*\{[^}]*width:/.test(html));
-assert.match(html,/\.context-menu\s*\{[^}]*overflow:\s*visible/);
-assert.ok(!/\.context-menu\s*\{[^}]*overflow:\s*auto/.test(html));
+assert.match(html,/\.context-menu\s*\{[^}]*overflow:\s*auto/);
+assert.match(html,/\.context-submenu-popup\s*\{[^}]*position:fixed[^}]*overflow:auto/);
 assert.match(html,/\.context-menu\s*\{[^}]*min-width:\s*0/);
-assert.match(html,/\.fixed-group \.dynamic-group-toggle[^}]*color:var\(--success\)/);
 assert.match(html,/\.project-structure \.project-row \.row-name \{ font-size:var\(--font-row\); font-weight:400/);
 assert.match(html,/\.folder-row, \.chat-folder-head\s*\{[^}]*font-size:var\(--font-row\)/);
-assert.match(html,/\.navigation-tabs \.tab \{ height:var\(--tab-height\); font-size:var\(--font-tab\)/);
 assert.match(html,/\.folder-view-label \{[^}]*height:var\(--pane-height\)/);
 assert.match(html,/\.folder-view-label \{[^}]*font-size:var\(--font-pane\)/);
-assert.match(html,/\.dynamic-group-toggle \{[^}]*font-size:var\(--font-pane\)/);
 assert.match(html,/--tab-height: calc\(var\(--font-tab\) \+ 22px\)/);
 assert.match(html,/--pane-height: calc\(var\(--font-pane\) \+ 19px\)/);
 assert.match(html,/--row-height: max\(30px, calc\(var\(--font-row\) \+ 18\.5px\)\)/);
 assert.match(html,/\.project-structure \.project-row\.special-project \.row-name[^}]*font-weight:700/);
 assert.match(html,/\.tree-row\.special-project\.selected/);
 assert.match(html,/\.global-chat-project\s*\{[^}]*font-weight:\s*700/);
-assert.match(html,/\.global-chat-project\s*\{[^}]*font-size:\s*var\(--font-row\)/, 'dynamic project labels match chat text size');
+assert.match(html,/\.global-chat-project\s*\{[^}]*font-size:\s*calc\(var\(--font-row\) - 1px\)/, 'dynamic project labels follow chat text size minus one pixel');
 assert.match(html,/\.global-chat-project\.project-link\s*\{[^}]*font-weight:\s*700/);
 assert.match(html,/\.chat-project\s*\{[^}]*font-weight:\s*700/);
 assert.match(html,/\.project-icon-tip\s*\{[^}]*position:relative/);
@@ -849,8 +925,7 @@ vm.runInContext(`
   assert.equal(issueChat.error,true);
   for (const [kind, [,expectedIcon]] of Object.entries(DIAGNOSTICS)) {
     issueChat.diagnostic.kind = kind;
-    for (const args of [[],[true,false,true],[true,true,false]]) {
-      const row = chatRow(issueChat,...args);
+    for (const row of [chatRow(issueChat),globalChatRow(issueChat,true)]) {
       assert.ok(row.includes('#i-' + expectedIcon), kind);
       assert.ok(row.includes('data-diagnostic-chat="fixture"'));
       assert.ok(row.includes('data-diagnostic-chat="fixture"'));
@@ -877,10 +952,45 @@ vm.runInContext(`
   const scope = 'global';
   const group = dynamic.create(scope, '自定义 <组>');
   dynamic.move(scope, example.id, group);
-  const beforeRefresh = renderDynamicGroups([example], scope, row => row.id);
-  example.working = !example.working; example.attentionAt = 100; example.activityAt += 10000;
-  assert.equal(renderDynamicGroups([example], scope, row => row.id), beforeRefresh, 'source status updates preserve group and order');
-  assert.ok(beforeRefresh.includes('自定义 &lt;组&gt;'));
+  const regionOrder=rows=>{syncRecentStatusOrder(rows);return [...rows].sort(recentStatusCompare);};
+  {
+    const now=Date.now(),saved={...state},observed=catalogObservedAt,known=[...catalogChatIds];
+    state.recentCatalogThrough=now-1000;state.recentChatOrder=['A'];state.recentChatSort='status-asc';
+    catalogObservedAt=null;catalogChatIds.clear();
+    syncRecentCatalog([{id:'old-late',createdAt:now-20000},{id:'A',createdAt:now-2000},{id:'B',createdAt:now-500}],new Map(),now);
+    assert.deepEqual(state.recentChatOrder,['B','A'],'a verified offline birth goes before the saved chat, leaving the late old record alone');
+    assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentCatalogThrough,now);
+    Object.assign(state,saved);catalogObservedAt=observed;catalogChatIds.clear();for(const id of known)catalogChatIds.add(id);
+    const a={id:'batch-a',working:true,executionStartedAt:100,activitySynced:true};
+    const b={id:'batch-b',working:true,executionStartedAt:200,activitySynced:true};
+    const ids=items=>regionOrder(items).map(chat=>chat.id);
+    for(const order of [[a,b],[b,a]]){
+      recentStatusOrder.clear();regionOrder(order.map(chat=>({...chat,working:false,activitySynced:false})));
+      assert.deepEqual(ids(order),[b.id,a.id],'same refresh sorts by event time regardless of source order');
+      recentStatusOrder.clear();regionOrder([{...a,working:false,activitySynced:false},b]);
+      assert.deepEqual(ids(order),[b.id,a.id],'cold first and late batches converge with a full result');
+      recentStatusOrder.clear();regionOrder(order.map(chat=>({...chat,waitingForInput:true,waitingForInputAt:300,timelineAt:300})));
+      const answered=order.map(chat=>({...chat,timelineAt:chat.id===a.id?500:400}));
+      assert.deepEqual(ids(answered),[a.id,b.id],'two resumed rows use their answer times, regardless of batch order');
+    }
+    recentStatusOrder.clear();regionOrder([a,b]);
+    assert.deepEqual(ids([{...a,executionStartedAt:900},b]),[b.id,a.id],'same-tier progress does not change its position');
+    const error=(chat,at)=>({...chat,working:false,timelineAt:500,diagnostic:{severity:'error',kind:'other',at}});
+    const oldError=error(a,350),otherError=error(b,400);
+    recentStatusOrder.clear();regionOrder([{...oldError,waitingForInput:true,waitingForInputAt:300},otherError]);
+    assert.deepEqual(ids([oldError,otherError]),[a.id,b.id],'unmasking an already observed error without a new source timestamp uses the observed transition');
+    const oldRaw={id:'stale-work',activitySynced:true,turnId:'old',executionStartedAt:10,lastActivityAt:100,activityAt:100,working:true};
+    const newer=nativeChat({...oldRaw,turnId:'new',executionStartedAt:200,lastActivityAt:250,activityAt:250,working:false},0);
+    const stale=nativeChat(oldRaw,0,newer);
+    assert.equal(stale.turnId,'new');assert.equal(stale.working,false,'late older turns cannot overwrite newer status');
+    const fixed=['2026-12-01','2026-12-03'];
+    assert.ok(chatWithinDays({timelineAt:new Date(2026,11,1).getTime()},fixed,0)&&chatWithinDays({timelineAt:new Date(2026,11,3,23).getTime()},fixed,0));
+    assert.ok(!chatWithinDays({timelineAt:new Date(2026,11,4).getTime()},fixed,0));
+    const config={version:1,data:{[PREFERENCES_KEY]:JSON.stringify({chatDays:fixed,pinnedChatDays:0,recentProjectDays:{p:fixed}})}};
+    assert.doesNotThrow(()=>validateConfiguration(config));
+    assert.doesNotThrow(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({chatDays:fixed,pinnedChatDays:null})}}));
+    assert.throws(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({chatDays:['2026-02-30','2026-03-03']})}}));
+  }
   const dynamicChat = {...example, title:'工作中 <对话>', working:false, executionMs:12000, executionStatus:'completed', codexPinned:false};
   const starredProject = {...projects[0], id:'starred-project', codexPinned:false};
   const pinnedProject = {...projects[1], id:'pinned-project', codexPinned:true};
@@ -888,19 +998,20 @@ vm.runInContext(`
   const starredChat = {...dynamicChat, id:'starred-chat', codexPinned:false};
   const pinnedChat = {...dynamicChat, id:'pinned-chat', codexPinned:true};
   assert.deepEqual(pinFirst([starredChat, pinnedChat], chatPinned).map(chat => chat.id), ['pinned-chat', 'starred-chat'], 'chat PIN rows stay above STAR rows');
-  const dynamicRow = globalChatRow(dynamicChat,'global');
+  state.recentProjectMode='flat';
+  const dynamicRow = globalChatRow(dynamicChat,true);
   assert.ok(!dynamicRow.includes('execution-bracket'));
   assert.ok(!dynamicRow.includes('timeline-row-time'));
   assert.ok(!dynamicRow.includes('dynamic-pin'));
-  assert.ok(dynamicRow.includes('codex-action-pin') && !dynamicRow.includes('codex-action-pin active'), 'Chats tab rows show a hover pin');
+  assert.ok(!dynamicRow.includes('codex-action-pin'), 'ordinary global rows omit the Pin button');
   assert.ok(!dynamicRow.includes('#i-chat'), 'active rows omit the conversation icon');
   assert.ok(!dynamicRow.includes('global-chat-project">['));
   assert.ok(dynamicRow.includes('global-chat-project project-link') && dynamicRow.includes('data-action="select-project"'), 'dynamic project names locate the project');
-  const recentRow = globalChatRow(dynamicChat, '', '', true);
+  const recentRow = globalChatRow(dynamicChat,true);
   assert.ok(recentRow.includes('global-chat-project project-link') && recentRow.includes('data-action="select-project"'), 'recent project names locate the project');
   assert.ok(recentRow.includes('global-chat-row without-type'), '3 Days rows use the no-icon grid variant');
   assert.ok(!recentRow.includes('chat-type-button'), '3 Days rows omit the conversation icon');
-  const projectlessRow = globalChatRow({...dynamicChat,id:'projectless',projectId:'uncat'},'global');
+  const projectlessRow = globalChatRow({...dynamicChat,id:'projectless',projectId:'uncat'},true);
   assert.ok(projectlessRow.includes('global-chat-project project-link') && projectlessRow.includes('data-id="uncat"'), 'projectless chats can locate 无项目对话');
   const projectAction = {dataset:{action:'select-project',id:dynamicChat.projectId},closest(selector){return selector === '[data-action]' ? this : null;}};
   state.projectRecentLinked = false;
@@ -924,10 +1035,9 @@ vm.runInContext(`
   assert.equal(state.projectId,'uncat');
   assert.equal(state.selectedChatId,'', 'projectless locating does not open the chat');
   state.projectId = 'stock';
-  assert.ok(dynamicRow.includes('chat-status-bar time-'));
+  assert.ok(dynamicRow.includes('chat-status-bar'),'main dynamic rows restore decorative date stripes');
   assert.ok(dynamicRow.includes('data-action="open-conversation-preview"'));
-  assert.ok(dynamicRow.indexOf('chat-work-cell') < dynamicRow.indexOf('chat-status-bar'));
-  assert.ok(dynamicRow.indexOf('chat-status-bar') < dynamicRow.indexOf('global-chat-project'));
+  assert.ok(dynamicRow.indexOf('chat-work-cell') < dynamicRow.indexOf('global-chat-project'),'dynamic time is followed directly by project');
   assert.ok(dynamicRow.indexOf('chat-work-time') < dynamicRow.indexOf('chat-title'));
   assert.ok(dynamicRow.indexOf('global-chat-project') < dynamicRow.indexOf('chat-title'), 'project sits before the chat title');
   assert.ok(!dynamicRow.includes('data-codexaction="archive"'), 'active global rows omit the archive button');
@@ -935,43 +1045,80 @@ vm.runInContext(`
   assert.ok(globalArchivedRow.includes('#i-restore') && globalArchivedRow.includes('data-codexaction="archive"'), 'global archived rows retain restore');
   assert.ok(dynamicRow.indexOf('chat-title') < dynamicRow.indexOf('chat-preview-icon'));
   assert.ok(dynamicRow.lastIndexOf('chat-preview-icon') > dynamicRow.lastIndexOf('chat-actions'), 'preview sits at the far right');
-  const pinnedRow = globalChatRow({...dynamicChat,codexPinned:true},'global','pin');
-  assert.ok(!pinnedRow.includes('data-codexaction="archive"') && pinnedRow.includes('codex-action-pin'));
+  const pinnedRow = globalChatRow({...dynamicChat,codexPinned:true},true,true);
+  assert.ok(!pinnedRow.includes('data-codexaction="archive"') && !pinnedRow.includes('codex-action-pin'));
   assert.ok(!pinnedRow.match(/chat-actions[\s\S]*codex-action-archive/), 'trailing archive icon is removed');
   assert.ok(!pinnedRow.includes('data-codexaction="rename"'));
   state.chatDays = 3;
-  const fixedGroups = renderChatGroups([{...dynamicChat,codexPinned:true},{...dynamicChat,id:'plain',codexPinned:false}]);
-  assert.ok(fixedGroups.includes('>PIN<') && fixedGroups.includes('>STAR<') && fixedGroups.includes('>ALL<') && !fixedGroups.includes('>3 Days<'));
-  assert.ok(fixedGroups.indexOf('>PIN<') < fixedGroups.indexOf('>STAR<') && fixedGroups.indexOf('>STAR<') < fixedGroups.indexOf('>ALL<'), 'PIN, STAR and ALL are independent first-level groups');
-  assert.ok(!fixedGroups.includes('custom-group') && !fixedGroups.includes('dynamic-rename') && !fixedGroups.includes('dynamic-delete'), 'Chats tab groups cannot be renamed or deleted');
-  assert.ok(!globalDynamicPanel().includes('toggle-chat-scope') && !globalDynamicPanel().includes('scope-button'), 'Chats tab has no PIN/STAR/ALL search scope controls');
-  assert.ok(projectRecentPanel().includes('class="days-count-input"') && projectRecentPanel().includes('>Days</span>') && !projectRecentPanel().includes('>Day</summary>') && !projectRecentPanel().includes('#i-clock'));
-  setChatDays(7);
-  assert.equal(state.chatDays, 7);
-  setChatDays(0);
-  assert.equal(state.chatDays, 0);
-  const recentDaysPanel = projectRecentPanel();
-  assert.ok(!recentDaysPanel.includes('days-count-input" type="number" min="0" max="365" value="0" data-input="chat-days" aria-label="最近天数" title='), '3 Days input has no duplicate title tip');
-  assert.ok(recentDaysPanel.includes('class="days-count-tip" title="按最近 0 天过滤；0 天仅显示手动加入。">Days</span>'), 'Days keeps the 1:19 native title');
-  setChatDays(999);
-  assert.equal(state.chatDays, 365);
-  setChatDays(12);
-  assert.equal(state.chatDays, 12);
-  setChatDays(3);
-  assert.ok(fixedGroups.includes('draggable="false"'));
+  assert.ok(recentDaysButton('global').includes('#i-calendar')&&recentDaysButton('global').includes('<span>3</span>'));
+  assert.ok(recentDaysButton('pinned').includes('<span>3</span>'));
+  state.recentProjectDays={example:3,unlimited:0};
+  state.chatDays=7;
+  assert.equal(projectRecentDays('example'),3);
+  assert.equal(projectRecentDays('unlimited'),0);
+  assert.equal(projectRecentDays('followed'),7);
+  assert.doesNotThrow(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({chatDays:0,pinnedChatDays:0,recentProjectDays:state.recentProjectDays})}}));
+  assert.throws(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({recentProjectDays:{example:1.5}})}}));
+  state.recentProjectDays={};state.chatDays=3;
   const read = {...dynamicChat,id:'read',manualOrder:0,working:false,codexUnread:false};
   const working = {...dynamicChat,id:'working',manualOrder:2,working:true,codexUnread:false};
   const unread = {...dynamicChat,id:'unread',manualOrder:3,working:false,codexUnread:true};
   const waiting = {...working,id:'waiting',waitingForInput:true};
-  assert.deepEqual(activityOrder([read,working,unread,waiting]).map(chat=>chat.id),['waiting','unread','working','read'], 'awaiting reply is above completed unread and working');
+  assert.deepEqual(activityOrder([{...waiting,lastUserMessageAt:10},{...read,lastUserMessageAt:30},{...unread,lastUserMessageAt:20}]).map(chat=>chat.id),['read','unread','waiting'],'structural rows sort by user-send time, independently of status');
+  const sentA=nativeChat({id:'sent-a',lastUserMessageAt:100,activityAt:900,updatedAt:950},0),sentB=nativeChat({id:'sent-b',lastUserMessageAt:200,activityAt:300},1),missingA=nativeChat({id:'missing-a',updatedAt:9999,createdAt:8888},2),missingB=nativeChat({id:'missing-b',activityAt:10000},3);
+  assert.equal(missingA.lastUserMessageAt,null);assert.equal(missingB.lastUserMessageAt,null);
+  assert.deepEqual(activityOrder([missingB,sentA,missingA,sentB]).map(c=>c.id),['sent-b','sent-a','missing-a','missing-b'],'user-send time wins over later assistant activity, and missing evidence sorts last in stable order');
+  sentA.lastUserMessageAt=250;assert.deepEqual(activityOrder([sentB,sentA]).map(c=>c.id),['sent-a','sent-b'],'A moves first only after its next actual user message');
+  const tiedA=nativeChat({...sentA,lastUserMessageAt:250},9,sentA),tiedB=nativeChat({...sentB,lastUserMessageAt:250},0,sentB);
+  assert.deepEqual(activityOrder([tiedB,tiedA]).map(c=>c.id),['sent-a','sent-b'],'equal user timestamps retain the known per-ID order even when a full snapshot arrives in another order');
+  const activityToday=Date.now(),sentYesterday=new Date();sentYesterday.setDate(sentYesterday.getDate()-1);
+  const finishedToday=nativeChat({id:'date-finished',lastUserMessageAt:sentYesterday.getTime(),activityAt:activityToday,working:false,codexUnread:false,executionStatus:'completed'},0);
+  assert.ok(chatWorkCell(finishedToday,true).includes('今天'),'a conversation completed today displays today even when the last user message was yesterday');
+  const noEvidence=nativeChat({id:'date-unknown',updatedAt:activityToday,createdAt:activityToday},0);
+  assert.equal(noEvidence.timelineAt,0,'file/database update timestamps do not manufacture conversation activity');
+  const readOnly=nativeChat({...finishedToday,updatedAt:activityToday+3600000,codexUnread:true},0,finishedToday);
+  const openedRead=nativeChat({...readOnly,updatedAt:activityToday+7200000,codexUnread:false},0,readOnly);
+  assert.equal(openedRead.timelineAt,activityToday,'opening, read confirmation and synchronization never advance activity date');
+  const realNow=Date.now,end=new Date(2026,11,4,16,42).getTime(),start=end-162_000;
+  try {
+    Date.now=()=>end+60_000;
+    const finished={...readNow,turnId:'finished',turnStartedAt:start,turnEndedAt:end,executionMs:162_000,activityAt:end+30_000};
+    const unreadCell=chatWorkCell({...finished,codexUnread:true},true),readCell=chatWorkCell(finished,true);
+    assert.ok(unreadCell.includes('chat-work-status attention')&&unreadCell.includes('>2m42s</span>'));
+    assert.ok(readCell.includes('>16:42</span>')&&!readCell.includes('chat-work-time')&&!readCell.includes('attention'));
+    const errorCell=chatWorkCell({...finished,diagnostic:{kind:'other',severity:'error',message:'failure',at:end}},true);
+    assert.ok(errorCell.includes('diagnostic-icon')&&errorCell.includes('>2m42s</span>'));
+    for (const [day,label] of [[5,'昨天'],[6,'前天'],[7,'3天前'],[12,'12-04']]) {
+      Date.now=()=>new Date(2026,11,day,0,0,0).getTime();
+      const previousDay=chatWorkCell(finished,true);
+      assert.ok(previousDay.includes('>'+label+'</span>')&&!previousDay.includes('chat-work-time'));
+    }
+    const newStart=executionClockNow-7_000;
+    const restarted=chatWorkCell({...finished,turnId:'next',turnStartedAt:newStart,turnEndedAt:null,executionStartedAt:newStart,executionStatus:'inProgress',executionMs:null,working:true},true);
+    assert.ok(restarted.includes('working-indicator')&&restarted.includes('>7s</span>')&&!restarted.includes('2m42s'));
+  } finally { Date.now=realNow; }
+  const previouslyWrong={...finishedToday,lastActivityAt:activityToday+86400000,timelineAt:activityToday+86400000,dayOffset:0};
+  const correctedDate=nativeChat({...finishedToday,lastActivityAt:sentYesterday.getTime()},0,previouslyWrong);
+  assert.equal(correctedDate.timelineAt,sentYesterday.getTime(),'an authoritative corrected activity date replaces an already displayed later error');
+  assert.equal(correctedDate.dayOffset,1,'correcting a cached date also restores the local day label');
+  const silent=nativeChat({...openedRead,executionMs:86400000,generation:{asOf:activityToday+86400000}},0,openedRead);assert.equal(silent.timelineAt,activityToday,'silent waiting and elapsed-time snapshots do not create activity');
+  const datePeer=nativeChat({id:'date-peer',lastUserMessageAt:activityToday-1000,lastActivityAt:activityToday-1000},1);
+  const receivedLater=nativeChat({...finishedToday,lastActivityAt:activityToday+1000},0,finishedToday);
+  assert.deepEqual(activityOrder([receivedLater,datePeer]).map(c=>c.id),['date-peer','date-finished'],'activity date can advance without changing P/C user-send order');
+  const localMidnight=new Date(2026,10,29,0,0,0).getTime(),beforeMidnight=localMidnight-1000;
+  assert.equal(activityDayOffset(beforeMidnight,localMidnight+1000),1,'local midnight changes the day after only two elapsed seconds');
+  const savedDateChats=chats,savedCalendarDay=calendarDay;chats=[{...finishedToday,timelineAt:beforeMidnight,dayOffset:0}];calendarDay=localDayNumber(beforeMidnight);
+  assert.equal(syncCalendarDate(localMidnight+1000),true);assert.equal(chats[0].dayOffset,1);assert.equal(chats[0].timelineAt,beforeMidnight,'silent midnight changes only the derived calendar day');chats=savedDateChats;calendarDay=savedCalendarDay;
+  assert.deepEqual(regionOrder([read,working,unread,waiting]).map(chat=>chat.id),['waiting','unread','working','read'], 'awaiting reply is above completed unread and working');
   assert.ok(chatWorkCell(waiting,true).includes('title="待回答" aria-label="待回答">?</span>'), 'pending questions use a question mark and retain the awaiting-reply tooltip and accessible label');
-  const pendingDone = nativeChat({...waiting,working:false,executionStatus:'completed',codexUnread:true},0);
+  const pendingDone = nativeChat({...waiting,id:'pending-done',working:false,executionStatus:'completed',codexUnread:true},0);
   assert.equal(chatRegion(pendingDone),'waiting');
   const answeredDone = nativeChat({...pendingDone,waitingForInput:false},0,pendingDone);
   assert.equal(chatRegion(answeredDone),'unread', 'answering restores the completed unread state');
   const answeredWorking = nativeChat({...waiting,waitingForInput:false},0,waiting);
   assert.equal(chatRegion(answeredWorking),'working', 'answering restores an ongoing turn');
   assert.equal(activitySummary([waiting,pendingDone]).waiting,2);
+  assert.equal(activitySummary([waiting,waiting]).waiting,1,'folder aggregates count each conversation once');
   assert.equal(activitySummary([waiting,pendingDone]).working,0, 'pending chats are not counted twice');
   assert.ok(folderActivityCounts(activitySummary([waiting]),1).includes('个对话待回答'));
   const waitingProject = {...projects.find(project=>project.id===dynamicChat.projectId)};
@@ -980,27 +1127,7 @@ vm.runInContext(`
   assert.equal(projectRegion(waitingProject),'waiting');
   assert.ok(projectRow(waitingProject,0).includes('project-count-badge waiting-input'));
   chats = waitingRows;
-  assert.deepEqual(activityOrder([read,working,unread]).map(chat=>chat.id),['unread','working','read']);
-  const earlierWorking = {...working,id:'earlier-working',regionEnteredAt:1000};
-  const laterWorking = {...working,id:'later-working',regionEnteredAt:2000};
-  const earlierUnread = {...unread,id:'earlier-unread',regionEnteredAt:1000};
-  const laterUnread = {...unread,id:'later-unread',regionEnteredAt:2000};
-  assert.deepEqual(activityOrder([laterWorking,read,earlierUnread,unread,earlierWorking,laterUnread]).map(chat=>chat.id),['later-unread','earlier-unread','unread','later-working','earlier-working','read'], 'new chats lead within each status group');
-  state.dynamicProjectSort = 'asc';
-  const projectSortedStatus = chatGroupSection({id:'default',name:'ALL'}, [{...laterWorking,projectId:'pane'}, {...laterUnread,projectId:'stock'}]);
-  const expectedProjectFirst = projectLabel(byProject('pane')).localeCompare(projectLabel(byProject('stock')), language()) < 0 ? 'later-working' : 'later-unread';
-  assert.ok(projectSortedStatus.indexOf('data-chat="'+expectedProjectFirst+'"') < projectSortedStatus.lastIndexOf('data-chat="'), 'Project grouping takes priority over chat status');
-  state.dynamicProjectSort = 'off';
-  assert.equal(state.recentChatSort, 'status-asc');
-  assert.equal(state.dynamicChatSort, 'status-asc');
-  const sortRows = [{...read,id:'sort-z',title:'Zulu'}, {...working,id:'sort-a',title:'Alpha'}, {...waiting,id:'sort-m',title:'Middle'}];
-  const sortedIds = () => chatsByProject(sortRows, 'dynamicProjectSort', 'dynamicChatSort').map(chat => chat.id);
-  state.dynamicChatSort = 'name-asc';
-  assert.deepEqual(sortedIds(), ['sort-a','sort-m','sort-z'], 'name sorting ignores work status');
-  state.dynamicChatSort = 'name-desc';
-  assert.deepEqual(sortedIds(), ['sort-z','sort-m','sort-a']);
-  state.dynamicChatSort = 'status-asc';
-  assert.deepEqual(sortedIds(), ['sort-m','sort-a','sort-z'], 'default status direction preserves pending-first priority');
+  assert.deepEqual(regionOrder([read,working,unread]).map(chat=>chat.id),['unread','working','read']);
   const sameNameProjects = ['sort-p1','sort-p2'].map(id=>({...projects[1],id,name:'Same',folder:'',folders:[]}));
   projects.push(...sameNameProjects);
   const groupedRows = [
@@ -1009,29 +1136,25 @@ vm.runInContext(`
     {...working,id:'p1-a',title:'Alpha',projectId:'sort-p1'},
     {...read,id:'p2-z',title:'Zulu',projectId:'sort-p2'}
   ];
-  state.dynamicProjectSort = 'asc'; state.dynamicChatSort = 'name-asc';
-  assert.deepEqual(chatsByProject(groupedRows, 'dynamicProjectSort', 'dynamicChatSort').map(chat=>chat.id), ['p1-a','p1-z','p2-a','p2-z'], 'same-named Projects stay contiguous with names sorted inside');
-  state.dynamicProjectSort = 'desc'; state.dynamicChatSort = 'name-desc';
-  assert.deepEqual(chatsByProject(groupedRows, 'dynamicProjectSort', 'dynamicChatSort').map(chat=>chat.id), ['p2-z','p2-a','p1-z','p1-a']);
   {
     const savedState={...state}, savedChats=chats;
     const foldersBefore=JSON.stringify(projects.map(p=>[p.id,p.folder,p.folders,p.order]));
     chats=groupedRows.map(chat=>({...chat,timelineAt:Date.now(),sourceArchived:false,reasons:[]}));
-    Object.assign(state,{recentProjectSort:'off',recentProjectOrder:[],recentChatSort:'name-asc',recentProjectFilter:null,recentQuery:'',recentStatus:'all',chatDays:3});
+    Object.assign(state,{recentProjectMode:'groups',recentProjectColumnVisible:false,recentProjectSort:'off',recentProjectOrder:[],recentChatSort:'custom',recentChatOrder:['p1-a','p1-z','p2-a','p2-z'],recentExcludedProjectIds:[],recentQuery:'',recentStatus:'all',chatDays:3});
     assert.equal(moveRecentProject('sort-p2','sort-p1','before'),true);
     assert.equal(state.recentProjectSort,'custom');
     assert.deepEqual(projectRecentChats().map(c=>c.id),['p2-a','p2-z','p1-a','p1-z'],'dragging moves the whole project, with N sorting within it');
     assert.deepEqual(state.recentProjectOrder.slice(0,2),['sort-p2','sort-p1']);
-    assert.ok(projectSortButton('recentProjectSort','toggle-recent-project-sort').includes('#i-sort-custom'));
-    assert.ok(globalChatRow(chats[0],'','',true).includes('data-recent-project="sort-p1" draggable="true"'));
-    assert.ok(!globalChatRow(chats[0],'global').includes('data-recent-project='),'other chat lists keep their existing drag behavior');
+    assert.ok(projectRecentListMarkup().includes('data-recent-project="sort-p1" draggable="true"'),'project reorder entry is on the group heading');
+    assert.ok(!globalChatRow(chats[0],true).includes('global-chat-project'),'group members omit repeated project labels');
+    assert.ok(!globalChatRow(chats[0]).includes('data-recent-project='),'other chat lists keep their existing drag behavior');
     const source={dataset:{recentProject:'sort-p2'},classList:{add(){},remove(){}},closest(selector){return selector==='[data-recent-project]'?this:null;}};
     press={source,pointer:true,native:false,held:true};
     beginDrag({target:source});
     dispatch('dragstart',{target:source,dataTransfer:{setData(){}},preventDefault(){}});
     assert.equal(press.native,true);
     dispatch('pointercancel',{target:source});
-    assert.equal(draggedRecentProject,'sort-p2','pointercancel during native drag handoff must retain the project');
+    assert.equal(draggedRecentProject?.id,'sort-p2','pointercancel during native drag handoff must retain the project');
     dispatch('dragend',{target:source});
     assert.equal(draggedRecentProject,null);
     press={source,pointer:true,native:false,held:true};
@@ -1039,18 +1162,18 @@ vm.runInContext(`
     dispatch('pointercancel',{target:source});
     assert.equal(draggedRecentProject,null,'canceling a pointer-only drag still clears its state');
     timeouts.filter(timer=>timer.milliseconds===120).forEach(timer=>timer.callback());
-    state.recentChatSort='name-desc';
+    state.recentChatSort='custom';state.recentChatOrder=['p2-z','p2-a','p1-z','p1-a'];
     assert.deepEqual(projectRecentChats().map(c=>c.id),['p2-z','p2-a','p1-z','p1-a']);
     const manual=[...state.recentProjectOrder];
-    for (const next of ['off','asc','desc','custom']) {
+    for (const next of ['custom']) {
       dispatch('click',{target:{dataset:{action:'toggle-recent-project-sort'},closest(selector){return selector==='[data-action]'?this:null;}}});
       assert.equal(state.recentProjectSort,next);
       assert.deepEqual(state.recentProjectOrder,manual,'switching modes retains the manual order');
     }
     assert.equal(moveRecentProject('sort-p1','sort-p1','after'),false);
-    state.recentProjectFilter=['sort-p1'];
+    state.recentExcludedProjectIds=['sort-p2'];
     assert.equal(moveRecentProject('sort-p2','sort-p1','before'),false,'filtered-out projects cannot be drag targets or sources');
-    state.recentProjectFilter=null;
+    state.recentExcludedProjectIds=[];
     assert.equal(moveRecentProject('sort-p2','sort-p1','after'),true);
     assert.deepEqual(state.recentProjectOrder.slice(0,2),['sort-p1','sort-p2']);
     const persisted=JSON.parse(localStorage.getItem(PREFERENCES_KEY));
@@ -1059,114 +1182,98 @@ vm.runInContext(`
     const exported={version:1,data:{[PREFERENCES_KEY]:JSON.stringify({recentProjectSort:'custom',recentProjectOrder:state.recentProjectOrder})}};
     assert.deepEqual(JSON.parse(validateConfiguration(exported)[PREFERENCES_KEY]).recentProjectOrder,state.recentProjectOrder);
     assert.throws(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({recentProjectOrder:{bad:true}})}}));
+    for (const filter of [{recentProjectFilter:['sort-p1']},{recentExcludedProjectIds:['sort-p2']}]) {
+      assert.deepEqual(JSON.parse(validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify(filter)}})[PREFERENCES_KEY]),filter);
+    }
     projects.push({id:'new-custom-project',name:'New'});
     syncRecentProjectOrder();
     assert.ok(!state.recentProjectOrder.includes('new-custom-project'),'a directory without dynamic candidates does not reserve a rank');
     projects.pop();
     assert.equal(JSON.stringify(projects.map(p=>[p.id,p.folder,p.folders,p.order])),foldersBefore,'dynamic project reordering does not edit the Projects tree');
+    state.recentProjectMode='flat';state.recentProjectColumnVisible=true;state.recentProjectSort='off';state.recentChatSort='custom';state.recentChatOrder=[];
+    const customRow=id=>({dataset:{chat:id,chatSortField:'recentChatSort'},classList:{add(){},remove(){}},getBoundingClientRect:()=>({top:100,bottom:130}),closest(selector){return selector==='[data-chat-sort-field]'||selector.includes('.chat-row')?this:null;}});
+    const first=customRow('p1-z'),second=customRow('p2-a');
+    assert.ok(globalChatRow(chats[0],true).includes('data-chat-sort-field="recentChatSort" draggable="true"'));
+    assert.ok(beginDrag({target:first}));
+    const drop={target:second,clientY:101,preventDefault(){}};
+    assert.ok(updateDragHover(drop));
+    void performDrop(drop);
+    assert.deepEqual(projectRecentChats().slice(0,2).map(chat=>chat.id),['p1-z','p2-a']);
+    assert.equal(draggedCustomChat,null);
+    assert.deepEqual(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentChatOrder,state.recentChatOrder);
+    assert.notDeepEqual(state.recentChatOrder,state.dynamicChatOrder,'the two N controls keep independent order');
+    suppressChatOpen=false;
     chats=savedChats;Object.assign(state,savedState);
   }
   projects.splice(-2);
   state.dynamicProjectSort = 'off';
   state.dynamicChatSort = 'status-asc';
-  const clickChatSort = field => dispatch('click',{target:{dataset:{action:'cycle-chat-sort',field},closest(selector){return selector === '[data-action]' ? this : null;}}});
-  assert.ok(chatSortButton('dynamicChatSort').includes('sort-glyph">N</span>') && chatSortButton('dynamicChatSort').includes('aria-pressed="false"'), 'default N uses work status without an active name sort');
-  clickChatSort('recentChatSort');
-  assert.equal(state.recentChatSort, 'name-asc');
-  clickChatSort('recentChatSort');
-  assert.equal(state.recentChatSort, 'name-desc');
-  clickChatSort('dynamicChatSort');
-  const savedSorts = JSON.parse(localStorage.getItem(PREFERENCES_KEY));
-  assert.equal(savedSorts.recentChatSort, 'name-desc');
-  assert.equal(savedSorts.dynamicChatSort, 'name-asc', 'each dynamic area persists its independent sort');
-  assert.ok(chatSortButton('dynamicChatSort').includes('sort-glyph">N↑'));
-  assert.ok(chatSortButton('recentChatSort').includes('href="#i-arrow-down"'));
-  assert.ok(!chatSortButton('recentChatSort').includes('picker'), 'sort toggles directly without a dropdown');
-  clickChatSort('dynamicChatSort');
-  assert.equal(state.dynamicChatSort, 'name-desc');
-  clickChatSort('dynamicChatSort');
-  assert.equal(state.dynamicChatSort, 'status-asc');
-  assert.deepEqual(sortedIds(), ['sort-m','sort-a','sort-z'], 'third click restores status priority');
-  assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).dynamicChatSort, 'status-asc');
-  const sortingProjectId = state.projectId;
-  clickChatSort('projectId');
-  assert.equal(state.projectId, sortingProjectId, 'sort action rejects fields outside chat sorting');
-  const sortConfiguration = {version:1,data:{[PREFERENCES_KEY]:JSON.stringify(savedSorts)}};
-  assert.doesNotThrow(()=>validateConfiguration(sortConfiguration));
-  assert.doesNotThrow(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({...savedSorts,dynamicChatSort:'status-desc'})}}), 'old status direction imports can fall back to default status order');
-  assert.throws(()=>validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({...savedSorts,dynamicChatSort:'sent-desc'})}}));
-  clickChatSort('recentChatSort');
-  assert.equal(state.recentChatSort, 'status-asc');
-  const olderRead = {...read,id:'older-read',region:'read',regionEnteredAt:1000,lastUserMessageAt:9000,activityAt:9000};
-  const clickedRead = {...read,id:'clicked-read',region:'read',regionEnteredAt:2000,lastUserMessageAt:500,activityAt:500};
-  assert.deepEqual(activityOrder([olderRead,clickedRead]).map(chat=>chat.id),['older-read','clicked-read'],'read state sorts by conversation time, not time marked read');
+  const olderRead = {...read,id:'older-read',openedAt:1000,lastUserMessageAt:9000,activityAt:9000};
+  const clickedRead = {...read,id:'clicked-read',openedAt:2000,lastUserMessageAt:500,activityAt:500};
+  assert.deepEqual(regionOrder([olderRead,clickedRead]).map(chat=>chat.id),['clicked-read','older-read'],'confirmed read times set startup order');
   const becameUnread = {...read,id:'became-unread',working:false,codexUnread:true,region:'unread',regionEnteredAt:3000};
-  assert.deepEqual(activityOrder([clickedRead,becameUnread]).map(chat=>chat.id),['became-unread','clicked-read'],'a new unread status inserts at the top');
-  const bootA = {...read,id:'boot-a',projectId:'stock',lastUserMessageAt:10,activityAt:10,timelineAt:10,regionEnteredAt:0};
-  const bootB = {...read,id:'boot-b',projectId:'stock',lastUserMessageAt:50,activityAt:50,timelineAt:50,regionEnteredAt:0};
+  assert.deepEqual(regionOrder([clickedRead,becameUnread]).map(chat=>chat.id),['became-unread','clicked-read'],'a new unread status inserts at the top');
+  const bootA = {...read,id:'boot-a',projectId:'stock',openedAt:0,lastUserMessageAt:10,activityAt:10,timelineAt:10,regionEnteredAt:0};
+  const bootB = {...read,id:'boot-b',projectId:'stock',openedAt:0,lastUserMessageAt:50,activityAt:50,timelineAt:50,regionEnteredAt:0};
   const previousRegions = chats.map(chat => [chat, chat.region, chat.regionEnteredAt]);
   chats.push(bootA, bootB);
   bootstrapActivityOrder();
   assert.equal(bootB.regionEnteredAt, 50);
-  assert.equal(activityOrder([bootA,bootB])[0].id, 'boot-b', 'startup orders by last conversation time');
+  assert.equal(regionOrder([bootA,bootB])[0].id, 'boot-b', 'startup orders by last conversation time');
   chats = chats.filter(chat => chat.id !== 'boot-a' && chat.id !== 'boot-b');
   for (const [chat, region, entered] of previousRegions) { chat.region = region; chat.regionEnteredAt = entered; }
   assert.equal(folderDropMode({clientY:102},{getBoundingClientRect(){ return {top:100,height:34}; }}), 'before');
   assert.equal(folderDropMode({clientY:117},{getBoundingClientRect(){ return {top:100,height:34}; }}), 'into');
   assert.equal(folderDropMode({clientY:132},{getBoundingClientRect(){ return {top:100,height:34}; }}), 'after');
-  assert.ok(globalDynamicPanel().includes('data-search-scope="chat"'));
-  assert.ok(globalDynamicPanel().includes('data-picker="chat-project"'));
-  assert.ok(globalDynamicPanel().includes('data-resize="chat-time"') && globalDynamicPanel().includes('data-resize="chat-project"'));
-  assert.ok(!globalDynamicPanel().includes('<select'));
   const recentPanel = projectRecentPanel();
   const recentHeader = recentPanel.slice(recentPanel.indexOf('<div class="folder-view-label">'), recentPanel.indexOf('<div class="scroll project-recent-list">'));
   const recentFilterAt = recentHeader.indexOf('data-picker="recent-project"');
   const recentSortAt = recentHeader.indexOf('toggle-recent-project-sort');
-  const recentDaysAt = recentHeader.indexOf('class="days-count-label"');
+  const recentDaysAt = recentHeader.indexOf('class="recent-days-button"');
   const columnAt = recentHeader.indexOf('toggle-recent-project-column');
-  const nameAt = recentHeader.indexOf('data-field="recentChatSort"');
-  assert.ok(recentDaysAt < nameAt && nameAt < columnAt && columnAt < recentSortAt && recentSortAt < recentFilterAt);
+  const nameAt = recentHeader.indexOf('toggle-recent-chat-sort');
+  assert.ok(recentHeader.indexOf('toggle-recent-pinned') < recentDaysAt && recentDaysAt < nameAt && nameAt < columnAt && columnAt < recentFilterAt && recentSortAt===-1);
   assert.equal(recentHeader.lastIndexOf('toggle-recent-project-column'), columnAt);
-  assert.ok(!recentHeader.includes('filter-letter') && recentHeader.includes('sort-glyph">P</span>'));
+  assert.ok(!recentHeader.includes('filter-letter') && recentHeader.includes('recent-control-letter">P</span>'));
   assert.ok(!recentHeader.slice(recentDaysAt,recentFilterAt).includes('class="count"'), 'Days has no duplicate total');
-  const chatSortHeader = globalDynamicPanel();
-  assert.ok(chatSortHeader.indexOf('toggle-dynamic-project-sort') < chatSortHeader.indexOf('data-field="dynamicChatSort"'));
   assert.ok(recentHeader.indexOf('toggle-recent-project-column') < recentHeader.indexOf('toggle-project-recent-link'), 'project column toggle sits before link');
   const projectColumnToggle = {dataset:{action:'toggle-recent-project-column'},closest(selector){return selector === '[data-action]' ? this : null;}};
   dispatch('click',{target:projectColumnToggle});
   assert.equal(state.recentProjectColumnVisible,false);
   assert.ok(projectRecentPanel().includes('project-column-hidden'));
   assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentProjectColumnVisible,false);
-  const savedFilter = state.recentProjectFilter, savedSort = state.recentProjectSort;
-  state.recentProjectFilter = [projects[1].id];
+  const savedFilter = state.recentExcludedProjectIds, savedSort = state.recentProjectSort;
+  const excludedProjects = [...new Set([...projectPickerOptions().map(option=>option.value),'other'])].filter(id=>id!==projects[1].id);
+  state.recentExcludedProjectIds = excludedProjects;
   state.recentProjectSort = 'off';
-  for (const sort of ['asc','desc','custom','off']) {
-    dispatch('click',{target:{...projectColumnToggle,dataset:{action:'toggle-recent-project-sort'}}});
-    assert.equal(state.recentProjectSort,sort);
-    assert.deepEqual(state.recentProjectFilter,[projects[1].id]);
+  for (const mode of ['groups','blocks','flat','hidden']) {
+    dispatch('click',{target:projectColumnToggle});
+    assert.equal(state.recentProjectMode,mode);
+    assert.deepEqual(state.recentExcludedProjectIds,excludedProjects);
     assert.ok(projectRecentPanel().includes('project-filter-trigger active'));
     assert.ok(projectRecentChats().every(chat=>chat.projectId===projects[1].id));
   }
   dispatch('click',{target:projectColumnToggle});
-  assert.deepEqual(state.recentProjectFilter,[projects[1].id]);
-  state.recentProjectFilter = savedFilter; state.recentProjectSort = savedSort;
+  dispatch('click',{target:projectColumnToggle});
+  assert.deepEqual(state.recentExcludedProjectIds,excludedProjects);
+  state.recentExcludedProjectIds = savedFilter; state.recentProjectSort = savedSort;
   assert.equal(state.recentProjectColumnVisible,true);
-  assert.ok(recentPanel.includes('data-resize="project-recent-time"') && recentPanel.includes('data-resize="project-recent-project"'), '3 Days exposes time and project column handles');
+  assert.ok(!recentPanel.includes('data-resize="project-recent-time"') && recentPanel.includes('data-resize="project-recent-project"'), 'the automatic time column has no handle while the project handle remains available');
   assert.ok(!recentPanel.includes('data-picker="chat-project"'), '3 Days uses its own project filter');
-  const dynamicProjectIds = new Set(projectRecentBaseChats().map(chat => chat.projectId));
-  assert.deepEqual(recentProjectOptions().map(option => option.value), projectPickerOptions().filter(option => dynamicProjectIds.has(option.value)).map(option => option.value), '3 Days filter only offers projects present in the dynamic list');
+  const dynamicProjectIds = new Set(recentEligibleChats().map(chat => chat.projectId));
+  assert.deepEqual(recentProjectOptions().map(option => option.value), projectPickerOptions().filter(option => dynamicProjectIds.has(option.value)).map(option => option.value), 'project choices include older projects');
   const manualRecent = {...example, id:'manual-recent-test', timelineAt:0};
   chats.push(manualRecent);
   assert.ok(!projectRecentBaseChats().some(chat => chat.id === manualRecent.id), 'old chats stay out of 3 Days by default');
   state.recentIncludedChatIds.add(manualRecent.id);
   assert.ok(projectRecentBaseChats().some(chat => chat.id === manualRecent.id), '加入动态 includes an old chat');
   state.chatDays = 0;
-  assert.ok(projectRecentBaseChats().every(chat => state.recentIncludedChatIds.has(chat.id)), '0 days keeps only manually included chats');
+  assert.deepEqual(projectRecentBaseChats().map(chat=>chat.id),recentEligibleChats().map(chat=>chat.id),'0 days includes every eligible date');
   state.chatDays = 3;
   state.recentExcludedChatIds.add(manualRecent.id);
   assert.ok(!projectRecentBaseChats().some(chat => chat.id === manualRecent.id), '移出动态 wins over manual inclusion');
   state.recentIncludedChatIds.delete(manualRecent.id); state.recentExcludedChatIds.delete(manualRecent.id); chats.pop();
-  state.recentProjectFilter = [projects[1].id];
+  state.recentExcludedProjectIds = excludedProjects;
   {
     const originals=chats;
     const makeChat=(id,overrides={})=>({...example,id,title:id,projectId:projects[1].id,timelineAt:Date.now(),waitingForInput:false,working:false,codexUnread:false,...overrides});
@@ -1176,6 +1283,7 @@ vm.runInContext(`
     state.recentIncludedChatIds.add('manual');
     state.recentExcludedChatIds.add('removed');
     const clickStatus=status=>dispatch('click',{target:{dataset:{action:'filter-recent-status',status},closest(selector){return selector==='[data-action]'?this:null;}}});
+    const onlyStatus=clickStatus;
     const ids=()=>Array.from(projectRecentListMarkup().matchAll(/data-chat="([^"]+)"/g),m=>m[1]).sort();
     assert.deepEqual(ids(),['ask','done','manual','view','work']);
     const buttons=()=>recentStatusButtons(projectRecentChats());
@@ -1183,43 +1291,51 @@ vm.runInContext(`
     const statuses=['waiting','unread','working','read'];
     const pressed=key=>buttons().match(new RegExp('data-status="'+key+'" aria-pressed="([^"]+)"'))[1];
     assert.equal(pressed('all'),'true');
+    assert.doesNotMatch(buttons(),/data-status="all"[^>]*hidden/,'all is visible again');
+    assert.ok(statuses.every(key=>pressed(key)==='false'),'only all starts selected');
+    clickStatus('read');assert.deepEqual(ids(),['done','manual'],'one click selects a single status');
+    clickStatus('read');assert.deepEqual(ids(),['done','manual'],'clicking the selected status is stable');
+    clickStatus('all');
     for (const status of ['all',...statuses]) {
-      clickStatus(status);clickStatus(status);
+      onlyStatus(status);
       assert.deepEqual(ids(),projectRecentChats().filter(chat=>status==='all'||chatRegion(chat)===status).map(chat=>chat.id).sort());
       for (const key of ['all',...statuses]) assert.equal(pressed(key),String(key===status));
-      assert.deepEqual(state.recentProjectFilter,[projects[1].id],'status selection preserves project multiselect');
+      assert.deepEqual(state.recentExcludedProjectIds,excludedProjects,'status selection preserves project multiselect');
     }
     clickStatus('all'); clickStatus('all'); assert.equal(ids().length,5);
-    clickStatus('working'); assert.deepEqual(ids(),['work']);
+    onlyStatus('working'); assert.deepEqual(ids(),['work']);
+    clickStatus('waiting'); assert.deepEqual(ids(),['ask'],'another status replaces the single selection');
+    assert.equal(pressed('working'),'false');assert.equal(pressed('waiting'),'true');assert.equal(pressed('all'),'false');
+    clickStatus('working');assert.deepEqual(ids(),['work']);
     chats[1].working=false;
-    assert.deepEqual(ids(),[]);
+    assert.deepEqual(ids(),['work'],'a displayed chat stays in the current status view after its status changes');
     assert.equal(state.recentStatus,'working');
     assert.ok(buttons().includes('aria-label="工作中 0"') && buttons().includes('aria-label="待查看 2"'));
-    clickStatus('unread'); assert.deepEqual(ids(),['view','work']);
+    onlyStatus('unread'); assert.deepEqual(ids(),['view','work']);
     clickStatus('all'); assert.equal(ids().length,5);
     clickStatus('all'); assert.equal(ids().length,5);
-    clickStatus('read'); assert.deepEqual(ids(),['done','manual']);
-    const recentSearchAction=action=>dispatch('click',{target:{dataset:{action,searchScope:'recent'},closest(selector){return selector==='[data-action]'?this:null;}}});
-    recentSearchAction('toggle-search');
-    assert.ok(projectRecentPanel().includes('data-input="recent-query"'));
-    dispatch('input',{target:{dataset:{input:'recent-query'},value:'  MANU  ',selectionStart:6}});
-    assert.deepEqual(ids(),['manual']);
-    assert.ok(buttons().includes('aria-label="全部 1"') && buttons().includes('aria-label="待查看 0"'));
+    onlyStatus('read'); assert.deepEqual(ids(),['done','manual']);
+    const recentSearchAction=action=>dispatch('click',{target:{dataset:{action},closest(selector){return selector==='[data-action]'?this:null;}}});
+    recentSearchAction('toggle-main-search');
+    assert.ok(projectRecentPanel().includes('data-input="main-query"'));
+    dispatch('input',{target:{dataset:{input:'main-query'},value:'  MANU  ',selectionStart:6}});
+    assert.deepEqual(mainSearchItems().map(item=>item.id),['manual']);
+    assert.deepEqual(ids(),['done','manual'],'search does not replace the underlying browse list');
     chats.find(chat=>chat.id==='manual').title='renamed';
-    assert.deepEqual(ids(),[], 'search checks the title only');
-    recentSearchAction('close-search');
+    assert.deepEqual(mainSearchItems().map(item=>item.id),['manual'],'search also supports stable IDs');
+    recentSearchAction('close-main-search');
     assert.deepEqual(ids(),['done','manual']);
     clickStatus('all'); assert.equal(ids().length,5);
-    assert.ok(!preferenceFields.includes('recentStatus') && !browserPreferenceFields.includes('recentStatus'));
+    assert.ok(preferenceFields.includes('recentStatus')&&browserPreferenceFields.includes('recentStatus')&&preferenceFields.includes('recentStarOnly'),'view status and Star filters are now remembered');
     chats.push(makeChat('failed',{diagnostic:{kind:'network',severity:'error'},errorSeen:true}),makeChat('local-failure',{localDiagnostic:{kind:'other',severity:'error'}}),makeChat('retrying',{working:true,diagnostic:{kind:'retry',severity:'warning'}}));
-    clickStatus('error');assert.deepEqual(ids(),['local-failure'],'reviewed errors leave the error filter');
+    onlyStatus('error');assert.deepEqual(ids(),['local-failure'],'reviewed errors leave the error filter');
     assert.ok(buttons().includes('aria-label="出错 1"'));
     const count=key=>Number(buttons().match(new RegExp('data-status="'+key+'"[^>]*aria-label="[^" ]+ ([0-9]+)"'))[1]);
     assert.equal(['waiting','unread','working','error','read'].reduce((sum,key)=>sum+count(key),0),count('all'),'each candidate belongs to one displayed status');
-    clickStatus('working');assert.deepEqual(ids(),['retrying'],'warning retries remain working');
-    clickStatus('read');assert.ok(ids().includes('failed')&&!ids().includes('local-failure'),'read errors count as read without duplicating unread errors');
+    onlyStatus('working');assert.deepEqual(ids(),['retrying'],'warning retries remain working');
+    onlyStatus('read');assert.ok(ids().includes('failed')&&!ids().includes('local-failure'),'read errors count as read without duplicating unread errors');
     chats.find(c=>c.id==='failed').diagnostic=null;
-    clickStatus('error');assert.deepEqual(ids(),['local-failure'],'recovery removes a chat from error filtering');
+    onlyStatus('error');assert.deepEqual(ids(),['local-failure'],'recovery removes a chat from error filtering');
     state.recentExcludedChatIds.add('local-failure');assert.deepEqual(ids(),[],'manual exclusion also applies to errors');
     state.recentExcludedChatIds.delete('local-failure');
     state.recentQuery='failed';assert.deepEqual(ids(),[],'search still constrains errors');state.recentQuery='';
@@ -1232,13 +1348,13 @@ vm.runInContext(`
   assert.deepEqual(filteredNames, [...filteredNames].sort((a,b)=>a.localeCompare(b,language())), 'name sorting combines with the existing Project filter');
   state.recentChatSort = 'status-asc';
   assert.ok(filteredTimelineChats().some(chat => chat.projectId !== projects[1].id), 'Chats tab is not affected by the 3 Days filter');
-  state.recentProjectFilter = null;
+  state.recentExcludedProjectIds = [];
   const filterChats=chats;
   chats=projects.slice(0,2).map((project,index)=>({...example,id:'project-filter-'+index,title:'Filter '+index,projectId:project.id,timelineAt:Date.now(),reasons:[],sourceArchived:false}));
   for (const pickerId of ['recent-project','chat-project']) {
-    const field=projectFilterField(pickerId);
-    state[field]=null;
-    const options=pickerId==='recent-project'?recentProjectOptions():projectPickerOptions();
+    const recent=pickerId==='recent-project',field=recent?'recentExcludedProjectIds':'chatProjectFilter',all=recent?[]:null;
+    state[field]=all;
+    const options=recent?recentProjectOptions():projectPickerOptions();
     assert.ok(options.length>0);
     assert.ok(!projectFilterPicker(pickerId).includes('aria-selected="false"'),'default checks every project');
     const trigger={classList:{toggle(){}},querySelector(){return null;},insertAdjacentHTML(){}};
@@ -1248,18 +1364,19 @@ vm.runInContext(`
     }});
     const rows=()=>pickerId==='recent-project'?projectRecentChats():filteredTimelineChats();
     pick(options[0].value);
-    assert.ok(state[field]!==null&&!state[field].includes(options[0].value),'first click excludes the clicked project');
+    assert.ok(state[field]!==null&&state[field].includes(options[0].value)===recent,'first click excludes the clicked project');
     assert.ok(rows().every(chat=>chat.projectId!==options[0].value));
     pick(options[0].value);
-    assert.equal(state[field],null,'selecting the last unchecked project restores all');
+    assert.deepEqual(state[field],all,'selecting the last unchecked project restores all');
     const footer=action=>dispatch('click',{target:{dataset:{action,pickerId},closest(selector){return selector==='[data-action]'?this:null;}}});
     footer('project-filter-clear');
-    assert.deepEqual(state[field],[]);
+    const cleared=recent?projectPickerOptions().map(option=>option.value):[];
+    assert.deepEqual(state[field],cleared);
     assert.equal(rows().length,0,'clear means no projects selected');
-    assert.deepEqual(JSON.parse(localStorage.getItem(PREFERENCES_KEY))[field],[]);
+    assert.deepEqual(JSON.parse(localStorage.getItem(PREFERENCES_KEY))[field],cleared);
     assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).projectFilterVersion,2);
     footer('project-filter-all');
-    assert.equal(state[field],null);
+    assert.deepEqual(state[field],all);
     assert.ok(!projectFilterPicker(pickerId).includes('aria-selected="false"'));
   }
   state.recentProjectSort = 'asc';
@@ -1270,8 +1387,12 @@ vm.runInContext(`
   assert.equal(state.dynamicProjectSort, 'off', '3 Days project sort is independent of the Chats tab');
   state.recentProjectSort = 'off';
   state.projectChatSearchOpen = true; state.projectChatQuery = 'fixture';
-  assert.ok(renderProjectPane().includes('data-input="project-chat-query"'));
+  assert.ok(!renderProjectPane().includes('data-input="project-chat-query"') && !renderProjectPane().includes('toggle-main-search') && renderTitlebar().includes('toggle-main-search'),'the titlebar owns the only unified search control');
   state.projectChatSearchOpen = false; state.projectChatQuery = '';
+  assert.equal(projectPriorityFolderMarkup([]),'','empty project priority group has no header');
+  assert.equal(chatPriorityFolderMarkup('stock',[]),'','empty chat priority group has no header');
+  const priorityFixtureWasStarred=projectStarred(projects[1]);state.starredProjectIds.add(projects[1].id);
+  const priorityChatFixture=projectChats().find(chat=>!effectiveReasons(chat).length),priorityChatWasStarred=priorityChatFixture.starred;priorityChatFixture.starred=true;
   assert.ok(projectTree().includes('data-folder-key="auto:projects"'));
   assert.ok(projectTree().includes('data-folder-key="auto:pin"'));
   assert.ok(projectTree().includes('auto-folder'));
@@ -1280,12 +1401,13 @@ vm.runInContext(`
   assert.ok(!projectTree().includes('data-action="new-project-folder" data-parent=""'), 'auto 项目 folder cannot create subfolders');
   assert.ok(!projectTree().split('data-folder-key="auto:pin"')[1].split('data-folder-key="auto:projects"')[0].includes('nudge-folder'), 'auto PIN cannot move');
   assert.ok(!projectTree().split('data-folder-key="auto:pin"')[1].split('</div>')[0].includes('folder-head-actions'), 'auto PIN has no hover actions');
-  assert.ok(projectChatList().includes('data-chat-folder-toggle="auto:stock"'));
+  assert.ok(!projectChatList().includes('data-chat-folder-toggle="auto:stock"'),'automatic chat folder is absent');
   assert.ok(projectChatList().includes('data-chat-folder-toggle="auto:pin:stock"'));
-  assert.ok(projectChatList().indexOf('auto:pin:stock') < projectChatList().indexOf('auto:stock'), 'chat PIN sits above 对话');
+  assert.ok(projectChatList().indexOf('auto:pin:stock') < projectChatList().indexOf('data-chat='), 'chat PIN remains the first group');
   assert.ok(!projectChatList().includes('pinned-chat-copies'), 'pinned chats live in the PIN folder instead of a copy strip');
   assert.ok(!projectChatList().includes('data-action="new-chat-subfolder" data-parent=""'), 'auto 对话 folder cannot create subfolders');
-  assert.ok(!projectChatList().includes('data-chat-folder-toggle="auto:pin:stock"') || !projectChatList().split('data-chat-folder-toggle="auto:pin:stock"')[1].split('data-chat-folder-toggle="auto:stock"')[0].includes('nudge-folder'), 'auto chat PIN cannot move');
+  assert.ok(!projectChatList().includes('data-chat-folder-toggle="auto:pin:stock"') || !projectChatList().split('data-chat-folder-toggle="auto:pin:stock"')[1].split('</div>')[0].includes('nudge-folder'), 'auto chat PIN cannot move');
+  if(!priorityFixtureWasStarred)state.starredProjectIds.delete(projects[1].id);priorityChatFixture.starred=priorityChatWasStarred;
   const boxed = projects[1];
   const boxedFolder = boxed.folder;
   boxed.folder = 'TempBox'; boxed.folders = ['TempBox'];
@@ -1307,12 +1429,13 @@ vm.runInContext(`
   boxed.folder = boxedFolder || ''; boxed.folders = boxedFolder ? [boxedFolder] : [];
   const beforeCreate = state.localProjectFolders.size;
   createProjectFolder('', AUTO_PROJECT_FOLDER_LABEL);
-  createProjectFolder('', AUTO_CHAT_FOLDER_LABEL);
   createProjectFolder('', AUTO_PIN_LABEL);
-  assert.equal(state.localProjectFolders.size, beforeCreate, '项目, 对话 and PIN cannot be created as custom folders');
+  assert.equal(state.localProjectFolders.size, beforeCreate, '项目 and PIN remain reserved virtual groups');
+  createProjectFolder('', AUTO_CHAT_FOLDER_LABEL);assert.ok(state.localProjectFolders.has(AUTO_CHAT_FOLDER_LABEL),'对话 is now a valid real folder name');state.localProjectFolders.delete(AUTO_CHAT_FOLDER_LABEL);state.openFolders.delete(AUTO_CHAT_FOLDER_LABEL);
   const beforeChatCreate = state.localChatFolders.size;
   createChatFolder('', AUTO_PIN_LABEL);
   assert.equal(state.localChatFolders.size, beforeChatCreate, 'PIN cannot be created as a chat folder');
+  createChatFolder('',AUTO_CHAT_FOLDER_LABEL);assert.ok(projectChatList().includes('data-chat-folder-toggle="'+chatFolderKey(state.projectId,AUTO_CHAT_FOLDER_LABEL)+'"'),'real user chat folder named 对话 is rendered');state.localChatFolders.delete(chatFolderKey(state.projectId,AUTO_CHAT_FOLDER_LABEL));state.openChatFolders.delete(chatFolderKey(state.projectId,AUTO_CHAT_FOLDER_LABEL));
   const pinProject = projects.find(item => !item.synthetic);
   const pinProjectFolder = pinProject.folder;
   const pinProjectFolders = pinProject.folders;
@@ -1326,7 +1449,7 @@ vm.runInContext(`
   assert.ok(state.starredProjectIds.has(pinProject.id));
   assert.ok(projectTree().includes('folder-node auto-folder pin-folder'));
   assert.equal((projectTree().match(new RegExp(projectIdAttr, 'g')) || []).length, beforePinCount + 1, 'starred projects appear in PIN / STAR and stay in 项目');
-  assert.ok(projectTree().includes('data-action="toggle-project-star" data-id="' + pinProject.id + '"'));
+  assert.ok(itemMenu(null,pinProject,'').includes('data-menu-action="toggle-project-star"'),'Star remains available from context menu');
   toggleProjectStar(pinProject);
   assert.ok(!state.starredProjectIds.has(pinProject.id));
   assert.equal((projectTree().match(new RegExp(projectIdAttr, 'g')) || []).length, beforePinCount, 'unstar removes the project from PIN / STAR and keeps the original row');
@@ -1347,8 +1470,8 @@ vm.runInContext(`
   pinChat.starred = false;
   pinChat.folder = pinChatFolder || '';
   setLanguage('en');
-  assert.ok(projectTree().includes('row-name">PIN / STAR</span>'), 'PIN / STAR label is not translated');
-  assert.ok(projectChatList().includes('row-name">PIN / STAR</span>'));
+  assert.ok(projectPriorityFolderMarkup([pinProject]).includes('row-name">PIN / STAR</span>'), 'nonempty PIN / STAR label is not translated');
+  assert.ok(chatPriorityFolderMarkup('stock',[pinChat]).includes('row-name">PIN / STAR</span>'));
   setLanguage('zh');
   const goneChat = chats.find(item => item.projectId === 'stock');
   const gonePrev = goneChat.folder;
@@ -1386,20 +1509,20 @@ vm.runInContext(`
   state.openFolders.add(AUTO_PROJECT_PIN_KEY);
   const clickedBranch = {dataset:{project:nestedProject.id,projectFolder:'Second/Branch'},closest(selector){return selector==='[data-project]' ? this : null;}};
   dispatch('click',{target:clickedBranch,preventDefault(){}});
-  assert.deepEqual([...state.openFolders],[AUTO_PROJECT_PIN_KEY,'Second','Second/Branch'],'close unrelated project branches while leaving shortcuts alone');
+  assert.deepEqual([...state.openFolders],['Alpha','Alpha/Beta',AUTO_PROJECT_PIN_KEY,'Second','Second/Branch'],'locating preserves other manually expanded project branches');
   assert.ok(projectTreePathMarkup().includes('Second / Branch / '+esc(projectLabel(nestedProject))));
-  assert.ok(renderProjectPane().includes(nameSortButton('projectNameSort','cycle-project-name-sort')+projectTreePathMarkup()));
+  assert.ok(!renderProjectPane().includes('cycle-project-name-sort'));
   const wasPinned=nestedProject.codexPinned;
   nestedProject.codexPinned=true;
   clickedBranch.closest=function(selector){return ['[data-project]','[data-pin-folder]'].includes(selector) ? this : null;};
   dispatch('click',{target:clickedBranch,preventDefault(){}});
-  assert.deepEqual([...state.openFolders],[AUTO_PROJECT_PIN_KEY,'Second','Second/Branch']);
+  assert.deepEqual([...state.openFolders],['Alpha','Alpha/Beta',AUTO_PROJECT_PIN_KEY,'Second','Second/Branch']);
   assert.ok(projectTreePathMarkup().includes('Second / Branch / '+esc(projectLabel(nestedProject))));
   assert.ok(!projectTreePathMarkup().includes('PIN / STAR'));
   assert.deepEqual(nestedProject.folders,['Alpha/Beta','Second/Branch']);
   state.openFolders.delete(AUTO_PROJECT_PIN_KEY);
   expandProjectPath(nestedProject);
-  assert.deepEqual([...state.openFolders],['Second','Second/Branch']);
+  assert.deepEqual([...state.openFolders],['Alpha','Alpha/Beta','Second','Second/Branch']);
   nestedProject.codexPinned=wasPinned;
   state.projectTreeLocation=null;
   nestedProject.folder = ''; nestedProject.folders = [];
@@ -1417,17 +1540,17 @@ vm.runInContext(`
   state.openChatFolders.add(chatFolderKey('another-project','Keep'));
   revealChatInStructure(locateChat);
   assert.ok(state.openChatFolders.has(chatFolderKey('stock','A')) && state.openChatFolders.has(chatFolderKey('stock','A/B')), 'locating a chat opens parent chat folders');
-  assert.ok(!state.openChatFolders.has(chatFolderKey('stock','Other')) && !state.openChatFolders.has(autoChatFolderKey('stock')));
+  assert.ok(state.openChatFolders.has(chatFolderKey('stock','Other')) && state.openChatFolders.has(autoChatFolderKey('stock')));
   assert.ok(state.openChatFolders.has(autoChatPinKey('stock')) && state.openChatFolders.has(chatFolderKey('another-project','Keep')));
-  assert.ok(renderProjectPane().includes(nameSortButton('nameSort','cycle-name-sort')+'<span class="toolbar-spacer"></span>'));
+  assert.ok(!renderProjectPane().includes('cycle-name-sort'),'Chats name sorting has no visible entry');
   state.openChatFolders.add(chatFolderKey('stock','Other'));
   const shortcutRow={dataset:{chat:locateChat.id},closest(selector){return ['[data-chat]','.project-chat-structure','[data-pin-folder]'].includes(selector) ? this : null;}};
   dispatch('click',{target:shortcutRow,preventDefault(){}});
-  assert.ok(!state.openChatFolders.has(chatFolderKey('stock','Other')) && state.openChatFolders.has(autoChatPinKey('stock')));
+  assert.ok(state.openChatFolders.has(chatFolderKey('stock','Other')) && state.openChatFolders.has(autoChatPinKey('stock')));
   locateChat.folder = '';
   state.openChatFolders.clear();
   revealChatInStructure(locateChat);
-  assert.ok(state.openChatFolders.has(autoChatFolderKey('stock')), 'ungrouped chats open 对话');
+  assert.ok(projectChatList().includes('data-chat="'+locateChat.id+'"')&&!projectChatList().includes('data-chat-folder-toggle="auto:stock"'),'ungrouped chat is directly visible without opening the removed automatic group');
   {
     const toggleLink=()=>dispatch('click',{target:{dataset:{action:'toggle-project-recent-link'},closest(selector){return selector==='[data-action]'?this:null;}}});
     state.projectRecentLinked=false;
@@ -1456,18 +1579,17 @@ vm.runInContext(`
   locateChat.folder = locatePrev || '';
   assert.ok(projectRecentPanel().includes('data-action="toggle-project-recent-link"'), '3 Days keeps the link control');
   assert.equal((renderProjectPane().match(/toggle-project-recent-link/g) || []).length, 1, 'Projects and Chats headers do not repeat the link control');
-  assert.ok(renderProjectPane().includes('title="新建虚拟 Project 文件夹" aria-label="新建虚拟 Project 文件夹"><svg class="icon folder-icon"'), 'Projects new-folder icon is yellow');
+  assert.ok(itemMenu(null,projects[1],'').includes('data-menu-action="project-folder-new"'),'Projects folder creation remains in context menu');
   assert.ok(!archivedChatList().includes('没有匹配的对话'),'Project Chats search does not filter the archive drawer');
-  assert.ok(!globalDynamicPanel().split('<div class="dynamic-list')[0].includes('data-input="chat-days"'),'date filtering is not in the Chats toolbar');
   assert.ok(!CONFIG_KEYS.some(key=>key.includes('pin')),'tool Pin configuration is removed');
-  const fixedMenu = itemMenu({...dynamicChat,id:'menu-chat'},project,'global','default');
+  const fixedMenu = itemMenu({...dynamicChat,id:'menu-chat'},project,'global');
   assert.ok(!fixedMenu.includes('data-targetaction="group-copy"') && !fixedMenu.includes('data-targetaction="group-move"'), 'Chats tab has no custom group targets');
   assert.ok(!fixedMenu.includes('menu-submenu') && !fixedMenu.includes('<details>'));
-  const multiChatMenu = itemMenu(dynamicChat,project,'global','default',[dynamicChat.id,'plain']);
+  const multiChatMenu = itemMenu(dynamicChat,project,'global',[dynamicChat.id,'plain']);
   assert.ok(!multiChatMenu.includes('data-targetaction="group-copy"'));
-  assert.ok(!multiChatMenu.includes('data-codexaction') && multiChatMenu.includes('移动对话'));
+  assert.ok(multiChatMenu.includes('data-codexaction="delete" aria-disabled="true"') && multiChatMenu.includes('移动到对话文件夹'));
   state.localProjectFolders.add('Batch');
-  const multiProjectMenu = itemMenu(null,project,'','',[project.id,projects[1].id],'');
+  const multiProjectMenu = itemMenu(null,project,'',[project.id,projects[1].id]);
   assert.ok(multiProjectMenu.includes('data-menu-action="choose-target"'));
   assert.ok(multiProjectMenu.includes('data-targetaction="project-folder"'));
   assert.ok(!multiProjectMenu.includes('data-targetaction="project-folder-copy"'));
@@ -1477,41 +1599,46 @@ vm.runInContext(`
   chats = [dynamicChat];
   state.selectedChatId = dynamicChat.id;
   hoveredChatId = '';
-  assert.ok(statusChatMarkup().includes('[<span class="status-duration">12s</span>]'));
+  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
+  assert.ok(!/<button[^>]* title=/.test(statusChatCurrentMarkup()),'left-side time has no tooltip');
+  assert.ok(!/<button[^>]*>[^]*?class="status-duration"/.test(statusChatCurrentMarkup()),'time is outside the metrics action target');
+  chats[0]={...dynamicChat,working:true,executionStatus:'inProgress'};
+  assert.equal(statusChatCurrentData().phase,statusLocalTime(dynamicChat.sentAt),'running turns show only event time');
+  chats[0]=dynamicChat;
   assert.ok(!statusChatMarkup().includes(project.name));
   assert.ok(!statusChatMarkup().includes('工作中 &lt;对话&gt;'));
   chats.push({...dynamicChat,id:'hovered',title:'另一个',executionMs:5000});
   hoveredChatId = 'hovered';
-  assert.ok(statusChatMarkup().includes('[<span class="status-duration">12s</span>]'), 'hover keeps the selected conversation metrics and timing scope');
+  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'), 'hover keeps the selected conversation metrics and timing scope');
   hoveredChatId = '';
-  assert.ok(statusChatMarkup().includes('[<span class="status-duration">12s</span>]'));
+  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
   setLanguage('en');
   assert.equal(language(),'en');
   assert.equal(localStorage.getItem('CodexChatPane.language'),'en');
   assert.equal(t('新建 Group'),'New Group');
-  assert.ok(renderTitlebar().includes('Settings'));
+  assert.ok(renderTitlebar().includes('App menu'));
   assert.ok(renderSettingsPane().includes('Language'));
   assert.ok(!renderTitlebar().includes('window-quota'));
   assert.ok(chatRow(dynamicChat).includes('工作中 &lt;对话&gt;'), 'user content is not translated');
-  assert.ok(renderDynamicGroups([dynamicChat],scope,row=>row.id).includes('自定义 &lt;组&gt;'), 'group names are not translated');
   const rawError = {...dynamicChat,diagnostic:{kind:'network',severity:'error',message:'网络原始错误：工作中',source:'log'}};
   assert.ok(diagnosticTooltip(rawError).startsWith('Network / connection failure'));
   assert.ok(diagnosticTooltip(rawError).includes('网络原始错误：工作中'));
   setLanguage('zh');
   chats = originalChats;
-  state.tab = 'timeline'; state.chatsLowerPanel = '';
+  state.tab = 'timeline'; state.chatsLowerPanel = '';state.allChatsOpen=true;
   assert.ok(renderChatPane().includes('chats-workspace'));
   assert.ok(!renderChatPane().includes('timeline-view-block'));
   assert.ok(!renderChatPane().includes('data-action="dynamic-new"') && !renderChatPane().includes('data-action="dynamic-child"') && !renderChatPane().includes('data-action="new-chat-folder"'), 'Chats tab has no new-folder control');
   assert.ok(!renderChatPane().includes('data-action="dynamic-rename"') && !renderChatPane().includes('data-action="dynamic-delete"') && !renderChatPane().includes('custom-group'), 'Chats tab only keeps PIN and ALL');
-  assert.ok(renderChatPane().includes('>PIN<') && renderChatPane().includes('>ALL<') && !renderChatPane().includes('自定义'), 'Chats tab does not show custom groups');
-  assert.ok(renderChatPane().includes('data-action="new-chat" data-global="true"'), 'Chats tab new chat opens the project chooser');
-  assert.ok(renderProjectPane().includes('data-action="new-chat" data-global="false"'), 'Projects Chats column new chat uses the selected project');
-  assert.ok(renderProjectPane().includes('data-action="new-chat-folder"') && renderProjectPane().includes('data-action="new-project-folder"'), 'Projects still creates folders');
+  assert.ok(renderChatPane().includes('project-recent-panel')&&!renderChatPane().includes('class="dynamic-list has-fab"'),'all chats uses the real dynamic panel instead of legacy PIN/ALL groups');
+  assert.ok(!renderChatPane().includes('data-scope="global"') && !renderChatPane().includes('data-global="true"'), 'all chats omits its removed global new-chat icon');
+  assert.ok(renderProjectPane().includes('data-action="new-project-chat"'), 'new chat belongs to its project row');
+  assert.ok(!renderProjectPane().includes('data-action="new-chat-folder"')&&renderProjectPane().includes('new-project-chat-button'),'header emphasizes new chat while folder creation uses context menus');
   state.chatsLowerPanel = 'timeline';
   assert.ok(renderChatPane().includes('chats-workspace'));
-  assert.ok(renderChatPane().includes('timeline-view-block'));
+  assert.ok(!renderChatPane().includes('timeline-view-block'),'all chats has no legacy lower Timeline');
   assert.ok(!renderTitlebar().includes('data-tab="timeline"'));
+  state.allChatsOpen=false;
   const futureReset = Date.now()/1000 + 3600;
   for (const [used,tone] of [[0,'high'],[75,'medium'],[95,'low']]) {
     state.rateLimits = {primary:{used_percent:used,window_minutes:300,resets_at:futureReset}};
@@ -1521,31 +1648,6 @@ vm.runInContext(`
   assert.equal(quotaCountdown(Date.now()+30*60000).endsWith('m'),true,'sub-hour quota reset uses minutes');
   savePreferences();
   assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).chatsLowerPanel,'timeline');
-  const secondGroup = dynamic.create(scope,'Second');
-  const dynamicEventGroup = {dataset:{dynamicScope:scope,dynamicGroup:group}, closest(){return this;}};
-  const dynamicEventRow = {dataset:{dynamicItem:example.id},closest(){return dynamicEventGroup;},classList:{add(){},remove(){}}};
-  const dragEvent = {target:{closest:selector=>selector==='[data-dynamic-item]'?dynamicEventRow:null},dataTransfer:{setData(){}},preventDefault(){}};
-  press = {x:10,y:10,source:dynamicEventRow,pointer:false,native:false,held:false};
-  let cancelledDrag = false;
-  dispatch('dragstart',{target:dynamicEventRow,clientX:10,clientY:11,preventDefault(){cancelledDrag=true;},dataTransfer:{setData(){},effectAllowed:''}});
-  assert.equal(cancelledDrag,true,'a click must not start a row drag');
-  assert.equal(draggedDynamic,null);
-  press.held = true;
-  dispatch('dragstart',dragEvent);
-  assert.equal(draggedDynamic.id,example.id,'holding arms native drag');
-  dispatch('dragend',{target:{closest:()=>null}});
-  timeouts.filter(timer => timer.milliseconds === 120).forEach(timer => timer.callback());
-  press = null;
-  dispatch('dragstart',dragEvent);
-  assert.equal(draggedDynamic.id,example.id);
-  assert.equal('dragCollapse' in document.documentElement.dataset, true, 'drag hides folder contents');
-  const customTarget = {dataset:{dynamicScope:scope,dynamicGroup:secondGroup}};
-  dispatch('drop',{target:{closest:selector=>selector==='[data-dynamic-group]'?customTarget:null},clientY:0,preventDefault(){}});
-  assert.equal(dynamic.groupOf(scope,example.id),secondGroup,'drop handler changes custom membership');
-  dispatch('dragend',{target:{closest:()=>null}});
-  timeouts.filter(timer => timer.milliseconds === 120).forEach(timer => timer.callback());
-  assert.equal(draggedDynamic,null);
-  assert.equal('dragCollapse' in document.documentElement.dataset, false, 'release restores folder contents');
   const clickRow = {
     dataset:{chat:example.id},
     closest(selector){ return selector === '[data-chat]' ? this : null; }
@@ -1568,8 +1670,7 @@ vm.runInContext(`
     setAttribute(name,value){ this.attrs[name]=value; },
     getAttribute(name){ return this.attrs[name]; },
     closest(selector){
-      if (selector.includes('folder-view-block') && selector.includes('chat-row')) return this;
-      if (selector.includes('data-dynamic-item') && selector.includes('chat-row')) return this;
+      if (selector.includes('.project-chat-list .chat-row')) return this;
       return null;
     }
   };
@@ -1599,7 +1700,7 @@ vm.runInContext(`
   const sampleChat = chats.find(chat => chat.projectId === projects[1].id);
   assert.ok(!chatRow(sampleChat).includes('toggle-row-check'));
   state.selectedChatIds.add(sampleChat.id);
-  assert.ok(chatRow(sampleChat).includes('data-action="toggle-row-check"'), 'multi-select shows chat checkboxes');
+  assert.ok(!chatRow(sampleChat).includes('data-action="toggle-row-check"'), 'structural multiselection uses only row highlights and keeps the status slot');
   state.selectedChatIds.clear();
   const list = { querySelectorAll(selector) { return selector.includes('chat-row') ? this.rows : []; } };
   const chatMock = (id, pinned = false) => ({
@@ -1638,7 +1739,7 @@ vm.runInContext(`
   state.openChatFolders.add(parentKey);
   const nested = renderChatFolderTree([parentKey, childKey], '', [{...chats[0], id:'parent-box-chat', projectId:'stock', folder:'ParentBox'}]);
   assert.ok(nested.includes('data-action="nudge-folder" data-kind="chat"'), 'chat folders expose move buttons');
-  assert.ok(nested.indexOf('nudge-folder') < nested.indexOf('new-chat-subfolder'), 'chat move buttons sit left of new folder');
+  assert.ok(nested.includes('nudge-folder') && !nested.includes('new-chat-subfolder') && !nested.includes('data-drag-chat-folder'), 'chat folders retain order buttons; creation moves to context menu and dragging is disabled');
   assert.ok(nested.indexOf('data-drop-folder="ParentBox/ChildBox"') < nested.indexOf('data-chat="parent-box-chat"'), 'subfolders sit above chats');
   createChatFolder('ParentBox', 'Newest');
   assert.equal(chatFolderName([...state.localChatFolders][0]), 'ParentBox/Newest', 'new subfolder is inserted first');
@@ -1659,10 +1760,17 @@ vm.runInContext(`
       if (name === 'data-drop-project-folder') return Object.prototype.hasOwnProperty.call(attrs, 'dropProjectFolder');
       return false;
     },
-    closest() { return null; }
+    closest(selector) {
+      if (className === 'folder-node' && selector === '.project-structure .folder-row') {
+        const node=this;
+        return {dataset:attrs,closest(query){return query === '.folder-row' ? this : query === '.folder-node' ? node : null;}};
+      }
+      return null;
+    }
   });
   const originalChatFolder = folderChat.folder;
-  const chatRowTarget = {dataset:{chat:folderChat.id},classList:{add(){},remove(){}},closest(selector){return selector === ".folder-view-block .chat-row[draggable='true']" ? this : null;}};
+  const chatRowTarget = {dataset:{chat:folderChat.id},classList:{add(){},remove(){}},closest(selector){return selector === '.project-chat-list .chat-row[draggable="true"]' ? this : null;}};
+  state.selectedChatIds.clear();state.localChatFolders.add(chatFolderKey(folderChat.projectId,'Moved'));
   dispatch('dragstart',{target:chatRowTarget,dataTransfer:{setData(){},effectAllowed:''}});
   dispatch('drop',{target:dropNode({dropFolder:'',projectId:folderChat.projectId},'project-chat-list'),preventDefault(){}});
   assert.equal(folderChat.folder,originalChatFolder,'chat pane background is not a drop target');
@@ -1671,7 +1779,8 @@ vm.runInContext(`
   state.projectId = projects[0].id;
   const chatFolderTarget = dropNode({dropFolder:'Moved',projectId:folderChat.projectId},'chat-folder-section');
   dispatch('drop',{target:chatFolderTarget,preventDefault(){}});
-  assert.equal(folderChat.folder,'Moved','folder drop uses the target project rather than stale selection');
+  assert.equal(folderChat.folder,'Moved','structural chat dragging moves into an existing same-project folder');
+  state.localChatFolders.delete(chatFolderKey(folderChat.projectId,'Moved'));dispatch('dragend',{target:{closest:()=>null}});
   folderChat.folder = ''; state.projectId = 'stock';
   const draggedProject = projects[1];
   const projectRowTarget = {dataset:{project:draggedProject.id},classList:{add(){},remove(){}},closest(selector){return selector === ".project-structure .project-row[draggable='true']" ? this : null;}};
@@ -1703,12 +1812,10 @@ vm.runInContext(`
   const projectInAlpha = projects[1];
   projectInAlpha.folder = 'Alpha'; projectInAlpha.folders = ['Alpha'];
   const projectFolderSource = {dataset:{dragFolder:'Alpha'},classList:{add(){},remove(){}},closest(selector){return selector === '.project-structure .folder-row[draggable="true"][data-drag-folder]' ? this : null;}};
-  dispatch('dragstart',{target:projectFolderSource,dataTransfer:{setData(){},effectAllowed:''}});
-  assert.equal(draggedFolder.kind,'project');
-  assert.equal(draggedFolder.path,'Alpha');
-  const projectFolderNest = dropNode({folder:'Beta'},'folder-node');
-  dispatch('drop',{target:projectFolderNest,preventDefault(){}});
-  assert.ok(state.localProjectFolders.has('Beta/Alpha'),'project folder nests under the drop target');
+  dispatch('dragstart',{target:projectFolderSource,dataTransfer:{setData(){},effectAllowed:''},preventDefault(){}});
+  assert.equal(draggedFolder,null,'Projects folders cannot become drag sources');
+  assert.ok(moveProjectFolder('Alpha','Beta'));
+  assert.ok(state.localProjectFolders.has('Beta/Alpha'),'right-click folder move can change parent');
   assert.ok(state.localProjectFolders.has('Beta/Alpha/Child'),'nested project folder paths rewrite with the parent');
   assert.ok(!state.localProjectFolders.has('Alpha'));
   assert.deepEqual(projectFolders(projectInAlpha),['Beta/Alpha']);
@@ -1736,11 +1843,8 @@ vm.runInContext(`
   const hoverActions = treeMarkup.split('folder-head-actions')[1] || '';
   assert.ok(hoverActions.indexOf('data-delta="top"') < hoverActions.indexOf('data-delta="-1"') && hoverActions.indexOf('nudge-folder') < hoverActions.indexOf('new-project-folder'), 'move buttons sit left of new folder');
   assert.ok(treeMarkup.indexOf('data-folder-key="auto:pin"') < treeMarkup.indexOf('data-folder-key="auto:projects"'), 'PIN stays above 项目 after custom reorder');
-  dispatch('dragstart',{target:projectFolderSource,dataTransfer:{setData(){},effectAllowed:''}});
-  const projectFolderReorder = dropNode({folder:'Beta'},'folder-node');
-  projectFolderReorder.getBoundingClientRect = () => ({top:100,height:34,bottom:134});
-  dispatch('drop',{target:projectFolderReorder,clientY:102,preventDefault(){}});
-  assert.ok(state.localProjectFolders.has('Beta/Alpha'), 'folder drop always nests instead of reordering');
+  assert.ok(moveProjectFolder('Alpha','Beta'));
+  assert.ok(state.localProjectFolders.has('Beta/Alpha'), 'folder parent move stays available without dragging');
   state.localProjectFolders.delete('Beta/Alpha'); state.localProjectFolders.delete('Beta');
   const chatFolderNameA = 'Sprint';
   const chatFolderNameB = 'Archive';
@@ -1751,10 +1855,12 @@ vm.runInContext(`
   folderChat.folder = chatFolderNameA;
   const chatFolderSource = {dataset:{dragChatFolder:chatFolderKeyA},classList:{add(){},remove(){}},closest(selector){return selector === '.folder-view-block .chat-folder-head[draggable="true"][data-drag-chat-folder]' ? this : (selector === '[data-project-id]' ? {dataset:{projectId:folderChat.projectId}} : null);}};
   dispatch('dragstart',{target:chatFolderSource,dataTransfer:{setData(){},effectAllowed:''}});
-  assert.equal(draggedFolder.kind,'chat');
+  assert.equal(draggedFolder,null,'structural chat folders cannot become drag sources');
   const chatFolderNest = dropNode({dropFolder:chatFolderNameB,projectId:folderChat.projectId},'chat-folder-section');
   dispatch('drop',{target:chatFolderNest,preventDefault(){}});
-  assert.ok(state.localChatFolders.has(chatFolderKey(folderChat.projectId, chatFolderNameB + '/' + chatFolderNameA)),'chat folder nests under the drop target');
+  assert.ok(state.localChatFolders.has(chatFolderKeyA),'disabled drag leaves folder unchanged');
+  assert.ok(moveChatFolder(chatFolderKeyA,chatFolderNameB),'right-click move retains folder nesting');
+  assert.ok(state.localChatFolders.has(chatFolderKey(folderChat.projectId, chatFolderNameB + '/' + chatFolderNameA)),'chat folder nests under the chosen target');
   assert.ok(state.localChatFolders.has(chatFolderKey(folderChat.projectId, chatFolderNameB + '/' + chatFolderNameA + '/Notes')),'nested chat folder paths rewrite with the parent');
   assert.equal(folderChat.folder, chatFolderNameB + '/' + chatFolderNameA);
   folderChat.folder = '';
@@ -1775,22 +1881,11 @@ vm.runInContext(`
   const synthetic = {id:'synthetic:test',synthetic:true,name:'无项目对话',folder:'',count:0,order:999,pathValid:false};
   projects.push(synthetic);
   assert.ok(projectTree().includes('special-project'));
-  assert.ok(projectTree().includes('PIN / STAR'),'project priority folder is always available');
+  assert.equal(projectTree().includes('PIN / STAR'),projects.some(project=>!project.synthetic&&(project.codexPinned||projectStarred(project))),'project priority group follows actual membership');
   projects.pop();
   projects.push({...projects[0],id:'long-project',name:'1234567890123456789012345'});
   assert.equal(projectLabelWidth(),20,'project tag column is capped at 20 display cells');
   projects.pop();
-  const x = {...example,id:'sort-a',projectId:projects[0].id}, y = {...example,id:'sort-b',projectId:projects[1].id};
-  const rows = [y,x]; dynamic.ensure('global',rows.map(c=>c.id));
-  state.dynamicProjectSort = 'off';
-  const manual = renderDynamicGroups(rows,'global',row=>row.id);
-  state.dynamicProjectSort = 'asc';
-  const ascending = renderDynamicGroups(rows,'global',row=>row.id);
-  assert.ok(ascending.includes('dynamic-project-separator'));
-  state.dynamicProjectSort = 'desc';
-  assert.notEqual(renderDynamicGroups(rows,'global',row=>row.id),ascending);
-  state.dynamicProjectSort = 'off';
-  assert.equal(renderDynamicGroups(rows,'global',row=>row.id),manual,'project sorting must not change saved manual order');
   const data = Object.fromEntries(CONFIG_KEYS.map(key=>[key,localStorage.getItem(key)]));
   assert.equal(validateConfiguration({version:1,data})[PREFERENCES_KEY],data[PREFERENCES_KEY]);
   const stock = projects.find(project => project.id === 'stock');
@@ -1932,6 +2027,18 @@ await vm.runInContext(`(async () => {
     assert.equal(calls[0].args.historyIds.length,0,'working chats without questions do not poll history');
     assert.equal(calls[0].args.historyChanged,false);
     reset();
+    chats[1].working = true;
+    syncLiveTimers = savedTimers;
+    savedTimers();
+    const oldActivityTick = intervals[activityCheckTimer-1];
+    queueSourceRefresh({history:true});
+    await flushSourceRefresh();
+    assert.deepEqual(calls[0].args.threadIds.sort(),['active-1','active-2'],'history notifications also check confirmed working chats');
+    assert.ok(oldActivityTick.cancelled && intervals[activityCheckTimer-1]!==oldActivityTick,'a successful shared refresh moves the fallback deadline');
+    chats.forEach(chat => chat.working = false);
+    savedTimers();
+    syncLiveTimers = () => {};
+    reset();
     for (const working of [false, true]) {
       chats = [nativeChat({id:'waiting',title:'Waiting',waitingForInput:true},0),nativeChat({id:'idle',title:'Idle'},1)];
       nativeInvoke = async (command,args) => {
@@ -2006,7 +2113,7 @@ await vm.runInContext(`(async () => {
     assert.ok(pendingActivityIds.has('idle') && pendingHistoryRefresh);
     assert.equal(calls[0].command,'quota','quota refresh stays independent on resume');
     await flushSourceRefresh();
-    assert.equal(calls[1].command,'get_chat_activity');
+    assert.deepEqual(calls.slice(1).map(call=>call.command),['get_chat_tree','get_chat_activity']);
     reset();
     isPreviewWindow = true;
     previewChatId = 'idle';
@@ -2050,7 +2157,7 @@ await vm.runInContext(`(async () => {
   }
 })()`,context);
 await vm.runInContext(`(async () => {
-  const savedRender = render, savedPort = state.remoteDebuggingPort, savedTheme = state.themeFamily, savedConfirm=showAppConfirm;
+  const savedRender = render, savedPort = state.remoteDebuggingPort, savedTheme = state.theme, savedConfirm=showAppConfirm;
   const calls = [];
   const confirmations=[];
   const change = handlers.get('change').at(-1);
@@ -2086,13 +2193,12 @@ await vm.runInContext(`(async () => {
     assert.equal(calls.at(-1).command,'restart_app','only confirmation restarts the app');
     calls.length = 0;
     nativeInvoke = async (command,args) => calls.push({command,args});
-    await change({target:{id:'',dataset:{input:'theme-family'},value:'ayu'}});
-    assert.equal(state.themeFamily,'ayu');
-    assert.equal(calls[0].args.config.themeFamily,'ayu');
-    nativeInvoke = async () => { throw new Error('settings write failed'); };
-    await change({target:{id:'',dataset:{input:'theme-family'},value:'tokyo'}});
-    assert.equal(state.themeFamily,'ayu','failed theme saves restore the selected theme');
-  } finally { render = savedRender; showAppConfirm=savedConfirm; state.remoteDebuggingPort = savedPort; state.themeFamily = savedTheme; nativeInvoke = undefined; }
+    await applyImportedAppearance({appearance:{theme:'light',themeFamily:'ayu',fontRowBold:false}});
+    assert.equal(state.theme,'light');
+    assert.equal(toolConfig().themeFamily,undefined,'legacy imports keep the mode while ignoring the retired palette');
+    assert.equal(toolConfig().fontRowBold,false);
+    assert.equal(configurationDocument().appearance.fontRowBold,false);
+  } finally { render = savedRender; showAppConfirm=savedConfirm; state.remoteDebuggingPort = savedPort; state.theme = savedTheme; state.fontRowBold=true; nativeInvoke = undefined; }
 })()`,context);
 vm.runInContext(`
   const savedQuery = document.querySelector;
@@ -2108,30 +2214,31 @@ vm.runInContext(`
       assert.equal(state[config.key],24,'each column retains a small usable minimum');
       assert.equal(panel.style[config.variable],'24px');
     }
-    assert.ok(renderProjectPane().includes('data-resize="project-chat-time"'),'project Chats renders the column handle');
-    const handle = {dataset:{resize:'project-chat-time'},classList:{add(){},remove(){}},closest(selector){return selector === '[data-resize]' ? this : panel;}};
+    assert.ok(!renderProjectPane().includes('data-resize="project-chat-time"'),'structural Chats has no old time-column handle');
+    const handle = {dataset:{resize:'project-recent-project'},classList:{add(){},remove(){}},closest(selector){return selector === '[data-resize]' ? this : panel;}};
     const target = {closest(selector){return selector === '[data-resize]' ? handle : null;}};
     handlers.get('pointerdown').at(-1)({target,clientX:100,clientY:0,preventDefault(){}});
-    handlers.get('pointermove').at(-1)({clientX:116,clientY:0});
+    for(const handler of handlers.get('pointermove'))handler({target,clientX:116,clientY:0});
     handlers.get('pointerup').at(-1)({});
-    assert.equal(state.projectChatTimeWidth,40,'project Chats uses the existing drag handler');
+    assert.equal(state.projectRecentProjectWidth,40,'dynamic project column uses the existing drag handler');
     handlers.get('keydown').at(-1)({target:handle,key:'ArrowLeft',preventDefault(){}});
-    assert.equal(state.projectChatTimeWidth,24,'project Chats supports keyboard resizing');
-    assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).projectChatTimeWidth,24,'project Chats width is persisted');
+    assert.equal(state.projectRecentProjectWidth,24,'dynamic project column supports keyboard resizing');
+    assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).projectRecentProjectWidth,24,'dynamic project width is persisted');
+    assert.ok(validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({projectRecentTimeWidth:32})}}),'old time widths are still accepted on import');
     assert.ok(validateConfiguration({version:1,data:{[PREFERENCES_KEY]:JSON.stringify({projectChatTimeWidth:0})}}),'auto column width remains importable');
   } finally { document.querySelector = savedQuery; Object.assign(state,savedWidths); }
 `,context);
 await vm.runInContext(`(async () => {
   const savedChats = chats, savedSelected = state.selectedChatId, savedHover = hoveredChatId;
-  const savedGet = document.getElementById, savedInvoke = nativeInvoke, savedMetricsWindow = isMetricsWindow, savedAuxiliaryWindow = isAuxiliaryWindow;
+  const savedGet = document.getElementById, savedInvoke = nativeInvoke, savedMetricsWindow = isMetricsWindow, savedAuxiliaryWindow = isAuxiliaryWindow, savedNow=Date.now;
   const dialog = {innerHTML:'',open:false,setAttribute(){},show(){this.open=true;},showModal(){throw new Error('native details must not use a modal');},close(){this.open=false;}};
-  const summary = {ttftMs:1800,tokenSpeed:61.6,cacheHitRate:0.934,coverage:0.862,validRequestCount:61,requestCount:82,inputTokens:1000,cachedInputTokens:934,outputTokens:100,reasoningOutputTokens:20,generationMs:1600,durationMs:8000,toolWaitMs:4000,turnCount:1,completedTurnCount:1,activityCount:7};
-  const fixture = id => ({threadId:id,title:'<script>unsafe</script>',cwd:'C:/<project>',model:'model',complete:true,warnings:[],latestTurnId:'latest',summary:{...summary,outputTokens:999,tokenSpeed:10},turns:[{turnId:'latest',startedAt:1700000000000,status:'completed',metrics:{...summary},requests:[{responseId:'<request>',included:false,excludedReason:'缺少输出起点',outputTokens:3}],activities:[{type:'tool',label:'<tool>',detail:'<img src=x onerror=alert(1)>',at:1700000000000}]}],tools:[],subagents:[{threadId:'child',name:'<child>',summary:null,status:'completed'}]});
+  const summary = {ttftMs:1800,requestSpeed:61.6,tokenSpeed:61.6,requestCoverage:0.862,timedRequestCount:61,modelMs:1600,cacheHitRate:0.934,coverage:0.862,validRequestCount:61,requestCount:82,inputTokens:1000,cachedInputTokens:934,outputTokens:100,reasoningOutputTokens:20,generationMs:1600,durationMs:8000,toolWaitMs:4000,turnCount:1,completedTurnCount:1,activityCount:7};
+  const fixture = id => ({threadId:id,title:'<script>unsafe</script>',cwd:'C:/<project>',model:'model',complete:true,warnings:[],latestTurnId:'latest',latestRequest:{...summary},summary:{...summary,outputTokens:999,tokenSpeed:10},turns:[{turnId:'latest',recentRequestSpeed:61.6,startedAt:1700000000000,status:'completed',metrics:{...summary},requests:[{responseId:'<request>',included:false,excludedReason:'缺少输出起点',outputTokens:3}],activities:[{type:'tool',label:'<tool>',detail:'<img src=x onerror=alert(1)>',at:1700000000000}]}],tools:[],subagents:[{threadId:'child',name:'<child>',summary:null,status:'completed'}]});
   try {
     setLanguage('zh');
     assert.equal(metricsCompact(summary),'1.8s·62t/s·93.40%');
     assert.equal(metricsCompact(null),'—·—·—');
-    assert.equal(metricsCompact({ttftMs:0,tokenSpeed:0,cacheHitRate:0}),'0.0s·0t/s·0.00%','zero is present; null is missing');
+    assert.equal(metricsCompact({ttftMs:0,requestSpeed:0,cacheHitRate:0}),'0.0s·0t/s·0.00%','zero is present; null is missing');
     assert.equal(metricsCompact({ttftMs:NaN,tokenSpeed:Infinity,cacheHitRate:null}),'—·—·—');
     const data = fixture('first');
     assert.equal(metricsScope(data).outputTokens,100,'default scope is latest turn');
@@ -2140,6 +2247,10 @@ await vm.runInContext(`(async () => {
     assert.equal(metricsScope(undefined),null);
     assert.equal(metricsScope(data,'latest').outputTokens,100,'individual turn remains available');
     const html = chatMetricsMarkup(data);
+    const mixedFirstToken=metricsSelectionMarkup({...data,summary:{...summary,ttftMs:1000,ttftEstimated:false,ttftMedianMs:1000,ttftSampleCount:1,firstVisibleMs:2000}},'all');
+    assert.ok(mixedFirstToken.includes('<dt>原生首 token</dt><dd>1.000s</dd>'));
+    assert.ok(mixedFirstToken.includes('<dt>首条可见回复（估算）</dt><dd>2.000s</dd>'));
+    assert.ok(mixedFirstToken.includes('<dt>首 token 中位数</dt><dd>1.000s</dd>')&&mixedFirstToken.includes('<dt>首 token 样本数</dt><dd>1</dd>'));
     const costTotals = {input:1000,cached:900,output:100,reasoning:20,requests:2,unpricedRequests:0,estimatedRequests:1,costUsd:0.01};
     const costData = {...data,consumption:{totals:costTotals,priceDate:'2026-10-23'},turns:[{...data.turns[0],consumption:costTotals,requests:[{...data.turns[0].requests[0],costUsd:0.003}]}],subagents:[{...data.subagents[0],consumption:{totals:{...costTotals,costUsd:0.02}}}]};
     const costHtml = chatMetricsMarkup(costData);
@@ -2184,9 +2295,38 @@ await vm.runInContext(`(async () => {
     assert.ok(!chatMetricsMarkup({...data,subagents:[]}).includes('子智能体（各自全会话）'),'leaf chats omit the entire child section');
     assert.ok(metricsAgentsMarkup(data).includes('<td>…</td>'),'metadata-only children show loading');
     assert.ok(!chatMetricsMarkup(data,'latest').includes('缺少输出起点') && html.includes('data-metrics-action="agent"'));
-    assert.ok(metricsTooltip(summary,data).includes('61/82') && metricsTooltip(summary,data).includes('86.2%'));
+    const tipMetrics={...summary,ttftMs:1000,firstVisibleMs:15700,durationMs:507400,toolWaitMs:73000,modelWaitMs:12300,generationElapsedMs:1600,modelMs:987654,recordedOutputTokens:3920,modelElapsedMs:100000,tokenSpeed:48.4};
+    const tipData={...data,latestRequest:{requestSpeed:135000/5090,tokenSpeed:48.4,cacheHitRate:0.9992,inputTokens:95320,outputTokens:63},turns:[{...data.turns[0],recentRequestSpeed:135000/5090,metrics:tipMetrics}]};
+    const tipChat={id:'first',turnId:'latest',executionStatus:'completed',working:false};
+    assert.equal(metricsTooltip(tipMetrics,tipData,tipChat),[
+      '本轮共耗时 8m27s · 总请求数 82',
+      '首字: 1s · 等模型: 12.3s · 生成: 1.6s · 工具: 1m13s',
+      '速度（本轮最近最多3次，含等待）: 26.5 t/s · 最近请求生成: 48.4 t/s',
+      '输出 63 · 输入 95,320 · 缓存命中率 99.92%',
+    ].join(String.fromCharCode(10)));
+    assert.ok(metricsTooltip(tipMetrics,{...tipData,latestRequest:{cacheHitRate:0}},tipChat).includes('缓存命中率 0.00%'));
+    assert.ok(metricsTooltip(tipMetrics,{...tipData,latestRequest:null},tipChat).includes('缓存命中率 —'));
+    assert.equal(chatPhase({...tipChat,generation:{turnId:'latest',previousPhase:'tool',previousMs:2100}},tipMetrics).text,'完成 [共 8m27s]');
+    assert.equal(chatPhase({...tipChat,generation:{turnId:'latest',previousPhase:'tool',previousMs:2100}},{...tipMetrics,durationMs:null}).text,'完成 [共 —]','missing total boundaries cannot reuse the final stage');
+    assert.equal(chatPhase({...tipChat,executionMs:507400},{...tipMetrics,durationMs:123000,completedTurnCount:0}).text,'完成 [共 8m27s]','completion uses final source duration while an in-progress metrics snapshot is stale');
+    assert.equal(chatPhase(tipChat,{...tipMetrics,durationMs:123000,completedTurnCount:0}).text,'完成 [共 —]','a stale in-progress duration cannot become the completed total');
     const briefTip=metricsTooltip(summary,{...data,complete:false,turns:[{status:'inProgress',metrics:summary,requests:[{responseId:'hidden-response-id'}]}]});
-    assert.equal(briefTip.split(String.fromCharCode(10)).length,6,'metrics tips keep the six requested lines');
+    assert.equal(briefTip.split(String.fromCharCode(10)).length,4,'status tips contain only the four requested lines');
+    assert.ok(!metricsTooltip({...tipMetrics,ttftMs:null,ttftEstimated:true},tipData,tipChat).includes('≈'),'first-visible fallback has no approximation prefix');
+    assert.equal(metricTotalDuration(17665),'18s');
+    assert.equal(metricTotalDuration(507400),'8m27s');
+    assert.equal(metricTotalDuration(null),'—');
+    assert.ok(metricsTooltip({...tipMetrics,validRequestCount:0,generationElapsedMs:10000,compactionMs:113431},tipData,tipChat).includes('生成: 10s · 工具: 1m13s · 压缩: 1m53.4s'),'display phases do not depend on valid speed samples');
+    assert.ok(!metricsTooltip(tipMetrics,tipData,tipChat).includes('压缩:'),'no compaction label without a known interval');
+    const clock=Date.now;
+    try {
+      Date.now=()=>20000;
+      const waitingChat={...tipChat,working:true,executionStatus:'inProgress',generation:{turnId:'latest',phase:'waiting',since:0}};
+      const waitingMetrics={...tipMetrics,modelWaitMs:1000,modelObservedAt:1000,modelActive:true,modelWaiting:true};
+      assert.ok(metricsTooltip(waitingMetrics,tipData,waitingChat).includes('等模型: 20s'),'next hover advances silent waiting without a new log event');
+      assert.ok(metricsTooltip({...waitingMetrics,modelWaitMs:2000,modelWaiting:false},tipData,waitingChat).includes('等模型: 2s'),'first output ends waiting even before completion');
+    } finally { Date.now=clock; }
+    assert.ok(!briefTip.includes('61/82')&&!briefTip.includes('86.2%'),'coverage stays in the summary page');
     for(const detail of ['工具等待','响应 ID','hidden-response-id','日志缺少','仅采用','记录不完整']) assert.ok(!briefTip.includes(detail));
     setLanguage('en');
     assert.ok(chatMetricsMarkup(data).includes('Conversation details'));
@@ -2194,7 +2334,7 @@ await vm.runInContext(`(async () => {
     setLanguage('zh');
     const pending = new Map(), calls = [];
     nativeInvoke = (command,args) => { calls.push({command,args}); return new Promise(resolve => pending.set(args.threadId,resolve)); };
-    chats = [{id:'first',executionMs:1000},{id:'second',executionMs:2000}];
+    chats = [{id:'first',turnId:'latest',executionMs:1000},{id:'second',turnId:'latest',executionMs:2000}];
     state.selectedChatId = 'first';
     const first = loadSelectedChatMetrics('first');
     state.selectedChatId = 'second';
@@ -2206,26 +2346,26 @@ await vm.runInContext(`(async () => {
     hoveredChatId = 'first';
     assert.ok(statusChatMarkup().includes('data-id="second"'),'hover does not change the selected metrics scope');
     assert.ok(statusChatMarkup().includes('1.8s·62t/s·93.40%'),'statusbar uses latest completed turn rather than totals');
-    assert.ok(statusChatMarkup().includes('当前轮次最新有效请求') && !statusChatMarkup().includes('首 token 均值'));
+    assert.ok(!statusChatMarkup().includes('点击打开汇总') && !statusChatMarkup().includes('首 token 均值'));
     for (const handler of handlers.get('pointerover')) await handler({target:{closest:selector => selector==='[data-chat]'?{dataset:{chat:'first'}}:null}});
     assert.equal(calls.length,2,'hover does not fetch metrics');
     const refreshed = loadSelectedChatMetrics('second');
     assert.equal(calls.length,3,'selecting again refreshes instead of keeping stale cached data');
     pending.get('second')(fixture('second')); await refreshed;
-    const withTurn = (id, turnId, speed = 90, status = 'completed') => ({...fixture(id),latestTurnId:turnId,turns:[{...fixture(id).turns[0],turnId,status,metrics:{...summary,tokenSpeed:speed,cacheHitRate:0.5,ttftMs:2200,ttftEstimated:status !== 'completed'}}]});
+    const withTurn = (id, turnId, speed = 90, status = 'completed') => ({...fixture(id),latestRequest:{...summary,requestSpeed:speed,tokenSpeed:speed,cacheHitRate:0.5},latestTurnId:turnId,turns:[{...fixture(id).turns[0],turnId,status,recentRequestSpeed:speed,metrics:{...summary,requestSpeed:speed,tokenSpeed:speed,cacheHitRate:0.5,ttftMs:2200,ttftEstimated:status !== 'completed'}}]});
     chats[1] = {...chats[1],working:true,executionStatus:'inProgress',turnId:'next'};
     const running = refreshSelectedChatMetrics();
     assert.equal(calls.length,4,'a new current turn replaces the preceding completed scope');
     assert.ok(!statusChatMarkup().includes('1.8s·62t/s·93.40%'),'a new turn never displays the preceding turn metrics');
     pending.get('second')(withTurn('second','next',60,'inProgress')); await running;
-    assert.ok(statusChatMarkup().includes('进行中') && statusChatMarkup().includes('估算首 token：'));
+    assert.ok(!statusChatMarkup().includes('处理中') && statusChatMarkup().includes('首字'));
     assert.ok(!statusChatMarkup().includes('仅采用最近一次有效、已结算请求'));
     chats[1] = {...chats[1],metricsRevision:'response-1'};
     const settled = refreshSelectedChatMetrics();
     assert.equal(calls.length,5,'a settled request refreshes the current turn');
     pending.get('second')(withTurn('second','next',90,'inProgress')); await settled;
     assert.ok(statusChatMarkup().includes('2.2s·90t/s·50.00%'));
-    assert.ok(statusChatMarkup().includes('90.0t/s') && statusChatMarkup().includes('50.00%'));
+    assert.ok(statusChatMarkup().includes('90.0 t/s') && statusChatMarkup().includes('50.00%'));
     chats[1] = {...chats[1],activityAt:10000};
     await refreshSelectedChatMetrics();
     assert.equal(calls.length,5,'tool activity and clock ticks do not reparse metrics without settlement');
@@ -2233,7 +2373,7 @@ await vm.runInContext(`(async () => {
     const interrupted = refreshSelectedChatMetrics();
     pending.get('second')(withTurn('second','next',95,'interrupted')); await interrupted;
     assert.equal(calls.length,6);
-    assert.ok(statusChatMarkup().includes('已中断') && statusChatMarkup().includes('95t/s'));
+    assert.ok(!statusChatMarkup().includes('中断') && statusChatMarkup().includes('95t/s'));
     chats[1] = {...chats[1],turnId:'completed-turn',activityAt:20000};
     chats[1] = {...chats[1],working:false,executionStatus:'completed',completedAt:2};
     const completed = refreshSelectedChatMetrics();
@@ -2243,7 +2383,7 @@ await vm.runInContext(`(async () => {
     assert.equal(calls.length,7,'duplicate completion notifications do not start more reads');
     pending.get('second')(withTurn('second','completed-turn')); await completed;
     assert.ok(statusChatMarkup().includes('2.2s·90t/s·50.00%'),'completion updates the statusbar');
-    assert.ok(statusChatMarkup().includes('90.0t/s') && statusChatMarkup().includes('50.00%'),'completion updates the tips from the same latest-turn data');
+    assert.ok(statusChatMarkup().includes('90.0 t/s') && statusChatMarkup().includes('50.00%'),'completion updates the tips from the same latest-turn data');
     const selecting = loadSelectedChatMetrics('second');
     chats[1] = {...chats[1],turnId:'after-pending',completedAt:3};
     const afterPending = refreshSelectedChatMetrics();
@@ -2313,7 +2453,7 @@ await vm.runInContext(`(async () => {
       assert.equal(metricCalls.length,6,'the newest settlement gets a fresh read after the older read');
       assert.equal(metricsScope(chatMetrics.get('second')).tokenSpeed,60,'obsolete settlement results do not replace the last valid snapshot');
       pending.get('second')(withTurn('second','live-activity',100,'inProgress')); await automatic;
-      assert.ok(statusChatMarkup().includes('100t/s') && statusChatMarkup().includes('100.0t/s'),'status and tips update together after settlement');
+      assert.ok(statusChatMarkup().includes('100t/s') && statusChatMarkup().includes('100.0 t/s'),'status and tips update together after settlement');
       isAuxiliaryWindow = true;
       chats[0] = {...chats[0],executionStatus:'completed',turnId:'auxiliary-turn',completedAt:7000};
       await savedRefresh();
@@ -2428,8 +2568,9 @@ await vm.runInContext(`(async () => {
       assert.equal(metricsView,null,'a late page cannot repopulate a closed detail window');
       nativeInvoke=oldInvoke;delete dialog.querySelector;
     }
-    assert.ok(!itemMenu({...savedChats[0],sourceArchived:true},{id:'project'},'global').includes('chat-metrics'),'archived menu has no metrics action');
-    assert.equal(itemMenu({...savedChats[0],sourceArchived:false},{id:'project'},'global').match(/data-menu-action="[^"]+"/g).at(-1), 'data-menu-action="chat-metrics"', 'details is the last ordinary chat menu action');
+    assert.ok(!itemMenu({...savedChats[0],sourceArchived:true},{id:'project'},'global').includes('chat-metrics'),'archived menu keeps its original metrics restriction');
+    const ordinaryMenu=itemMenu({...savedChats[0],sourceArchived:false},{id:'project'},'global');
+    assert.ok(ordinaryMenu.includes('>对话预览</button>')&&ordinaryMenu.includes('>对话详情</button>')&&(ordinaryMenu.match(/data-menu-action="chat-preview"/g)||[]).length===1&&(ordinaryMenu.match(/data-menu-action="chat-metrics"/g)||[]).length===1,'preview and details each appear once with their full labels');
     assert.ok(!JSON.stringify(configurationDocument()).includes('chatMetrics'),'metrics are not persisted in configuration');
     isAuxiliaryWindow=false;state.selectedChatId='';chatMetrics.clear();runningMetricsKeys.clear();
     chats=[
@@ -2439,109 +2580,105 @@ await vm.runInContext(`(async () => {
       {id:'done',title:'Completed chat',working:false,turnId:'d-turn',executionStatus:'completed'}
     ];
     const predictionConfig={model:'gpt-model',effort:null,serviceTier:null};
-    const activity=(turnId,phase='possible',at=Date.now())=>({turnId,phase,at,config:{...predictionConfig}});
-    const forecast=(data,speed)=>({...data,recentSpeed:{config:{...predictionConfig},tokenSpeed:speed,samples:3}});
+    const activity=(turnId,phase='waiting',at=Date.now())=>({turnId,phase,at,since:at,config:{...predictionConfig}});
+    const now=Date.now();
+    Date.now=()=>now;
+    const observedTurn=(data,output)=>({...data,turns:data.turns.map(turn=>({...turn,metrics:{...turn.metrics,recordedOutputTokens:output,modelElapsedMs:10000,modelObservedAt:now,modelActive:true}}))});
     chats[0].generation=activity('a-turn');chats[1].generation=activity('b-turn');
+    chats[2].generation=activity('w-turn','user');
     const totalCalls=[],totalPending=new Map();
     nativeInvoke=(command,args)=>{totalCalls.push(args);return new Promise(resolve=>totalPending.set(args.threadId,resolve));};
     const combined=refreshSelectedChatMetrics();
-    assert.deepEqual(totalCalls.map(args=>args.threadId),['a','b'],'only running main chats are read, even without a selected chat');
+    assert.deepEqual(totalCalls.map(args=>args.threadId),['a','b','waiting'],'active main chats are read, including pending questions for settled-request coverage');
     assert.ok(totalCalls.every(args=>args.latestOnly));
-    totalPending.get('a')(forecast({...withTurn('a','a-turn',62,'inProgress'),title:'FIRST USER MESSAGE'},62));
-    totalPending.get('b')(forecast(withTurn('b','b-turn',48,'inProgress'),48));await combined;
+    totalPending.get('a')(observedTurn({...withTurn('a','a-turn',25,'inProgress'),title:'FIRST USER MESSAGE'},250));
+    totalPending.get('b')(observedTurn(withTurn('b','b-turn',25,'inProgress'),250));
+    totalPending.get('waiting')(withTurn('waiting','w-turn',null,'inProgress'));await combined;
     const combinedMarkup=runningMetricsMarkup();
     const combinedTip=runningMetricsTipMarkup();
     state.selectedChatId='a';
     const settledChatMetrics=chatMetrics.get('a');
-    rememberChatMetrics(forecast(withTurn('a','a-turn',null,'inProgress'),58));
-    assert.ok(statusChatCurrentMarkup().includes('·58t/s·') && statusChatCurrentMarkup().includes('近期同配置请求估算速度'));
-    chats[0].generation.config.serviceTier='priority';
-    assert.ok(!statusChatCurrentMarkup().includes('58t/s'),'tier changes exclude the old forecast');
-    chats[0].generation.config.serviceTier=null;
-    rememberChatMetrics(forecast(settledChatMetrics,58));
-    assert.ok(statusChatCurrentMarkup().includes('·62t/s·') && !statusChatCurrentMarkup().includes('近期同配置请求估算速度'));
+    rememberChatMetrics({...withTurn('a','a-turn',null,'inProgress'),recentSpeed:{tokenSpeed:999}});
+    assert.ok(!statusChatCurrentMarkup().includes('999t/s'),'historical forecasts never substitute for a settled request');
     rememberChatMetrics(settledChatMetrics);
     state.selectedChatId='';
-    assert.ok(combinedMarkup.includes('Σ≈110t/s')&&combinedMarkup.includes('aria-describedby="running-metrics-tip"'));
-    assert.ok(combinedTip.includes('Actual renamed title<small class="running-metrics-model">[model]</small></span><span class="running-metrics-speed">62t/s</span>'));
-    assert.ok(!combinedTip.includes('≈'),'only the aggregate label retains the approximation sign');
-    assert.ok(combinedTip.includes('&lt;Second title&gt;<small')&&!combinedTip.includes('FIRST USER MESSAGE'),'tips use current chat titles, not metrics prompt titles');
+    assert.ok(combinedMarkup.includes('Σ(2) 50 t/s')&&combinedMarkup.includes('aria-describedby="running-metrics-tip"'));
+    assert.ok(combinedTip.includes('Actual renamed title</span><span class="running-metrics-speed">25.0t/s</span>'));
+    chats[0].waitingForInput=true;chats[0].generation.phase='output';
+    assert.ok(runningMetricsMarkup().includes('Σ(2) 50 t/s'),'pending async questions do not hide an active output request');
+    assert.equal(chatPhase(chats[0]).text,'输出中');
+    assert.equal(chatRegion(chats[0]),'waiting','the existing unanswered-question hint remains');
+    assert.equal(chatPhase({...chats[0],generation:{...chats[0].generation,phase:'waiting',previousPhase:'user',previousMs:2100}}).text,'请求模型 [待你回答 2.1s]');
+    chats[0].waitingForInput=false;chats[0].generation.phase='waiting';
+    assert.ok(combinedTip.includes('&lt;Second title&gt;</span>')&&!combinedTip.includes('FIRST USER MESSAGE'),'tips use current chat titles, not metrics prompt titles');
     assert.ok(!combinedTip.includes('Waiting question')&&!combinedTip.includes('Completed chat'));
-    assert.ok(!combinedTip.includes('2.2s')&&!combinedTip.includes('50%'),'aggregate tips contain chat names, models and speeds');
+    assert.ok(!combinedTip.includes('running-metrics-note')&&!combinedTip.includes('running-metrics-model')&&!combinedTip.includes('当前等待继续计时'),'aggregate tooltip shows only chat titles and speeds');
     {
       const previousSelector=document.querySelector,previousGet=document.getElementById;
-      const currentNode={innerHTML:''},totalNode={textContent:'Σ≈110t/s'},tipNode={innerHTML:combinedTip};
+      const currentNode={innerHTML:''},totalNode={textContent:'Σ(2) 50 t/s'},tipNode={innerHTML:combinedTip};
       const statusNode={querySelector:selector=>selector==='.status-chat-current'?currentNode:totalNode,set innerHTML(value){throw Error('the hovered aggregate node must survive status refresh');}};
       document.querySelector=selector=>selector==='.status-chat'?statusNode:previousSelector(selector);
       document.getElementById=id=>id==='running-metrics-tip'?tipNode:previousGet(id);
       try {
         state.selectedChatId='a';updateStatusChat();updateStatusChat();
         assert.ok(currentNode.innerHTML.includes('status-metrics'),'selected request rendering is updated separately');
-        chatMetrics.get('a').recentSpeed.tokenSpeed=63;updateStatusChat();
-        assert.equal(totalNode.textContent,'Σ≈111t/s','the existing hover/focus target updates its text without replacement');
-        chatMetrics.get('a').recentSpeed.tokenSpeed=62;
+        chatMetrics.get('a').turns[0].metrics.recordedOutputTokens=350;updateStatusChat();
+        assert.equal(totalNode.textContent,'Σ(2) 50 t/s','turn-average changes cannot replace the settled request');
+        chatMetrics.get('a').turns[0].recentRequestSpeed=35;updateStatusChat();
+        assert.equal(totalNode.textContent,'Σ(2) 60 t/s','a new settled value updates the existing hover/focus target');
+        chatMetrics.get('a').turns[0].recentRequestSpeed=25;
+        chatMetrics.get('a').turns[0].metrics.recordedOutputTokens=250;
       } finally {state.selectedChatId='';document.querySelector=previousSelector;document.getElementById=previousGet;}
     }
-    assert.ok(!combinedTip.includes('running-metrics-note'),'complete estimates need no extra explanatory row');
-    chats[0].generation.phase='waiting';assert.ok(runningMetricsMarkup().includes('Σ≈110t/s'),'tool waits retain the running chat forecast');
-    chats[1].generation.phase='waiting';assert.ok(runningMetricsMarkup().includes('Σ≈110t/s'),'waiting on multiple tools does not subtract generation capacity');
-    chats[0].working=false;assert.ok(runningMetricsMarkup().includes('Σ≈48t/s'),'termination uses the calibrated activity state');chats[0].working=true;
-    chats[0].generation=activity('a-turn','possible',Date.now()-30001);
-    assert.ok(runningMetricsMarkup().includes('Σ≈110t/s'),'silence does not expire a running chat forecast');
-    chats[1].generation=activity('b-turn');
-    const firstForecast=chatMetrics.get('a').recentSpeed;delete chatMetrics.get('a').recentSpeed;
-    assert.ok(runningMetricsMarkup().includes('Σ≈48t/s')&&runningMetricsTipMarkup().includes('1/2个运行中对话'),'missing samples remain unknown and partial estimates show coverage');
-    chatMetrics.get('a').recentSpeed=firstForecast;
-    chats[0].generation.phase='compacting';assert.ok(runningMetricsMarkup().includes('Σ≈48t/s'),'an explicitly known current compaction is excluded');
-    chats[0].generation.phase='running';assert.ok(runningMetricsMarkup().includes('Σ≈110t/s'),'a finished compaction restores the existing samples');
-    chats[0].generation.phase='compacting';chats[0].generation.turnId='older-turn';
-    assert.equal(runningMetricsEntries().length,2,'old compaction metadata cannot exclude a new turn');
-    chats[0].generation=activity('a-turn');
-    const secondForecast=chatMetrics.get('b').recentSpeed;
-    chatMetrics.get('a').recentSpeed={...firstForecast,tokenSpeed:0};chatMetrics.get('b').recentSpeed={...secondForecast,tokenSpeed:0};
-    assert.ok(runningMetricsMarkup().includes('Σ≈0t/s'),'a valid zero forecast remains visible');
-    chatMetrics.get('a').recentSpeed=firstForecast;chatMetrics.get('b').recentSpeed=secondForecast;
-    chats[0].generation=activity('a-turn');chats[0].generation.config.model='another';
-    assert.equal(runningMetricsEntries()[1].speed,null,'known model/config changes reject old samples');
-    chats[0].generation=activity('a-turn');
+    chats[0].generation.phase='tool';chats[1].generation.phase='tool';
+    assert.ok(runningMetricsMarkup().includes('Σ(2) 50 t/s'),'working tool stages retain model estimates');
+    chats[0].generation.phase='waiting';chats[1].generation.phase='waiting';
+    chatMetrics.get('a').turns[0].recentRequestSpeed=null;chatMetrics.get('b').turns[0].recentRequestSpeed=null;
+    assert.ok(runningMetricsMarkup().includes('Σ(2) —'),'active with unknown timing is unknown');
+    const previousRequest={...chats[0],generation:{...activity('a-turn','tool',now-8400),previousPhase:'waiting',previousMs:10300}};
+    assert.equal(chatPhase(previousRequest).text,'工具中 [请求模型 10.3s]');
+    assert.equal(chatPhase(previousRequest,null,now+60000).text,'工具中 [请求模型 10.3s]','previous-state text is not a running clock');
+    assert.equal(chatPhase({...chats[0],generation:activity('a-turn','thinking',now-5000)}).text,'思考中');
+    assert.equal(chatPhase({...chats[0],generation:activity('a-turn','output',now-1000)}).text,'输出中');
     assert.ok(renderStatusbar().includes('</footer><div id="running-metrics-tip"'),'the tooltip sits outside the clipped statusbar');
-    await refreshSelectedChatMetrics();assert.equal(totalCalls.length,2,'unchanged running requests reuse cached metrics');
+    await refreshSelectedChatMetrics();assert.equal(totalCalls.length,3,'unchanged active requests reuse cached metrics');
     chats[0]={...chats[0],metricsRevision:'new-response'};chats[1]={...chats[1],working:false};
     const newResponse=refreshSelectedChatMetrics();
-    totalPending.get('a')(forecast(withTurn('a','a-turn',76,'inProgress'),76));await newResponse;
-    assert.ok(runningMetricsMarkup().includes('Σ≈76t/s'),'finished chats leave the sum and settlements update it');
+    totalPending.get('a')(observedTurn(withTurn('a','a-turn',25,'inProgress'),250));await newResponse;
+    assert.ok(runningMetricsMarkup().includes('Σ(1) 25 t/s'),'settlements update this turn');
     chats[0]={...chats[0],turnId:'new-turn'};
     const incomplete=refreshSelectedChatMetrics();
-    assert.ok(!runningMetricsMarkup().includes('76t/s'),'a new turn cannot reuse the preceding turn speed');
-    totalPending.get('a')(withTurn('a','new-turn',null,'inProgress'));await incomplete;
-    assert.ok(runningMetricsMarkup().includes('Σ—'),'missing valid samples are never fabricated as zero');
+    assert.ok(!statusChatCurrentMarkup().includes('25t/s'),'a new turn cannot reuse the preceding turn speed in the selected-chat label');
+    const firstSettlement=withTurn('a','new-turn',null,'inProgress');firstSettlement.latestRequest=null;
+    totalPending.get('a')(firstSettlement);await incomplete;
+    assert.ok(runningMetricsMarkup().includes('Σ(1) —'),'running without a usable window is unknown');
     chats[0]={...chats[0],metricsRevision:'late-response'};
     const stopped=refreshSelectedChatMetrics();chats[0]={...chats[0],working:false};await refreshSelectedChatMetrics();
     totalPending.get('a')(withTurn('a','new-turn',999,'inProgress'));await stopped;
-    assert.ok(runningMetricsMarkup().includes('Σ0t/s'),'zero remains visible after all running chats stop');
-    assert.equal(runningMetricsTipMarkup(),'','late results cannot restore a stopped chat to the tooltip');
-    assert.ok(statusChatMarkup().includes('Σ0t/s'),'zero remains visible without a selected chat');
+    assert.ok(runningMetricsMarkup().includes('Σ(0) 0 t/s'),'zero remains visible after all running chats stop');
+    assert.ok(!runningMetricsTipMarkup().includes('Actual renamed title'),'late results cannot restore a stopped chat to the tooltip');
+    assert.ok(statusChatMarkup().includes('Σ(0) 0 t/s'),'zero remains visible without a selected chat');
   } finally {
     chats = savedChats; state.selectedChatId = savedSelected; hoveredChatId = savedHover;
     nativeInvoke = savedInvoke; document.getElementById = savedGet;
-    isMetricsWindow = savedMetricsWindow; isAuxiliaryWindow = savedAuxiliaryWindow;
+    isMetricsWindow = savedMetricsWindow; isAuxiliaryWindow = savedAuxiliaryWindow; Date.now=savedNow;
     chatMetrics.clear(); metricsPending.clear(); runningMetricsKeys.clear(); metricsRefreshKey = ''; metricsView = null; setLanguage('zh');
   }
 })()`,context);
 await vm.runInContext(`(async()=>{
   const savedState={...state},savedChats=chats,savedInvoke=nativeInvoke,savedLoad=loadNativeSnapshot,savedLoaded=nativeLoaded,savedLoadMetrics=loadSelectedChatMetrics,savedSuppress=suppressChatOpen;
   const now=Date.now(), base={...chats[0],folder:'',starred:false,reasons:[],sourceArchived:false,working:false,waitingForInput:false,codexUnread:false,error:false,errorSeen:false,diagnostic:null,localDiagnostic:null,errorReadKey:''};
-  const readOld={...base,id:'sort-read-old',title:'Zulu',lastUserMessageAt:now-20000,activityAt:now,regionEnteredAt:now};
-  const readNew={...base,id:'sort-read-new',title:'Alpha',lastUserMessageAt:now-10000,activityAt:now-10000,regionEnteredAt:1};
+  const readOld={...base,id:'sort-read-old',title:'Zulu',lastUserMessageAt:now-20000,openedAt:now-20000,activityAt:now};
+  const readNew={...base,id:'sort-read-new',title:'Alpha',lastUserMessageAt:now-10000,openedAt:now-10000,activityAt:now-10000};
   const issue={kind:'network',severity:'error',at:now-100,source:'test',message:'connection failed'};
   const failure={...base,id:'sort-error',title:'Failure',turnId:'turn-1',executionStatus:'failed',diagnostic:issue,error:true,activityAt:now,lastUserMessageAt:now-15000};
-  const seen={...failure,id:'sort-seen',title:'Bravo',errorSeen:true,lastUserMessageAt:now-12000};
+  const seen={...failure,id:'sort-seen',title:'Bravo',errorSeen:true,lastUserMessageAt:now-12000,openedAt:now-12000};
   const waiting={...base,id:'sort-waiting',waitingForInput:true},unread={...base,id:'sort-unread',codexUnread:true},working={...base,id:'sort-working',working:true};
   try {
     state.nameSort='off';
-    assert.deepEqual(activityOrder([readOld,readNew]).map(c=>c.id),[readNew.id,readOld.id],'read chats use displayed conversation time rather than acknowledgement or activity time');
+    assert.deepEqual(regionOrder([readOld,readNew]).map(c=>c.id),[readNew.id,readOld.id],'read chats use the confirmation time rather than later activity');
     chats=[readOld,readNew,seen,failure,waiting,unread,working];
-    assert.deepEqual(activityOrder(chats).map(c=>c.id),[failure.id,waiting.id,unread.id,working.id,readNew.id,seen.id,readOld.id],'unread errors precede questions and read errors sort by conversation time');
+    assert.deepEqual(regionOrder(chats).map(c=>c.id),[waiting.id,failure.id,unread.id,working.id,readNew.id,seen.id,readOld.id],'waiting precedes unacknowledged errors and read errors sort by confirmation time');
     assert.equal(chatRegion(seen),'read');assert.ok(chatWorkStatus(seen).includes('diagnostic-icon'));
     let counts=recentStatusButtons(chats);assert.ok(counts.includes('aria-label="出错 1"')&&counts.includes('aria-label="已读 3"'));
     nativeLoaded=true;nativeInvoke=async()=>{};loadNativeSnapshot=async()=>{};
@@ -2608,52 +2745,62 @@ await vm.runInContext(`(async()=>{
     const config={version:1,data:{[FOLDERS_KEY]:JSON.stringify({chats:{[seen.id]:{folder:'',errorReadKey:acknowledged.errorReadKey}}})}};
     assert.doesNotThrow(()=>validateConfiguration(config));
     assert.throws(()=>validateConfiguration({version:1,data:{[FOLDERS_KEY]:JSON.stringify({chats:{bad:{folder:'',errorReadKey:42}}})}}),'invalid error acknowledgement keys are rejected');
-    state.nameSort='asc';assert.deepEqual(activityOrder([seen,readNew,{...readOld,error:false,localDiagnostic:null}]).map(c=>c.id),[readNew.id,seen.id,readOld.id],'name sorting remains available within state groups');
+    state.nameSort='asc';assert.deepEqual(activityOrder([seen,readNew,{...readOld,error:false,localDiagnostic:null}]).map(c=>c.id),[readNew.id,seen.id,readOld.id],'legacy chat name sorting is ignored');
   } finally {
     chats=savedChats;Object.assign(state,savedState);nativeInvoke=savedInvoke;loadNativeSnapshot=savedLoad;nativeLoaded=savedLoaded;loadSelectedChatMetrics=savedLoadMetrics;suppressChatOpen=savedSuppress;render();
   }
 })()`,context);
 vm.runInContext(`{
-  const savedState={...state}, savedChats=chats, savedProjects=projects, savedNow=Date.now, savedHidden=document.hidden;
-  let now=1800000000000;
-  const day=86400000;
-  Date.now=()=>now;
+  const savedState={...state},savedChats=chats,savedNow=Date.now;
+  let now=new Date(2026,10,29,12).getTime();Date.now=()=>now;
+  const dated=(id,day,extra={})=>({...savedChats[0],id,title:id,timelineAt:new Date(2026,10,day,23).getTime(),sourceArchived:false,reasons:[],...extra});
+  try{
+    chats=[dated('day-27',27),dated('day-28',28),dated('day-29',29),dated('day-30',30),dated('far-future',40),dated('manual-future',40),dated('excluded-future',40),dated('archived-future',40,{sourceArchived:true})];
+    state.recentIncludedChatIds=new Set(['manual-future','excluded-future','archived-future']);state.recentExcludedChatIds=new Set(['excluded-future']);
+    state.chatDays=3;assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['day-27','day-28','day-29','manual-future'],'3 D excludes tomorrow and farther dates, while explicit manual inclusion keeps its exception');
+    state.chatDays=1;assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['day-29','manual-future'],'1 D admits the whole current day but not a future calendar day');
+    state.chatDays=0;assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['day-27','day-28','day-29','day-30','far-future','manual-future'],'0 includes all eligible dates and keeps archive/exclusion priority');
+    now=new Date(2026,10,28,12).getTime();state.chatDays=3;assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['day-27','day-28','manual-future'],'clock rollback removes automatic dates now ahead of today');
+  }finally{chats=savedChats;Object.assign(state,savedState);Date.now=savedNow;}
+}`,context);
+vm.runInContext(`{
+  const savedState={...state}, savedChats=chats, savedProjects=projects, savedDate=Date, savedHidden=document.hidden,savedCalendar=calendarDay;
+  let now=new Date(2026,10,29,12).getTime();
+  globalThis.Date=class extends savedDate {constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}};
+  const at=(day,hour=0,minute=0,second=0,ms=0)=>new Date(2026,10,day,hour,minute,second,ms).getTime();
   const chat=(id,projectId,at)=>({...savedChats[0],id,title:id,projectId,timelineAt:at,activityAt:at,working:false,waitingForInput:false,codexUnread:false,sourceArchived:false,reasons:[],folder:'',error:false,diagnostic:null,localDiagnostic:null});
-  const rendered=()=>document.getElementById('app').innerHTML.split('<section class="project-recent-panel')[1].split('</section>')[0];
-  const timer=()=>timeouts.findLast(item=>item.callback.name==='refreshRecentWindow');
+  const rendered=()=>document.getElementById('app').innerHTML;
+  const timer=()=>timeouts[calendarDateTimer-1];
   try {
     projects=['A','B','C','D','E'].map(id=>({...savedProjects[1],id,name:id,folder:'',folders:[]}));
-    chats=[chat('idle-a','A',now-day+10),chat('idle-b','B',now-day+20),chat('idle-c','C',now-day-100),chat('idle-d','D',now-day-200),chat('idle-excluded','D',now)];
+    chats=[chat('idle-a','A',at(27)),chat('idle-b','B',at(28,23)),chat('idle-c','C',at(27)),chat('idle-d','D',at(26,23,59)),chat('idle-excluded','D',now)];
     chats[1].diagnostic={kind:'network',severity:'error'};
-    Object.assign(state,{settingsOpen:false,chatDays:1,recentProjectSort:'custom',recentChatSort:'name-asc',recentProjectOrder:[],recentProjectFilter:null,recentQuery:'',recentStatus:'all',recentIncludedChatIds:new Set(['idle-c','idle-excluded']),recentExcludedChatIds:new Set(['idle-excluded'])});
+    Object.assign(state,{settingsOpen:false,recentProjectMode:'groups',recentProjectColumnVisible:false,chatDays:3,recentProjectSort:'custom',recentChatSort:'status-asc',recentProjectOrder:[],recentExcludedProjectIds:[],recentQuery:'',recentStatus:'all',recentIncludedChatIds:new Set(['idle-c','idle-excluded']),recentExcludedChatIds:new Set(['idle-excluded'])});
     document.hidden=false;
+    clearTimeout(calendarDateTimer);calendarDateTimer=0;calendarDay=null;
+    assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-a','idle-b','idle-c'],'3 D includes Nov27 midnight but excludes Nov26 evening even before 72 elapsed hours');
     render();
     assert.deepEqual(state.recentProjectOrder,['A','B','C'],'only time/manual candidates enter the order');
-    assert.equal(timer().milliseconds,11,'inclusive boundary expires one millisecond after the window');
-    assert.equal((rendered().match(/dynamic-project-separator/g)||[]).length,2);
+    assert.equal(timer().milliseconds,at(30,0,0,0,20)-now,'one existing calendar timer targets local midnight, not the activity hour');
+    assert.equal((rendered().match(/data-recent-project-group=/g)||[]).length,3);
     assert.ok(rendered().includes('aria-label="出错 1"'));
-    now+=10;timer().callback();
-    assert.ok(rendered().includes('data-chat="idle-a"'),'exact cutoff remains included');
-    assert.equal(timer().milliseconds,1,'an early callback rearms to the actual boundary');
-    now++;timer().callback();
-    assert.ok(!rendered().includes('data-chat="idle-a"'),'idle expiry removes the rendered row without any source event');
+    chats[0].codexUnread=true;state.selectedChatId='idle-a';render(true);rememberRecentRead(chats[0]);chats[0].codexUnread=false;render(true);assert.ok(recentReadHolds.has('idle-a'),'fixture has an active point-read position hold');
+    now=at(29,23,59,59,999);refreshRecentWindow();assert.ok(rendered().includes('data-chat="idle-a"'),'Nov27 remains through the last instant of Nov29');
+    now=at(30,0,0,0,20);timer().callback();
+    assert.ok(!rendered().includes('data-chat="idle-a"')&&!recentReadHolds.has('idle-a'),'midnight removes an out-of-range row and its read hold without new activity');
     assert.ok(rendered().includes('aria-label="全部 2"'));
-    assert.equal((rendered().match(/dynamic-project-separator/g)||[]).length,1);
-    now+=10;timer().callback();
-    assert.ok(!rendered().includes('data-chat="idle-b"'));
-    assert.ok(rendered().includes('aria-label="出错 0"'),'idle expiry also updates error counts');
-    assert.ok(rendered().includes('data-chat="idle-c"'),'manual inclusion survives expiry');
-    assert.ok(rendered().includes('aria-label="全部 1"'));
-    assert.equal((rendered().match(/dynamic-project-separator/g)||[]).length,0);
+    assert.equal((rendered().match(/data-recent-project-group=/g)||[]).length,2);
+    assert.ok(rendered().includes('data-chat="idle-b"')&&rendered().includes('data-chat="idle-c"'),'Nov28 stays automatic and manually included Nov27 survives midnight');
+    assert.ok(rendered().includes('aria-label="出错 1"'),'remaining state counts stay real');
     assert.deepEqual(state.recentProjectOrder,['A','B','C'],'temporarily absent projects keep their slots');
     chats[0].timelineAt=chats[1].timelineAt=now;render();
     assert.deepEqual(projectRecentChats().map(c=>c.projectId),['A','B','C'],'B returns to its original relative position');
-    state.recentProjectFilter=[];state.recentQuery='no match';state.recentStatus='working';
+    state.recentExcludedProjectIds=['A','B','C'];state.recentQuery='no match';state.recentStatus='working';
     chats.push(chat('idle-e','E',now));render();
     assert.deepEqual(state.recentProjectOrder,['A','B','C','E'],'filters cannot hide a first candidate from the order');
     chats[3].timelineAt=now;render();
     assert.deepEqual(state.recentProjectOrder,['A','B','C','E','D'],'E enters before directory-only D');
-    state.recentProjectFilter=null;state.recentQuery='';state.recentStatus='all';render();
+    state.recentExcludedProjectIds=[];state.recentQuery='';state.recentStatus='all';render();
     assert.deepEqual(projectRecentChats().map(c=>c.projectId),['A','B','C','E','D']);
     const persisted=JSON.parse(localStorage.getItem(PREFERENCES_KEY));
     assert.deepEqual(persisted.recentProjectOrder,state.recentProjectOrder);
@@ -2661,34 +2808,27 @@ vm.runInContext(`{
     const legacy=['B','D','A','C'];state.recentProjectOrder=[...legacy];render();
     assert.deepEqual(state.recentProjectOrder,[...legacy,'E'],'legacy slots remain intact because prior visits cannot be distinguished from old prefill');
     state.recentProjectOrder=persisted.recentProjectOrder;
-    setChatDays(0);render();
-    assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-c'],'0 Days retains manual inclusion, with exclusion taking precedence');
-    assert.equal(recentExpiryTimer,0);
-    setChatDays(1);render();
-    chats[3].timelineAt=now-day+5;render();
-    const obsolete=timer();chats[3].timelineAt=now;render();
-    now+=6;obsolete.callback();
-    assert.ok(rendered().includes('data-chat="idle-d"'),'new activity replaces an earlier expiry');
-    chats[3].timelineAt=now-day+1;render();
+    state.chatDays=0;render();
+    assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-a','idle-b','idle-c','idle-d','idle-e'],'0 includes all dates with exclusion taking precedence');
+    state.chatDays=1;render();
+    chats[0].timelineAt=at(29,23,59,59,999);chats[3].timelineAt=at(28);chats[4].sourceArchived=true;render();
+    assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-b','idle-c','idle-e'],'1 D contains today plus manual entries, not late yesterday');
+    chats[2].sourceArchived=true;render();assert.ok(!projectRecentBaseChats().some(c=>c.id==='idle-c'),'archive excludes even an always-included entry');chats[2].sourceArchived=false;
+    now=at(30,23,59);render();
     document.hidden=true;dispatch('visibilitychange',{});
-    assert.equal(recentExpiryTimer,0,'hidden panes stop the expiry timer');
-    now+=3;document.hidden=false;dispatch('visibilitychange',{});
-    assert.ok(!rendered().includes('data-chat="idle-d"'),'showing the pane reconciles expired in-memory candidates immediately');
-    chats[1].timelineAt=now-day+1;render();const beforeBlocked=rendered();
-    now+=3;draggedRecentProject='A';timer().callback();
-    assert.equal(rendered(),beforeBlocked,'expiry does not destroy an active drag');
-    assert.equal(timer().milliseconds,250);
-    draggedRecentProject=null;timer().callback();
-    assert.ok(!rendered().includes('data-chat="idle-b"'));
-    now+=5*day;timer().callback();
-    assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-c'],'a callback delayed by sleep rechecks wall time');
+    now=at(31,0,5);document.hidden=false;dispatch('visibilitychange',{});
+    assert.ok(!rendered().includes('data-chat="idle-b"')&&rendered().includes('data-chat="idle-c"'),'showing after a hidden or sleeping midnight immediately reconciles natural days');
     assert.ok(rendered().includes('aria-label="全部 1"'));
-    setChatDays(365);chats[1].timelineAt=now;render();
-    assert.equal(timer().milliseconds,2147483647,'long windows stay within the browser timeout range');
+    chats[0].timelineAt=now;render();const beforeBlocked=rendered();now=at(32);draggedRecentProject='A';refreshRecentWindow();assert.equal(rendered(),beforeBlocked,'focus reconciliation keeps an active drag attached');draggedRecentProject=null;refreshRecentWindow();assert.ok(!rendered().includes('data-chat="idle-a"'),'reconciliation after dragging uses the current natural day');
+    state.chatDays=365;chats[1].timelineAt=now;render();
+    assert.ok(timer().milliseconds<=86400020,'a long D range still uses only the next midnight boundary');
+    assert.ok(!timeouts.some(item=>item.callback.name==='refreshRecentWindow'),'D no longer schedules per-row expiry or retry polling');
     state.recentProjectSort='asc';render();
-    assert.deepEqual(state.recentProjectOrder,persisted.recentProjectOrder,'name sorting never rewrites stable project ranks');
+    assert.deepEqual(state.recentProjectOrder,persisted.recentProjectOrder,'legacy name mode never overwrites an existing custom project sequence');
+    assert.equal(state.recentProjectSort,'custom');
+    render();assert.deepEqual(state.recentProjectOrder,persisted.recentProjectOrder,'later refreshes retain the migrated manual sequence');
   } finally {
-    chats=savedChats;projects=savedProjects;Object.assign(state,savedState);Date.now=savedNow;document.hidden=savedHidden;draggedRecentProject=null;render();
+    chats=savedChats;projects=savedProjects;Object.assign(state,savedState);globalThis.Date=savedDate;document.hidden=savedHidden;draggedRecentProject=null;clearTimeout(calendarDateTimer);calendarDateTimer=0;calendarDay=savedCalendar;render();
   }
 }`,context);
 {
@@ -2697,5 +2837,345 @@ vm.runInContext(`{
   vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentProjectOrder)',reloaded)),['A','B','C','E','D'],'observed project order survives restart');
 }
-console.log('Frontend checks passed: source refresh, previews, folders, config, metrics windows, quota tips, scope, async selection, subagent navigation, locale, resizing, idle expiry and stable project order.');
+vm.runInContext(`{
+  const savedChats=chats,savedSelected=state.selectedChatId,savedMetrics=new Map(chatMetrics);
+  try {
+    const id='same-turn-regression',turnId='01a21ca7-6d7f-7f30-9985-c5208bc85d4e';
+    chats=[{id,title:'Earlier completed turn',turnId,working:false,executionStatus:'completed',executionMs:17665}];
+    state.selectedChatId=id;
+    const turn={turnId,status:'completed',recentRequestSpeed:10.3,metrics:{durationMs:17665,completedTurnCount:1,ttftMs:4264,firstVisibleMs:4264,requestSpeed:10.3,toolWaitMs:1000}};
+    rememberChatMetrics({threadId:id,latestTurnId:turnId,turns:[turn],latestRequest:{requestSpeed:10.3,cacheHitRate:95104/95320}});
+    assert.ok(statusChatCurrentMarkup().includes('4.3s·10t/s·99.77%'));
+    rememberChatMetrics({threadId:id,latestTurnId:'later-turn',turns:[{turnId:'later-turn',status:'completed',metrics:{durationMs:9999,completedTurnCount:1,ttftMs:9900}}],latestRequest:{requestSpeed:180,cacheHitRate:0.5}});
+    const markup=statusChatCurrentMarkup();
+    assert.ok(markup.includes('[18s]</span>'),'the displayed duration still belongs to the earlier turn');
+    assert.ok(markup.includes('4.3s·10t/s·99.77%'),'a later snapshot cannot erase the displayed turn metrics or borrow its request');
+    assert.ok(markup.includes('缓存命中率 99.77%'),'tooltip uses that same turn request');
+  } finally {chats=savedChats;state.selectedChatId=savedSelected;chatMetrics.clear();for(const [id,data]of savedMetrics)chatMetrics.set(id,data);}
+}`,context);
+await vm.runInContext(`(async()=>{
+  const savedChats=chats,savedSelected=state.selectedChatId,savedInvoke=nativeInvoke,savedMetrics=new Map(chatMetrics);
+  try {
+    const id='cold-turn-scope';chats=[{id,title:id,turnId:'earlier',working:false,executionStatus:'completed',executionMs:17665}];state.selectedChatId=id;chatMetrics.delete(id);
+    const earlier={turnId:'earlier',status:'completed',recentRequestSpeed:10.3177,metrics:{durationMs:17665,completedTurnCount:1,requestCount:3,ttftMs:4264},latestRequest:{requestSpeed:10.3177,inputTokens:95320,outputTokens:63,cacheHitRate:95104/95320}};
+    const later={threadId:id,latestTurnId:'later',turns:[{turnId:'later',metrics:{durationMs:9999,ttftMs:9000},latestRequest:{requestSpeed:180,cacheHitRate:0.5}}],latestRequest:{requestSpeed:180,cacheHitRate:0.5}};
+    nativeInvoke=async(command,args)=>{assert.equal(command,'get_chat_metrics');assert.equal(args.turnId,'earlier');assert.equal(args.latestOnly,true);return {...later,turns:[...later.turns,earlier]};};
+    await loadSelectedChatMetrics(id,true);
+    assert.ok(statusChatCurrentMarkup().includes('4.3s·10t/s·99.77%'),'a cold status read requests the displayed turn even when the log has later turns');
+    const tip=metricsTooltip(earlier.metrics,chatMetrics.get(id),chats[0]);
+    assert.ok(tip.includes('总请求数 3'));
+    assert.ok(tip.includes('输出 63 · 输入 95,320 · 缓存命中率 99.77%'));
+    for(let i=0;i<40;i++)rememberChatMetrics({...later,latestTurnId:'later-'+i,turns:[{...later.turns[0],turnId:'later-'+i}]});
+    assert.ok(chatMetrics.get(id).turns.length<=32,'the per-chat cache stays bounded');
+    assert.ok(statusChatCurrentMarkup().includes('4.3s·10t/s·99.77%'),'the displayed older turn stays pinned when the cache fills');
+    chatMetrics.delete(id);rememberChatMetrics(later);
+    assert.ok(statusChatCurrentMarkup().includes('—·—·—')&&!statusChatCurrentMarkup().includes('180t/s'),'a genuinely missing turn never borrows the latest request');
+  } finally {chats=savedChats;state.selectedChatId=savedSelected;nativeInvoke=savedInvoke;chatMetrics.clear();for(const [id,data]of savedMetrics)chatMetrics.set(id,data);}
+})()`,context);
+vm.runInContext(`{
+  const savedChats=chats,savedSelected=state.selectedChatId,savedMetrics=new Map(chatMetrics);
+  try {
+    const id='metadata-scope',turnId='displayed-turn';
+    const latest={requestSpeed:135000/5090,tokenSpeed:134000/3364,inputTokens:113539,outputTokens:135,cacheHitRate:110208/113539};
+    const metrics={recordedOutputTokens:14664,modelElapsedMs:345454,requestSpeed:46.84609855442856,tokenSpeed:54.90165162205842,requestCount:31,durationMs:411000,ttftMs:25160};
+    const data={threadId:id,latestTurnId:turnId,latestRequest:latest,turns:[{turnId,status:'inProgress',metrics,recentRequestSpeed:135000/5090,latestRequest:latest}]};
+    chats=[{id,title:'Sample request',turnId,working:true,executionStatus:'inProgress',generation:{turnId,phase:'waiting'}}];
+    state.selectedChatId=id;chatMetrics.clear();rememberChatMetrics(data);
+    assert.ok(statusChatCurrentMarkup().includes('27t/s·97.07%'));
+    assert.ok(runningMetricsMarkup().includes('Σ(1) 27 t/s'));
+    assert.ok(runningMetricsTipMarkup().includes('26.5t/s'));
+    assert.ok(metricsTooltip(metrics,chatMetrics.get(id),chats[0]).includes('26.5 t/s · 最近请求生成: 39.8 t/s'));
+    assert.ok(metricsSelectionMarkup(data,turnId).includes('42.4t/s'),'explicit turn-average detail statistics retain their scope');
+    const other={id:'other-active',title:'Second request',turnId:'other-turn',working:true,generation:{turnId:'other-turn',phase:'thinking'}};
+    chats.push(other);rememberChatMetrics({threadId:other.id,latestTurnId:other.turnId,turns:[{turnId:other.turnId,recentRequestSpeed:12.34,metrics:{requestSpeed:999},latestRequest:{requestSpeed:12.34}}]});
+    assert.ok(runningMetricsMarkup().includes('Σ(2) 39 t/s'));
+    assert.ok(runningMetricsTipMarkup().includes('26.5t/s')&&runningMetricsTipMarkup().includes('12.3t/s'));
+    chats[0].generation.phase='tool';assert.ok(runningMetricsMarkup().includes('Σ(2) 39 t/s'));assert.ok(statusChatCurrentMarkup().includes('27t/s'));
+    chats[0].generation.phase='waiting';assert.ok(runningMetricsMarkup().includes('Σ(2) 39 t/s'));
+    chats[0].turnId=null;chats[0].generation=null;
+    const transition=statusChatCurrentData();
+    assert.equal(transition.values,'—·—·—','a new active message without a turn ID cannot inherit old first-token/cache values');
+    assert.equal(transition.turnId,'','the action target cannot retain the old turn ID');
+    assert.ok(transition.tooltip.includes('速度（本轮最近最多3次，含等待）: — · 最近请求生成: —'));
+    assert.ok(transition.tooltip.includes('输出 — · 输入 — · 缓存命中率 —'));
+    assert.ok(statusChatCurrentMarkup().includes('data-metrics-action="open"'),'the summary entry remains available');
+    assert.ok(runningMetricsMarkup().includes('Σ(2) 12 t/s'),'the ID-less transition contributes zero');
+    chats[0].turnId='next-turn';chats[0].generation={turnId:'next-turn',phase:'waiting'};
+    assert.ok(statusChatCurrentMarkup().includes('—·—·—'));assert.ok(runningMetricsMarkup().includes('Σ(2) 12 t/s'));
+    assert.ok(runningMetricsTipMarkup().includes('Sample request</span><span class="running-metrics-speed">—</span>'),'pending first settlement has the same unknown single speed in the breakdown');
+    rememberChatMetrics({threadId:id,latestTurnId:'next-turn',turns:[{turnId:'next-turn',recentRequestSpeed:50,metrics:{ttftMs:1000},latestRequest:{requestSpeed:50,tokenSpeed:60,inputTokens:100,outputTokens:50,cacheHitRate:0.9}}]});
+    assert.equal(statusChatCurrentData().values,'1.0s·50t/s·90.00%','new-turn settlement restores only the new turn metrics');
+  } finally {chats=savedChats;state.selectedChatId=savedSelected;chatMetrics.clear();for(const [id,data]of savedMetrics)chatMetrics.set(id,data);}
+}`,context);
+vm.runInContext(`{
+  const savedChats=chats,savedSelected=state.selectedChatId,savedMetrics=new Map(chatMetrics);
+  try {
+    const id='01a22156-d21f-71b2-9551-8b0167acec1d',turnId='01a221c1-896f-7111-a637-f346766ddb70';
+    const recent=5287000/137874;
+    chats=[{id,title:'Sleep sample',turnId,working:true,executionStatus:'inProgress',generation:{turnId,phase:'tool'}}];
+    state.selectedChatId=id;chatMetrics.clear();
+    rememberChatMetrics({threadId:id,latestTurnId:turnId,recentSpeed:{tokenSpeed:999},latestRequest:{requestSpeed:43.46338960689942},turns:[{turnId,recentRequestSpeed:recent,metrics:{requestSpeed:777},latestRequest:{requestSpeed:43.46338960689942}}]});
+    assert.ok(statusChatCurrentMarkup().includes('38t/s'));
+    assert.ok(runningMetricsMarkup().includes('Σ(1) 38 t/s'));
+    assert.ok(runningMetricsTipMarkup().includes('38.3t/s'));
+    assert.ok(!statusChatCurrentMarkup().includes('43t/s'),'last request is not the weighted window');
+    chats[0].generation.phase='waiting';assert.ok(runningMetricsMarkup().includes('Σ(1) 38 t/s'),'tool return without settlement does not jump');
+    chats[0].waitingForInput=true;chats[0].generation.phase='output';assert.ok(runningMetricsMarkup().includes('Σ(1) 38 t/s'));
+    chats[0].generation.phase='user';assert.ok(runningMetricsMarkup().includes('Σ(0) 0 t/s'));
+    chats[0].working=false;chats[0].executionStatus='completed';
+    assert.ok(statusChatCurrentMarkup().includes('38t/s'));assert.ok(runningMetricsMarkup().includes('Σ(0) 0 t/s'));
+    chats[0].working=true;chats[0].executionStatus='inProgress';chats[0].turnId=null;chats[0].generation=null;
+    assert.equal(statusChatCurrentData().values,'—·—·—');assert.ok(runningMetricsMarkup().includes('Σ(1) —'));
+  } finally {chats=savedChats;state.selectedChatId=savedSelected;chatMetrics.clear();for(const [id,data]of savedMetrics)chatMetrics.set(id,data);}
+}`,context);
+await vm.runInContext(`(async () => {
+  const saved={projects,chats,folderPreferences,nativeInvoke,open:state.openFolders,locals:state.localProjectFolders,sort:state.projectNameSort,selected:state.selectedProjectIds};
+  try {
+    nativeInvoke=null;chats=[];folderPreferences={};state.selectedProjectIds=new Set();state.projectNameSort='off';
+    endDrag();
+    const folderHeader={dataset:{dragFolder:'ReviewProbe'},attrs:{},classList:{add(){},remove(){}},setAttribute(name,value){this.attrs[name]=value;},closest(selector){
+      if(selector.includes('.project-structure .folder-row[data-drag-folder]')||selector === '.project-structure .folder-row')return this;
+      if(selector === '.project-structure .folder-row[draggable="true"][data-drag-folder]'&&this.attrs.draggable==='true')return this;
+      return null;
+    }};
+    const firstTimer=timeouts.length;
+    dispatch('pointerdown',{target:folderHeader,button:0,clientX:20,clientY:20});
+    for(const timer of timeouts.slice(firstTimer))if(timer.milliseconds===DRAG_HOLD_MS&&!timer.cancelled)timer.callback();
+    let folderDragPrevented=false;
+    dispatch('dragstart',{target:folderHeader,dataTransfer:{setData(){}},preventDefault(){folderDragPrevented=true;}});
+    assert.equal(folderDragPrevented,true,'native folder dragstart is explicitly rejected');
+    assert.equal(draggedFolder,null,'holding a Projects folder header must never arm folder dragging');
+    assert.equal(press,null,'folder headers are not pointer drag sources');
+    assert.equal(folderHeader.attrs.draggable,undefined,'hold must not write draggable back onto a folder');
+    assert.ok(!('dragCollapse' in document.documentElement.dataset),'folder header hold never collapses the tree');
+    state.localProjectFolders=new Set(['F','F/Child','G']);state.openFolders=new Set(['F',AUTO_PROJECT_FOLDER_KEY]);
+    projects=['a','b','c'].map(id=>({...saved.projects[0],id,name:id,synthetic:false,folders:['F'],folder:'F'}));
+    projects.push({...projects[0],id:'u',name:'u',folder:'',folders:[]},{...projects[0],id:'v',name:'v',folder:'',folders:[]});
+    const members=folder=>projects.filter(p=>projectFolders(p).includes(folder)||!folder&&!projectFolders(p).length);
+    const ids=folder=>sortProjects(members(folder),folder).map(p=>p.id);
+    const row=(id,folder='F')=>({dataset:{project:id,projectFolder:folder},classList:{add(){},remove(){}},getBoundingClientRect(){return {top:100,bottom:140};},closest(selector){return selector === ".project-structure .project-row[draggable='true']" || selector === '.project-structure .project-row' ? this : null;}});
+    const event=(target,y=110)=>({target,clientY:y,preventDefault(){},dataTransfer:{setData(){}}});
+    const open=JSON.stringify([...state.openFolders]);
+    assert.ok(beginDrag(event(row('c'))));
+    assert.ok(!('dragCollapse' in document.documentElement.dataset),'Projects drag never hides folders');
+    const before=projectRowDropTarget(event(row('a')));assert.equal(before.mode,'before');
+    updateDragHover(event(row('a')));assert.equal(JSON.stringify([...state.openFolders]),open);
+    await performDrop(event(row('a')));assert.deepEqual(ids('F'),['c','a','b']);
+    beginDrag(event(row('c')));await performDrop(event(row('b'),135));assert.deepEqual(ids('F'),['a','b','c']);
+    folderPreferences=JSON.parse(localStorage.getItem(FOLDERS_KEY));assert.deepEqual(ids('F'),['a','b','c'],'reload preserves custom order');
+    projects.unshift({...projects[0],id:'new',name:'new'});assert.deepEqual(ids('F'),['a','b','c','new'],'new project appends despite source order');
+    folderPreferences=JSON.parse(localStorage.getItem(FOLDERS_KEY));assert.deepEqual(ids('F'),['a','b','c','new']);
+    assert.ok(reorderProjects(['v'],'','u','before'));assert.deepEqual(ids(''),['v','u']);
+    const node={dataset:{folder:'G'},classList:{contains:name=>name==='folder-node'},hasAttribute:name=>name==='data-folder',children:[]};
+    const header={dataset:{},classList:{add(){},remove(){}},closest(selector){return selector === '.project-structure .folder-row'||selector === '.folder-row'?this:selector === '.folder-node'?node:null;}};
+    node.children=[{...header,classList:{contains:name=>name==='folder-row'}}];
+    beginDrag(event(row('a')));assert.equal(projectRowDropTarget(event(header)).element,header);
+    await performDrop(event(header));assert.deepEqual(projectFolders(byProject('a')),['G']);
+    assert.ok(state.openFolders.has('G'),'a successful drop keeps the target visible');
+    const afterSuccessOpen=JSON.stringify([...state.openFolders]);
+    const stable=JSON.stringify({order:folderPreferences.projectOrder,folders:projects.map(p=>p.folders)});
+    beginDrag(event(row('b')));updateDragHover(event(header));endDrag();
+    assert.equal(JSON.stringify({order:folderPreferences.projectOrder,folders:projects.map(p=>p.folders)}),stable,'cancel leaves order and membership intact');
+    beginDrag(event(row('b')));await performDrop(event({closest(){return null;}}));endDrag();
+    assert.equal(JSON.stringify({order:folderPreferences.projectOrder,folders:projects.map(p=>p.folders)}),stable,'invalid drop leaves data intact');
+    assert.equal(JSON.stringify([...state.openFolders]),afterSuccessOpen);
+    assert.ok(!renderTreeNode(buildTree(projects,state.localProjectFolders)).match(/data-drag-folder="[^"]*" draggable/),'folder headers use buttons rather than dragging');
+    assert.equal(folderMoveTarget('F','F'),null);assert.equal(folderMoveTarget('F','F/Child'),null);
+    assert.ok(nudgeFolder('project','F/Child','top')===false,'only sibling folders are nudged');
+    assert.ok(nudgeFolder('project','G','top'));assert.deepEqual([...state.localProjectFolders],['G','F','F/Child']);
+    assert.deepEqual(expandImportedFolders(compactFolders()).projectOrder,folderPreferences.projectOrder,'export/import preserves per-group ordering');
+    saveFolders();assert.ok(validateConfiguration({version:1,data:{[FOLDERS_KEY]:localStorage.getItem(FOLDERS_KEY)}}));
+  } finally {endDrag();projects=saved.projects;chats=saved.chats;folderPreferences=saved.folderPreferences;nativeInvoke=saved.nativeInvoke;state.openFolders=saved.open;state.localProjectFolders=saved.locals;state.projectNameSort=saved.sort;state.selectedProjectIds=saved.selected;}
+})()`,context);
+await vm.runInContext(`(async () => {
+  const saved={state:{...state},projects,chats,nativeInvoke};
+  try {
+    nativeInvoke=null;suppressChatOpen=false;
+    projects=[{...projects[0],id:'linked-a',name:'A',folder:'Folder A',folders:['Folder A']},{...projects[0],id:'linked-b',name:'B',folder:'Folder B',folders:['Folder B']}];
+    chats=[{...chats[0],id:'linked-chat',projectId:'linked-b',folder:'',working:false}];
+    state.openFolders=new Set();state.localProjectFolders=new Set(['Folder A','Folder B']);state.selectedProjectIds=new Set();state.selectedChatIds=new Set();state.openChatFolders=new Set();state.projectId='linked-a';state.projectRecentLinked=true;
+    const click=target=>dispatch('click',{target,preventDefault(){}});
+    const folder={dataset:{folder:'Folder A'},closest(selector){return ['[data-folder]','.folder-row'].includes(selector)?this:null;}};
+    const row={dataset:{chat:'linked-chat'},closest(selector){return ['[data-chat]','.project-recent-list'].includes(selector)?this:null;}};
+    const highlighted=()=>projectRow(projects[1],0,false,false,true,'','Folder B').includes('aria-selected="true"');
+    click(folder);assert.equal(state.selectedProjectFolder,'Folder A');
+    click(row);
+    assert.ok(highlighted(),'linked dynamic click must clear stale folder selection and highlight the target project');
+    assert.deepEqual(projectChats().map(chat=>chat.id),['linked-chat']);assert.equal(state.selectedChatId,'linked-chat');
+    state.selectedProjectIds=new Set(['linked-a']);click(row);
+    assert.ok(highlighted(),'linked click replaces stale project multiselection');assert.equal(state.selectedProjectIds.size,0);
+    assert.ok(projectChatList().includes('data-chat="linked-chat"'));assert.ok(chatRow(chats[0]).includes(' selected'));
+    state.selectedProjectIds=new Set(['linked-a']);state.projectRecentLinked=false;state.projectId='linked-a';state.selectedProjectFolder='Folder A';
+    click(row);assert.deepEqual([...state.selectedProjectIds],['linked-a']);assert.equal(state.projectId,'linked-a');assert.equal(state.selectedProjectFolder,'Folder A','link disabled preserves manual selection');
+    click({dataset:{action:'toggle-project-recent-link'},closest(selector){return selector==='[data-action]'?this:null;}});
+    assert.ok(highlighted(),'enabling link uses the same selection entry point');
+    click(row);assert.ok(highlighted(),'normal linked click remains selected');
+    assert.ok(!renderProjectPane().includes('class="tree-path"'),'Projects titlebar hides the visible branch path');
+  } finally {Object.assign(state,saved.state);projects=saved.projects;chats=saved.chats;nativeInvoke=saved.nativeInvoke;}
+})()`,context);
+await vm.runInContext(`(async () => {
+  const saved={state:{...state},projects,chats,folderPreferences,nativeInvoke,setTimeout,clearTimeout,refreshProjectDragFolder,queryAll:document.querySelectorAll};
+  endDrag();
+  let clock=0,timerId=0;const timers=new Map(),refreshes=[],elements=[];
+  setTimeout=(callback,ms)=>{const id=++timerId;timers.set(id,{at:clock+ms,callback});return id;};
+  clearTimeout=id=>timers.delete(id);
+  const advance=ms=>{const to=clock+ms;let count=0;for(;;){const next=[...timers].filter(([,timer])=>timer.at<=to).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;assert.ok(count++<100);clock=next[1].at;timers.delete(next[0]);next[1].callback();}clock=to;};
+  const classes=(...initial)=>{const values=new Set(initial);return {contains:name=>values.has(name),add:(...names)=>names.forEach(name=>values.add(name)),remove:(...names)=>names.forEach(name=>values.delete(name))};};
+  const folder=path=>{
+    const node={dataset:{folder:path},classList:classes('folder-node'),hasAttribute:name=>name==='data-folder',parentElement:null};
+    const header={dataset:{dragFolder:path},classList:classes('folder-row'),parentElement:node,closest(selector){return ['.project-structure .folder-row','.folder-row'].includes(selector)?this:['.folder-node','.project-structure .folder-node'].includes(selector)?node:null;}};
+    node.children=[header];elements.push(header);return {node,header};
+  };
+  const branches=Object.fromEntries(['S','T','T/Child','K','E','C'].map(path=>[path,folder(path)]));
+  const row=(id,path)=>{const element={dataset:{project:id,projectFolder:path},attrs:{draggable:'true'},classList:classes('project-row'),setAttribute(name,value){this.attrs[name]=value;},getBoundingClientRect(){return {top:100,bottom:140};},closest(selector){
+    if(selector==='.project-structure .folder-node')return branches[path]?.node;
+    if(selector==='.project-structure .project-row')return this;
+    if(selector.includes('project-row[draggable=')&&this.attrs.draggable==='true')return this;
+    return null;
+  }};elements.push(element);return element;};
+  const outside={closest(){return null;}};
+  const event=(target,y=110)=>({target,clientY:y,button:0,preventDefault(){},dataTransfer:{setData(){}}});
+  const hover=target=>dispatch('dragover',event(target));
+  const start=(id,path)=>{const element=row(id,path);dispatch('pointerdown',event(element));advance(DRAG_HOLD_MS);dispatch('dragstart',event(element));assert.ok(draggedProjectIds.includes(id));return element;};
+  const order=path=>sortProjects(projects.filter(p=>projectFolders(p).includes(path)||!path&&!projectFolders(p).length),path).map(p=>p.id);
+  try {
+    nativeInvoke=null;chats=[];folderPreferences={projectOrder:{S:['a','b'],T:['t1','t2'],'':['v']}};state.projectNameSort='off';state.projectQuery='';state.selectedProjectIds=new Set();
+    state.localProjectFolders=new Set(Object.keys(branches));state.openFolders=new Set(['S','K']);
+    projects=[['a','S'],['b','S'],['t1','T'],['t2','T'],['v','']].map(([id,path])=>({...saved.projects[0],id,name:id,synthetic:false,folder:path,folders:path?[path]:[]}));
+    refreshProjectDragFolder=key=>refreshes.push(key);
+    document.querySelectorAll=selector=>selector==='.drop-target, .drop-before, .drop-after'?elements.filter(element=>['drop-target','drop-before','drop-after'].some(name=>element.classList.contains(name))):saved.queryAll(selector);
+    const original=JSON.stringify([...state.openFolders]),data=()=>JSON.stringify({folders:projects.map(p=>p.folders),order:folderPreferences.projectOrder});
+    const originalData=data();
+    start('a','S');hover(branches.T.header);advance(499);assert.ok(!state.openFolders.has('T'),'fast passage stays collapsed');
+    hover(outside);advance(1);assert.ok(!state.openFolders.has('T'),'leaving cancels the pending timer');
+    hover(branches.T.header);advance(250);hover(branches.T.header);advance(249);assert.ok(!state.openFolders.has('T'));
+    advance(1);assert.ok(state.openFolders.has('T'),'continuous 500ms hover expands once');assert.deepEqual([...projectDragExpanded],['T']);
+    const first=row('t1','T');hover(first);advance(500);assert.ok(state.openFolders.has('T'),'header to child row stays inside the branch');assert.ok(first.classList.contains('drop-before'));
+    hover(branches['T/Child'].header);advance(500);assert.ok(state.openFolders.has('T/Child')&&state.openFolders.has('T'));
+    dispatch('dragleave',{target:branches['T/Child'].header,relatedTarget:branches.K.header});
+    assert.ok(!state.openFolders.has('T')&&!state.openFolders.has('T/Child'));assert.ok(state.openFolders.has('K'),'originally expanded target is preserved');
+    endDrag();advance(1000);assert.equal(JSON.stringify([...state.openFolders]),original);assert.equal(data(),originalData,'cancel and hover never change membership or order');
+    start('a','S');hover(branches.T.header);advance(500);hover(first);await performDrop(event(first));
+    assert.deepEqual(order('T'),['a','t1','t2'],'one drop moves and inserts at the first position');assert.deepEqual(projectFolders(byProject('a')),['T']);assert.ok(state.openFolders.has('T'));
+    folderPreferences=JSON.parse(localStorage.getItem(FOLDERS_KEY));assert.deepEqual(order('T'),['a','t1','t2'],'cross-group position survives reload');
+    start('b','S');const last=row('t2','T');hover(last);await performDrop(event(last,135));assert.deepEqual(order('T'),['a','t1','t2','b']);
+    folderPreferences=JSON.parse(localStorage.getItem(FOLDERS_KEY));assert.deepEqual(order('T'),['a','t1','t2','b'],'last-position insertion survives reload');
+    start('v','');hover(branches.E.header);await performDrop(event(branches.E.header));assert.deepEqual(order('E'),['v']);assert.ok(state.openFolders.has('E'),'empty title drop appends and stays visible without waiting');
+    start('t2','T');await performDrop(event(row('a','T')));assert.deepEqual(order('T'),['t2','a','t1','b'],'same-group insertion stays compatible');
+    start('t2','T');await performDrop(event(branches.T.header));assert.deepEqual(order('T'),['a','t1','b','t2'],'dropping on the same title appends only within that group');
+    const expected=order('T');
+    for(const sort of ['asc','desc']){state.projectNameSort=sort;savePreferences();state.projectNameSort=JSON.parse(localStorage.getItem(PREFERENCES_KEY)).projectNameSort;assert.deepEqual(order('T'),expected);dispatch('click',{target:{dataset:{action:'cycle-project-name-sort'},closest(selector){return selector==='[data-action]'?this:null;}}});assert.equal(state.projectNameSort,sort,'the old action entry is disabled');}
+    assert.deepEqual(sortFolderEntries([['K',{}],['S',{}]]).map(([name])=>name),['S','K'],'old name settings do not sort sibling folders');
+    const stableData=data(),stableOpen=JSON.stringify([...state.openFolders]);
+    const source=start('t1','T');hover(branches.C.header);advance(500);assert.ok(state.openFolders.has('C'));
+    dispatch('keydown',{key:'Escape',target:source,preventDefault(){}});advance(1000);assert.equal(JSON.stringify([...state.openFolders]),stableOpen);assert.equal(data(),stableData,'Escape restores temporary folders and preserves data');
+    start('t1','T');hover(branches.C.header);advance(499);dispatch('dragend',{target:source});advance(1000);assert.ok(!state.openFolders.has('C'));assert.equal(timers.size,0,'end clears pending hover work');
+    assert.ok(state.openFolders.has('K')&&state.openFolders.has('T')&&state.openFolders.has('E'));
+    for(const destination of ['S','T'])for(const placement of ['header','before','after'])for(const origin of ['a','t1']) {
+      endDrag();folderPreferences={projectOrder:{S:['a','b'],T:['t1','t2'],Shared:['a']}};
+      projects=[['a','S'],['b','S'],['t1','T'],['t2','T']].map(([id,path])=>({...saved.projects[0],id,name:id,synthetic:false,folder:path,folders:id==='a'?['S','Shared']:[path]}));
+      state.localProjectFolders=new Set(['S','T','Shared']);state.openFolders=new Set(['S','T']);state.selectedProjectIds=new Set(['a','t1']);
+      start(origin,origin==='a'?'S':'T');
+      const neighbor=destination==='S'?'b':'t2';
+      const target=placement==='header'?branches[destination].header:row(neighbor,destination);
+      dispatch('dragover',event(target,placement==='after'?135:110));
+      dispatch('drop',event(target,placement==='after'?135:110));
+      const expected=placement==='before'?['a','t1',neighbor]:[neighbor,'a','t1'];
+      assert.deepEqual(order(destination),expected,'mixed-group selection '+origin+' to '+destination+' '+placement);
+      assert.ok(projectFolders(byProject('a')).includes(destination)&&projectFolders(byProject('t1')).includes(destination));
+      if(destination==='S')assert.deepEqual(projectFolders(byProject('a')),['S','Shared'],'an existing target member only reorders and keeps its other memberships');
+      folderPreferences=JSON.parse(localStorage.getItem(FOLDERS_KEY));assert.deepEqual(order(destination),expected,'mixed selection order reloads');
+      assert.ok(folderPreferences.projects.t1.folders.includes(destination)&&folderPreferences.projects.a.folders.includes(destination),'mixed selection membership reloads');
+    }
+  } finally {endDrag();setTimeout=saved.setTimeout;clearTimeout=saved.clearTimeout;refreshProjectDragFolder=saved.refreshProjectDragFolder;document.querySelectorAll=saved.queryAll;Object.assign(state,saved.state);projects=saved.projects;chats=saved.chats;folderPreferences=saved.folderPreferences;nativeInvoke=saved.nativeInvoke;}
+})()`,context);
+await vm.runInContext(`(async () => {
+  const saved={state:{...state},projects,chats,view:recentStatusView,folders:folderPreferences,savedLayout:savedFolderLayout,invoke:nativeInvoke,loaded:nativeLoaded,render,refreshSelectedChatMetrics,syncLiveTimers};
+  endDrag();
+  try {
+    const now=Date.now(),project={...projects[0],id:'retained-status-project',name:'Status',synthetic:false};projects=[project];
+    const make=(id,unread)=>({...chats[0],id,title:id,projectId:project.id,folder:'',timelineAt:now,working:false,waitingForInput:false,codexUnread:unread,attentionAt:unread?now:0,executionStatus:'completed',sourceArchived:false,reasons:[],diagnostic:null,localDiagnostic:null,error:false});
+    chats=[make('retained-a',true),make('retained-b',true),make('retained-c',false)];
+    Object.assign(state,{recentStatus:'unread',recentQuery:'',recentExcludedProjectIds:[],chatDays:3,recentChatSort:'custom',recentChatOrder:['retained-a','retained-b','retained-c'],recentProjectSort:'off',recentIncludedChatIds:new Set(),recentExcludedChatIds:new Set()});
+    recentStatusView={key:'',ids:[]};
+    const ids=()=>recentVisibleChats().map(chat=>chat.id);
+    assert.deepEqual(ids(),['retained-a','retained-b']);
+    chats[0].codexUnread=false;chats[0].attentionAt=0;
+    assert.deepEqual(ids(),['retained-a','retained-b'],'completion opened/read remains in its original position');
+    state.recentChatOrder=['retained-b','retained-a','retained-c'];recentStatusView.sortKey='';assert.deepEqual(ids(),['retained-b','retained-a'],'manual sorting changes order without discarding a retained read chat');
+    state.recentChatOrder=['retained-a','retained-b','retained-c'];recentStatusView.sortKey='';assert.deepEqual(ids(),['retained-a','retained-b']);
+    assert.ok(recentStatusButtons(projectRecentChats()).includes('aria-label="待查看 1"'));
+    chats[2].codexUnread=true;chats[2].attentionAt=now;
+    assert.deepEqual(ids(),['retained-a','retained-b','retained-c'],'newly matching chat joins once');assert.deepEqual(ids(),['retained-a','retained-b','retained-c']);
+    state.recentStatus='working';assert.deepEqual(ids(),[]);state.recentStatus='unread';assert.deepEqual(ids(),['retained-b','retained-c'],'switching away and back recalculates real state');
+    state.recentQuery='retained-b';assert.deepEqual(ids(),['retained-b']);state.recentQuery='';assert.deepEqual(ids(),['retained-b','retained-c']);
+    state.recentExcludedChatIds.add('retained-b');assert.deepEqual(ids(),['retained-c']);chats[2].sourceArchived=true;assert.deepEqual(ids(),[],'explicit archive overrides status retention');
+    const raw={id:'unchanged-project',name:'Unchanged',count:1,latest:1,path:'D:/unchanged',pathValid:true};
+    projects=[nativeProject(raw,0)];chats=[];nativeLoaded=true;
+    let updates={projects:[raw],chats:[]},renders=[];nativeInvoke=async()=>updates;render=background=>renders.push(background);refreshSelectedChatMetrics=async()=>{};syncLiveTimers=()=>{};
+    pendingFullRefresh=pendingCatalogRefresh=pendingHistoryRefresh=false;pendingActivityIds.clear();pendingHistoryIds.clear();
+    pendingActivityIds.add('probe');await flushSourceRefresh();assert.deepEqual(renders,[],'identical project payload does not render');
+    updates={projects:[{...raw,count:2}],chats:[]};pendingActivityIds.add('probe');await flushSourceRefresh();assert.deepEqual(renders,[],'backend aggregate metadata alone does not redraw lists derived from chat records');assert.equal(projects[0].count,2);
+    updates={projects:[{...raw,name:'Changed'}],chats:[]};pendingActivityIds.add('probe');await flushSourceRefresh();assert.deepEqual(renders,[true],'project structural metadata still refreshes the view');
+    folderPreferences={};savedFolderLayout='';
+    saveFolders();const writes=timeouts.filter(timer=>timer.milliseconds===160).length;saveFolders();assert.equal(timeouts.filter(timer=>timer.milliseconds===160).length,writes,'unchanged folder layout is not scheduled twice');
+    projects[0].folder='Persisted';projects[0].folders=['Persisted'];saveFolders();assert.equal(timeouts.filter(timer=>timer.milliseconds===160).length,writes+1,'a real folder edit still schedules persistence');
+    const pinned={...projects[0],id:'visible-pinned',folder:'Nested/Hidden',folders:['Nested/Hidden'],codexPinned:true};
+    state.openFolders=new Set([AUTO_PROJECT_PIN_KEY,'Keep','Keep/Branch']);expandProjectPath(pinned);assert.deepEqual([...state.openFolders],[AUTO_PROJECT_PIN_KEY,'Keep','Keep/Branch','Nested','Nested/Hidden'],'locating opens the ordinary branch and preserves pinned expansion');
+    const pinnedChat={...chats[0],id:'visible-pinned-chat',projectId:pinned.id,folder:'Nested/Hidden',codexPinned:true};
+    state.openChatFolders=new Set([autoChatPinKey(pinned.id),chatFolderKey(pinned.id,'Keep')]);expandChatPath(pinnedChat);assert.deepEqual([...state.openChatFolders],[autoChatPinKey(pinned.id),chatFolderKey(pinned.id,'Keep'),chatFolderKey(pinned.id,'Nested'),chatFolderKey(pinned.id,'Nested/Hidden')],'locating opens ordinary chat ancestors without closing other branches');
+  } finally {Object.assign(state,saved.state);projects=saved.projects;chats=saved.chats;recentStatusView=saved.view;folderPreferences=saved.folders;savedFolderLayout=saved.savedLayout;nativeInvoke=saved.invoke;nativeLoaded=saved.loaded;render=saved.render;refreshSelectedChatMetrics=saved.refreshSelectedChatMetrics;syncLiveTimers=saved.syncLiveTimers;pendingActivityIds.clear();pendingHistoryIds.clear();}
+})()`,context);
+context.CSS ??= {escape:String};
+await vm.runInContext(`(async()=>{
+  const id='model-row', chat={id,title:'Example',turnId:'one',working:true,activitySynced:true,sourceArchived:false,reasons:[],folder:''};
+  const row=(id,top)=>({dataset:{chat:id},querySelector:()=>null,getBoundingClientRect:()=>({top,bottom:top+20,height:20}),closest:()=>({getBoundingClientRect:()=>({top:0,bottom:200})})});
+  const visible=row(id,30), hidden=row('offscreen',230), requests=[];
+  const oldQuery=document.querySelectorAll;
+  document.querySelectorAll=selector=>selector==='.project-recent-list .chat-row[data-chat]'?[visible,visible,hidden]:[];
+  document.hidden=false;recentTiersReady=true;activityRefreshInFlight=false;
+  chats=[chat,{...chat,id:'offscreen'}];
+  nativeInvoke=(command,args)=>new Promise(resolve=>requests.push({command,args,resolve}));
+  const first=refreshVisibleChatModels();
+  assert.deepEqual(requests[0].args.threadIds,[id],'only visible IDs are requested, with copies deduplicated');
+  assert.equal(requests[0].args.includeTurnDetails,true);
+  assert.equal(requests[0].args.includeTier,false);
+  assert.equal(requests[0].args.expectedTurns[id],'one','the native model lookup is bound to the requested turn');
+  requests[0].resolve([[id,'one','priority',{model:'GPT-6.2-sol',effort:'xhigh'}]]);
+  await first;
+  assert.ok(chatModelMarkup(chat).includes('6.2-sol · xh')&&!chatRow(chat).includes('chat-turn-model')&&!chatRow(chat).includes('GPT-6.2-sol'));
+  const activeRow=globalChatRow(chat,true,true);
+  assert.ok(activeRow.includes('6.2-sol · xh</span>')&&!activeRow.includes('GPT-6.2-sol'),'model configuration is only displayed in the suffix');
+  chats[0]={...chat,serviceTier:'default',model:'unsent'};await refreshVisibleChatModels();
+  assert.equal(requests.length,1,'a settings-only change does not trigger a model read');
+  chats[0]={...chat,turnId:'two'};
+  const obsolete=refreshVisibleChatModels();
+  chats[0]={...chat,turnId:'three'};
+  requests[1].resolve([[id,'two','default',{model:'gpt-obsolete',effort:'low'}]]);
+  await obsolete;
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-sol · xh'),'an old reply leaves the last confirmed display intact');
+  requests[2].resolve([[id,'three','default',{model:'gpt-6.2-astra'}]]);
+  await Promise.resolve();
+  assert.ok(chatModelMarkup(chats[0]).includes('>6.2-astra</span>'),'confirmed model replaces the pair without borrowing old effort');
+  chats[0]={...chats[0],generation:{turnId:'three',config:{model:'gpt-6.2-astra',effort:'high'}}};
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-astra · h'),'same-turn live data completes the model label');
+  for(let index=0;index<5;index++){
+    chats[0]={...chats[0],metricsRevision:index,executionMs:index*1000};await refreshVisibleChatModels();
+  }
+  assert.equal(requests.length,3,'ordinary output and elapsed time cannot trigger a repeated model read without lightning');
+  state.showChatModels=false;
+  const disabledRow=globalChatRow(chats[0],true,true);
+  assert.ok(!disabledRow.includes('chat-turn-model')&&!disabledRow.includes('GPT-6.2-astra'),'disabling the suffix does not move model data into the tooltip');
+  chats[0]={...chat,turnId:'four'};await refreshVisibleChatModels();
+  assert.equal(requests.length,3,'disabling the label prevents background model reads');
+  state.showChatModels=true;document.hidden=true;await refreshVisibleChatModels();
+  assert.equal(requests.length,3,'hidden pane does not initiate a model read');
+  document.hidden=false;
+  chats[0]={...chat,turnId:'fast',generation:{turnId:'fast',config:{model:'gpt-6.2-sol',effort:'xhigh'}}};
+  await refreshVisibleChatModels();
+  assert.equal(requests.length,3,'an opening configuration already delivered by activity needs no model lookup');
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-sol · xh'));
+  document.querySelectorAll=oldQuery;
+})()`,context);
+console.log('Frontend checks passed: source refresh, previews, folders, config, metrics windows, quota tips, scope, async selection, subagent navigation, locale, resizing, idle expiry, model labels and stable project order.');
 process.exit(0);

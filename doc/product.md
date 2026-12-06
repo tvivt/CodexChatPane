@@ -15,14 +15,12 @@ CodexChatPane makes local Codex Desktop projects and chats easier to browse, fil
 | Project | Codex | Project identity, name, and path in Codex |
 | Chat | Codex | Conversation identity, title, archive status, project, and timestamps |
 | Folder | CodexChatPane | Local hierarchical organization |
-| Group | CodexChatPane | Local collection that can overlap with other groups |
-| Timeline | Codex events, rollouts, and live usage queries | Recent activity, execution time, current state, and usage limits |
 | Archive | Codex | Native Codex archive state, separate from the local folder recycle bin |
 
 ## 3. Data ownership
 
 - Codex owns projects, chats, archives, Codex pins, and unread state.
-- CodexChatPane owns local folders, groups, stars, recent activity rules, manual order, themes, and window settings.
+- CodexChatPane saves local folders, stars, recent activity rules, manual order, themes, and window settings.
 - Working state, execution time, usage limits, and diagnostics are derived from Codex data and events; the app does not rewrite original events.
 - Parsers may inspect message content temporarily for state/questions. Complete text is shown on demand in preview/details, not persisted in ordinary catalog snapshots or settings.
 - Settled metrics and consumption are distinct from Σ predictions. Forecast phases/timers are memory-only; rebuildable own-request and short question-summary caches stay in the app's data directory.
@@ -47,14 +45,13 @@ Chat titles observe both `threads.name` (falling back to `title`) and `session_i
 ## 5. Sorting and status
 
 - The initial MCP consent dialog first highlights that the app icon appears only in the system tray, not on the taskbar, then explains MCP actions in the same dialog.
-- By default, chats are ordered by activity area and received time; local click time is not treated as Codex activity.
-- Name sorting, project filtering, date ranges, and archive views are available.
+- Recent activity and All chats save their own status or manual order, project layout, and filters. Siblings in Projects and Chats use the latest confirmed input time.
 - Chat status can include unread, working, completed, failed, interrupted, and no-response diagnostics.
-- Project and chat pin priority comes from Codex; local groups do not change Codex pins.
+- Project and chat pins come from Codex.
 - Recent activity normally follows the selected day range. A chat may be set to always include or exclude through the context menu; the Activity rules dialog lists both overrides and can restore automatic behavior. Include uses a solid purple bar; exclude uses a striped purple bar.
-- Default state priority is unread errors/waiting/unread/working/read. Read chats use newest-first conversation time; other states retain region-entry ordering. Acknowledged errors retain their current icon until recovery or a healthy next turn; new errors become unread again. Structured question answers and later user input resolve waiting; async questions survive turn completion. Recent status filters allow one selection and default to ALL. Project filtering remains multi-select. P controls recent project-column visibility, with separate project sorting and filtering. N cycles status/name ordering independently.
+- Status order is waiting for an answer, error needing attention, unread, working, and read. New arrivals enter the top of their tier while existing members keep their order. Clicking or reading a chat does not advance its confirmed input time. Project, Star and status filters can be combined with the chat tree.
 - Waiting uses `?` for both projects and chats. Projects and Chats each have independent close and upward restore controls, retaining their organization and saved expansion state.
-- The app opens the Projects view, with the running version in the app-name tooltip. After flexible space are Back, Forward, a separator and Settings, followed by the existing window controls. Active chats archive through the context menu; archived chats retain a restore icon. Both actions verify state from catalog metadata without reading rollout bodies.
+- The app icon opens Settings. Hover over ChatPane to see the running version. The titlebar has All chats and search on the left, followed on the right by history, radar, window mode and minimize to tray. Choosing Show with Codex fits once and respects later manual geometry.
 - Session-only navigation records successful opens through the existing Pane entry points. Consecutive duplicates are collapsed, new opens after Back replace the forward branch, and failed opens preserve the history position. Existing click/context-menu selection and linkage preferences are preserved; only arrow navigation actively selects its destination. Chat-title tooltips prefix the actual ID's last four characters; visible titles are unchanged.
 
 ## 6. Local persistence
@@ -62,7 +59,7 @@ Chat titles observe both `threads.name` (falling back to `title`) and `session_i
 The app separates settings from rebuildable analytics:
 
 - `%CODEX_HOME%\.codex-chat-pane\settings.toml`: language, theme, font sizes, window mode and dimensions, preview switch, log level, and MCP consent.
-- `folders.json` in the same directory: folders, groups, local project and chat assignments, stars, recent activity rules, order, and collapse state.
+- `folders.json` in the same directory: folders, local project and chat assignments, stars, recent activity rules, order, and collapse state.
 - `usage.sqlite` for quota samples and dismissals; identity-scoped `usage-cache-<digest>.sqlite` for own requests, reports, compact quota observations, append checkpoints, and short question-round mappings. Local estimates are not an account bill.
 
 Without `CODEX_HOME`, the app uses `%USERPROFILE%\.codex`. Preview is off by default.

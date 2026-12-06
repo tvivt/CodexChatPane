@@ -13,33 +13,26 @@ fn require_enabled(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 #[derive(Default)]
-pub(crate) struct HoverState(Mutex<Hover>);
+pub(crate) struct RadarState(Mutex<Visibility>);
 #[derive(Default)]
-struct Hover {
-    trigger: bool,
-    panel: bool,
+struct Visibility {
+    open: bool,
     revision: u64,
 }
-impl Hover {
-    fn update(&mut self, surface: &str, inside: bool) -> Result<u64, String> {
-        match surface {
-            "trigger" => self.trigger = inside,
-            "panel" => self.panel = inside,
-            _ => return Err("Unknown radar surface".into()),
-        }
+impl Visibility {
+    fn request(&mut self, open: bool) -> u64 {
+        self.open = open;
         self.revision += 1;
-        Ok(self.revision)
+        self.revision
     }
-    fn should_hide(&self, revision: u64) -> bool {
-        self.revision == revision && !self.trigger && !self.panel
+    fn should_show(&self, revision: u64) -> bool {
+        self.revision == revision && self.open
     }
 }
 
 pub(crate) fn hide_window(app: &tauri::AppHandle) {
-    if let Ok(mut hover) = app.state::<HoverState>().0.lock() {
-        hover.trigger = false;
-        hover.panel = false;
-        hover.revision += 1;
+    if let Ok(mut state) = app.state::<RadarState>().0.lock() {
+        state.request(false);
     }
     if let Some(popup) = app.get_webview_window("codex-radar") {
         let _ = popup.hide();
@@ -48,37 +41,17 @@ pub(crate) fn hide_window(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) fn hide_codex_radar(app: tauri::AppHandle) {
+pub(crate) fn hide_codex_radar(app: tauri::AppHandle, dismiss: Option<bool>) {
+    if dismiss == Some(true) {
+        let _ = app.emit_to("main", "codex-radar-dismissed", ());
+    }
     hide_window(&app);
 }
 
 #[tauri::command]
-pub(crate) fn set_codex_radar_hover(
-    app: tauri::AppHandle,
-    surface: String,
-    inside: bool,
-) -> Result<(), String> {
-    let revision = app
-        .state::<HoverState>()
-        .0
-        .lock()
-        .map_err(|e| e.to_string())?
-        .update(&surface, inside)?;
-    if !inside {
-        // A short handoff lets the pointer cross between two native webviews.
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(140));
-            let state = app.state::<HoverState>();
-            let Ok(hover) = state.0.lock() else { return };
-            if hover.should_hide(revision) {
-                if let Some(popup) = app.get_webview_window("codex-radar") {
-                    let _ = popup.hide();
-                }
-                let _ = app.emit_to("main", "codex-radar-visibility", false);
-            }
-        });
-    }
-    Ok(())
+pub(crate) fn codex_radar_visible(app: tauri::AppHandle) -> bool {
+    app.get_webview_window("codex-radar")
+        .is_some_and(|popup| popup.is_visible().unwrap_or(false))
 }
 
 fn popup_bounds(
@@ -88,7 +61,7 @@ fn popup_bounds(
 ) -> (i32, i32, u32, u32) {
     let pad = 4.0 * scale;
     let (left, top, w, h) = (area.0 as f64, area.1 as f64, area.2 as f64, area.3 as f64);
-    let width = (400.0 * scale).min((w - 2.0 * pad).max(1.0));
+    let width = (380.0 * scale).min((w - 2.0 * pad).max(1.0));
     let height = (620.0 * scale).min((h - 2.0 * pad).max(1.0));
     let x = anchor
         .0
@@ -115,7 +88,7 @@ pub(crate) async fn show_codex_radar(
     top: f64,
     right: f64,
     bottom: f64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     require_enabled(&app)?;
     if window.label() != "main"
         || ![left, top, right, bottom].iter().all(|v| v.is_finite())
@@ -124,7 +97,12 @@ pub(crate) async fn show_codex_radar(
     {
         return Err("Invalid radar anchor".into());
     }
-    set_codex_radar_hover(app.clone(), "trigger".into(), true)?;
+    let request = app
+        .state::<RadarState>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .request(true);
     let origin = window.outer_position().map_err(|e| e.to_string())?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let anchor = (
@@ -165,7 +143,7 @@ pub(crate) async fn show_codex_radar(
             tauri::WebviewUrl::App("index.html?radar=1".into()),
         )
         .title("CodexChatPane Radar")
-        .inner_size(400.0, 620.0)
+        .inner_size(380.0, 620.0)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -179,23 +157,38 @@ pub(crate) async fn show_codex_radar(
         }
         builder.build().map_err(|e| e.to_string())?
     };
+    crate::window_attach::hide_taskbar(&popup,&app.state::<crate::diagnostics::Logger>());
     popup
         .set_size(tauri::PhysicalSize::new(bounds.2, bounds.3))
         .map_err(|e| e.to_string())?;
     popup
         .set_position(tauri::PhysicalPosition::new(bounds.0, bounds.1))
         .map_err(|e| e.to_string())?;
-    let visible = {
-        let state = app.state::<HoverState>();
-        let hover = state.0.lock().map_err(|e| e.to_string())?;
-        hover.trigger || hover.panel
-    };
-    if visible {
-        popup.show().map_err(|e| e.to_string())?;
-        let _ = popup.emit("codex-radar-open", ());
-        let _ = app.emit_to("main", "codex-radar-visibility", true);
+    if !app
+        .state::<RadarState>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .should_show(request)
+    {
+        return Ok(false);
     }
-    Ok(())
+    popup.show().map_err(|e| e.to_string())?;
+    let (current, open) = {
+        let state = app.state::<RadarState>();
+        let state = state.0.lock().map_err(|e| e.to_string())?;
+        (state.should_show(request), state.open)
+    };
+    if !current {
+        if !open {
+            let _ = popup.hide();
+            let _ = app.emit_to("main", "codex-radar-visibility", false);
+        }
+        return Ok(false);
+    }
+    let _ = popup.emit("codex-radar-open", ());
+    let _ = app.emit_to("main", "codex-radar-visibility", true);
+    Ok(true)
 }
 
 #[derive(Serialize)]
@@ -267,7 +260,11 @@ fn source_url(source: &str) -> Result<&'static str, String> {
 }
 
 fn read_source(source: &str) -> Result<Value, String> {
-    let url = source_url(source)?;
+    let body = read_https(source_url(source)?, "application/json")?;
+    serde_json::from_str(&body).map_err(|_| "Invalid radar JSON response".into())
+}
+
+pub(crate) fn read_https(url: &str, accept: &str) -> Result<String, String> {
     #[cfg(windows)]
     let executable = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
@@ -292,7 +289,7 @@ fn read_source(source: &str) -> Result<Value, String> {
             "--user-agent",
             concat!("CodexChatPane/", env!("CARGO_PKG_VERSION")),
             "--header",
-            "Accept: application/json",
+            &format!("Accept: {accept}"),
             "--write-out",
             "\n%{http_code}",
             url,
@@ -306,19 +303,19 @@ fn read_source(source: &str) -> Result<Value, String> {
     }
     let output = command
         .output()
-        .map_err(|_| "Radar HTTP reader unavailable")?;
+        .map_err(|_| "HTTPS reader unavailable")?;
     if output.stdout.len() > 1_048_580 {
-        return Err("Radar response too large".into());
+        return Err("HTTPS response too large".into());
     }
     let text =
-        std::str::from_utf8(&output.stdout).map_err(|_| "Invalid radar response encoding")?;
+        std::str::from_utf8(&output.stdout).map_err(|_| "Invalid HTTPS response encoding")?;
     let (body, status) = text
         .rsplit_once('\n')
-        .ok_or("Invalid radar HTTP response")?;
+        .ok_or("Invalid HTTPS response")?;
     if !output.status.success() || status != "200" {
         return Err(format!("HTTP {status} (curl {:?})", output.status.code()));
     }
-    serde_json::from_str(body).map_err(|_| "Invalid radar JSON response".into())
+    Ok(body.to_owned())
 }
 
 #[tauri::command]
@@ -342,20 +339,19 @@ pub(crate) fn open_codex_radar(app: tauri::AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn hover_handoff_and_screen_bounds_are_independent_of_pane() {
-        let mut hover = Hover::default();
-        hover.update("trigger", true).unwrap();
-        let old = hover.update("trigger", false).unwrap();
-        hover.update("panel", true).unwrap();
-        assert!(!hover.should_hide(old));
-        let out = hover.update("panel", false).unwrap();
-        assert!(hover.should_hide(out));
-        hover.update("trigger", true).unwrap();
-        assert!(!hover.should_hide(out));
+    fn click_requests_and_screen_bounds_are_independent_of_pane() {
+        let mut state = Visibility::default();
+        let first = state.request(true);
+        assert!(state.should_show(first));
+        state.request(false);
+        assert!(!state.should_show(first), "a delayed open cannot undo a close");
+        let next = state.request(true);
+        assert!(!state.should_show(first));
+        assert!(state.should_show(next), "the first click after close can reopen");
         let (x, y, w, h) = popup_bounds((130.0, 10.0, 40.0), (0, 0, 1920, 1040), 1.0);
         assert_eq!(x, 130);
         assert_eq!(y, 40);
-        assert_eq!(w, 400);
+        assert_eq!(w, 380);
         assert!(w > 320, "radar is not restricted to a narrow Pane");
         assert!(x + w as i32 <= 1920 && y + h as i32 <= 1040);
         let (x, y, w, h) = popup_bounds((-100.0, 850.0, 880.0), (-1280, 0, 1280, 900), 1.25);

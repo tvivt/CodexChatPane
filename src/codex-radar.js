@@ -1,9 +1,10 @@
 export const RADAR_SOURCE_IDS = ['tests', 'ratings', 'speed'];
 const RADAR_TTL = 30 * 60 * 1000;
+const RADAR_SPEED_UNAVAILABLE = 'Speed data temporarily unavailable';
 const radarNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 const radarKey = (model, effort) => `${model}\u001f${effort}`;
 const radarEffortOrder = ['ultra', 'max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'none'];
-const radarEffortLetters = {ultra:'U', max:'Mx', xhigh:'X', high:'H', medium:'M', low:'L', minimal:'I', none:'N'};
+const radarEffortLetters = {ultra:'U', max:'M', xhigh:'X', high:'H', medium:'D', low:'L', minimal:'I', none:'N'};
 function radarModelOrder(a, b) {
   const parts = id => /^gpt-(\d+(?:\.\d+)*)(?:-(.*))?$/i.exec(id);
   const left = parts(a.id), right = parts(b.id);
@@ -20,7 +21,10 @@ function radarAdapt(source, payload, models) {
   const field = {tests:'rows', ratings:'models', speed:'items'}[source];
   if (!Array.isArray(payload[field])) throw Error('invalid_data');
   const values = Object.create(null);
-  if (payload.status === 'warming') return values;
+  if (payload.status === 'warming') {
+    if(source==='speed')throw Error(RADAR_SPEED_UNAVAILABLE);
+    return values;
+  }
   for (const row of payload[field]) {
     if (!row || typeof row !== 'object') continue;
     if (source === 'tests') {
@@ -43,12 +47,13 @@ function radarAdapt(source, payload, models) {
       values[row.model] = Object.hasOwn(values, row.model) ? null : row.status === 'warming' ? null : radarNumber(row.outputTokS);
     }
   }
+  if(source==='speed'&&!Object.values(values).some(value=>radarNumber(value)!==null))throw Error(RADAR_SPEED_UNAVAILABLE);
   return values;
 }
 
-export function createRadarStore({readModels, readSource, now = Date.now, storage, changed = () => {}}) {
+export function createRadarStore({readModels, readSource, now = Date.now, storage, changed = () => {}, pause = ms => new Promise(resolve=>setTimeout(resolve,ms))}) {
   const sources = Object.fromEntries(RADAR_SOURCE_IDS.map(id => [id,{values:null, successAt:null, error:null, loading:false}]));
-  let models = [], modelsError = null, refreshJob = null;
+  let models = [], modelsError = null, refreshJob = null, refreshedAt = null;
   const storageKey = 'CodexChatPane.codex-radar-v1';
   try {
     const saved = JSON.parse(storage?.getItem(storageKey) || 'null');
@@ -57,14 +62,20 @@ export function createRadarStore({readModels, readSource, now = Date.now, storag
       if (value && Number.isFinite(value.successAt) && value.successAt >= 0 && value.values && typeof value.values === 'object' && !Array.isArray(value.values)) {
         sources[id].values = value.values; sources[id].successAt = value.successAt;
         sources[id].error = typeof value.error === 'string' ? value.error : null;
+        if(id==='speed'&&!Object.values(value.values).some(speed=>radarNumber(speed)!==null)) {
+          sources[id].successAt=null;
+          sources[id].error ||= RADAR_SPEED_UNAVAILABLE;
+        }
       }
     }
+    const times=RADAR_SOURCE_IDS.map(id=>sources[id].successAt).filter(at=>at!==null);
+    refreshedAt=Number.isFinite(saved?.refreshedAt)&&saved.refreshedAt>=0?saved.refreshedAt:times.length?Math.max(...times):null;
   } catch {}
   function snapshot() {
-    return {models, modelsError, sources:Object.fromEntries(RADAR_SOURCE_IDS.map(id=>[id,{...sources[id]}]))};
+    return {models, modelsError, refreshedAt, sources:Object.fromEntries(RADAR_SOURCE_IDS.map(id=>[id,{...sources[id]}]))};
   }
   function persist() {
-    try { storage?.setItem(storageKey,JSON.stringify(Object.fromEntries(RADAR_SOURCE_IDS.map(id=>[id,{values:sources[id].values,successAt:sources[id].successAt,error:sources[id].error}])))); } catch {}
+    try { storage?.setItem(storageKey,JSON.stringify({refreshedAt,...Object.fromEntries(RADAR_SOURCE_IDS.map(id=>[id,{values:sources[id].values,successAt:sources[id].successAt,error:sources[id].error}]))})); } catch {}
   }
   async function loadModels() {
     try {
@@ -76,22 +87,26 @@ export function createRadarStore({readModels, readSource, now = Date.now, storag
     } catch(error) {modelsError=String(error?.message || error);}
     changed(snapshot());
   }
-  async function request(id, force) {
+  async function request(id, force, afterPrevious) {
     const state = sources[id], at = now();
-    if (!force && state.successAt !== null && at >= state.successAt && at-state.successAt < RADAR_TTL) return Promise.resolve();
+    if (!force && state.successAt !== null && at >= state.successAt && at-state.successAt < RADAR_TTL) return false;
+    if(!afterPrevious){refreshedAt=at;persist();}
     state.loading = true; changed(snapshot());
     try {
+      if(afterPrevious)await pause(500);
       const payload=await readSource(id);
       const values = radarAdapt(id,payload,models);
       state.values=values;state.successAt=now();state.error=null;persist();
     } catch(error) {state.error=String(error?.message || error);persist();}
     finally {state.loading=false;changed(snapshot());}
+    return true;
   }
   function refresh(force = false) {
     if (refreshJob) return refreshJob;
     refreshJob=(async()=>{
       await loadModels();
-      for(const id of RADAR_SOURCE_IDS) await request(id,force);
+      let requested=false;
+      for(const id of RADAR_SOURCE_IDS)if(await request(id,force,requested))requested=true;
     })().finally(()=>{refreshJob=null;});
     return refreshJob;
   }
@@ -116,24 +131,30 @@ function radarScoreStyle(score, ranks) {
 
 export function radarMarkup(snapshot, locale = 'zh') {
   const en=locale==='en', esc=radarEscape;
-  const labels=en?{tests:'Four tasks',ratings:'Community · 7d',speed:'Speed · 5m'}:{tests:'四题测试',ratings:'社区 · 7天',speed:'速度 · 5分钟'};
+  const labels=en?{tests:'IQ',ratings:'Ratings',speed:'Speed'}:{tests:'智商',ratings:'打分',speed:'速度'};
   const times=RADAR_SOURCE_IDS.map(id=>snapshot.sources[id].successAt).filter(at=>at!==null);
-  const partial=RADAR_SOURCE_IDS.some(id=>snapshot.sources[id].error || snapshot.sources[id].successAt===null);
+  const partial=Boolean(snapshot.modelsError)||RADAR_SOURCE_IDS.some(id=>snapshot.sources[id].error || snapshot.sources[id].successAt===null);
   const formatTime=at=>new Date(at).toLocaleTimeString(en?'en-GB':'zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
-  const updated=times.length?formatTime(Math.min(...times)):'—';
-  const sourceTitle=id=>{
-    const s=snapshot.sources[id];
-    const status=s.error?(s.successAt!==null?(en?'Old value · refresh failed':'旧值 · 刷新失败'):(en?'Not connected':'未接入')):s.loading?(en?'Refreshing':'刷新中'):s.successAt===null?(en?'Not loaded':'未读取'):(en?'Updated':'已更新');
-    return `${labels[id]} · ${s.successAt===null?'—':formatTime(s.successAt)} · ${status}`;
-  };
-  const cell=(text,id,label)=>`<span class="radar-value${snapshot.sources[id].error?' radar-stale':''}" title="${esc(label+' · '+sourceTitle(id))}">${esc(text)}</span>`;
-  const number=(n,digits=2)=>radarNumber(n)===null?'—':n.toFixed(digits);
+  const refreshedAt=snapshot.refreshedAt??(times.length?Math.max(...times):null);
+  const updated=refreshedAt===null?'—':formatTime(refreshedAt);
+  const cell=text=>`<span class="radar-value">${esc(text)}</span>`;
+  const number=n=>radarNumber(n)===null?'—':n.toFixed(1);
+  const scoreNumber=n=>radarNumber(n)===null||n>150?'—':n.toFixed(1);
+  const modelName=model=>model.name.replace(/^gpt[- ]/i,'').replace(/^(\d[\d.]*)-/,'$1 ');
+  const ratingEntries=snapshot.models.flatMap(model=>model.efforts.map(effort=>{
+    const rating=snapshot.sources.ratings.values?.[radarKey(model.id,effort)];
+    return {model,effort,average:radarNumber(rating?.average),count:rating?.count};
+  })).filter(r=>r.average!==null&&Number.isInteger(r.count)&&r.count>10)
+    .sort((a,b)=>b.average-a.average||b.count-a.count||radarModelOrder(a.model,b.model)).slice(0,6);
+  const ratingScores=[...new Set(ratingEntries.map(r=>r.average))].sort((a,b)=>a-b);
+  const ratingRanks=new Map(ratingScores.map((score,index)=>[score,ratingScores.length===1?0.5:index/(ratingScores.length-1)]));
+  const ratings=`<section class="radar-ratings"><div class="radar-ratings-head"><strong>${en?'Community model ratings':'模型社区评分'}</strong><span>${en?'7d · more than 10 votes':'近7天 · 超过10人'}</span></div><div class="radar-ratings-grid">${ratingEntries.map(r=>`<div class="radar-rating" data-rating-model="${esc(r.model.id)}" data-rating-effort="${esc(r.effort)}" data-rating-count="${r.count}" style="${radarScoreStyle(r.average,ratingRanks)}"><span class="radar-rating-model">${esc(modelName(r.model))}</span><span class="radar-rating-effort">${esc(r.effort.toUpperCase())}</span><strong class="radar-rating-score">${number(r.average)}</strong></div>`).join('')||'<span class="radar-empty">—</span>'}</div></section>`;
   // Shared scores share a rank; hidden models and unsupported efforts cannot change the color scale.
   const scores=[...new Set(snapshot.models.flatMap(model=>model.efforts.map(effort=>snapshot.sources.tests.values?.[radarKey(model.id,effort)]?.score))
     .filter(score=>radarNumber(score)!==null&&score<=150))].sort((a,b)=>a-b);
   const ranks=new Map(scores.map((score,index)=>[score,scores.length===1?0.5:index/(scores.length-1)]));
   const groups=[...snapshot.models].sort(radarModelOrder).map(model=>{
-    const display=model.name.replace(/^gpt[- ]/i,'').replace(/^(\d[\d.]*)-/,'$1 ');
+    const display=modelName(model);
     const speed=snapshot.sources.speed.values?.[model.id];
     const rank=effort=>{const at=radarEffortOrder.indexOf(effort);return at<0?radarEffortOrder.length:at;};
     const efforts=[...model.efforts].sort((a,b)=>rank(a)-rank(b));
@@ -143,18 +164,24 @@ export function radarMarkup(snapshot, locale = 'zh') {
       const left=effortScore(a),right=effortScore(b);
       return left===null?(right===null?0:1):right===null?-1:right-left;
     });
-    const summary=scoredEfforts.slice(0,4).map(effort=>{
+    const summary=scoredEfforts.slice(0,3).map(effort=>{
       const score=snapshot.sources.tests.values?.[radarKey(model.id,effort)]?.score;
-      return `<span class="radar-summary-score${snapshot.sources.tests.error?' radar-stale':''}" style="${radarScoreStyle(score,ranks)}" title="${esc(effort.toUpperCase()+' · '+sourceTitle('tests'))}">${esc(letter(effort))} ${number(radarNumber(score)!==null&&score<=150?score:null)}</span>`;
+      return `<span class="radar-summary-score" data-radar-effort="${esc(effort)}" style="${radarScoreStyle(score,ranks)}">${esc(letter(effort))}:<span class="radar-summary-value">${scoreNumber(score).padStart(5,' ')}</span></span>`;
     }).join('');
     const rows=scoredEfforts.map(effort=>{
-      const key=radarKey(model.id,effort), test=snapshot.sources.tests.values?.[key], rating=snapshot.sources.ratings.values?.[key];
+      const key=radarKey(model.id,effort), test=snapshot.sources.tests.values?.[key];
       const score=radarNumber(test?.score), validScore=score!==null&&score<=150?score:null;
       const cost=radarNumber(test?.cost);
-      return `<div class="radar-effort-row" style="${radarScoreStyle(validScore,ranks)}"><span class="radar-effort" title="${esc(effort.toUpperCase())}">${esc(effort.toUpperCase())}</span>${cell(number(validScore),'tests',en?'Four-task score /150':'四题总分 /150')}${cell(cost===null?'—':'$'+cost.toFixed(4).replace(/\.?0+$/,''),'tests',en?'Four-task API-equivalent USD estimate':'四题 API 等价美元估算')}${cell(radarDuration(test?.seconds),'tests',en?'Four-task elapsed time':'四题总耗时')}${cell(number(rating?.average),'ratings',(en?'Community score · 7d':'近7天社区体感分')+(rating?.count==null?'':` · n=${rating.count}`))}</div>`;
+      return `<div class="radar-effort-row" style="${radarScoreStyle(validScore,ranks)}"><span class="radar-effort" data-radar-effort="${esc(effort)}">${esc(effort.toUpperCase())}</span>${cell(scoreNumber(validScore))}${cell(cost===null?'—':'$'+cost.toFixed(4).replace(/\.?0+$/,''))}${cell(radarDuration(test?.seconds))}</div>`;
     }).join('');
-    return `<details class="radar-model" data-radar-model="${esc(model.id)}"><summary class="radar-model-head"><strong title="${esc(display)}">${esc(display)}</strong><span class="radar-model-speed${snapshot.sources.speed.error?' radar-stale':''}" title="${esc(sourceTitle('speed')+' · '+(en?'Model output speed, mixed efforts and service tiers':'模型级输出速度，混合推理档位与服务档位'))}">${radarNumber(speed)===null?'—':speed.toFixed(1)+'t/s'}</span><span class="radar-model-scores">${summary}</span></summary>${rows}</details>`;
+    return `<details class="radar-model" data-radar-model="${esc(model.id)}"><summary class="radar-model-head"><strong>${esc(display)}</strong><span class="radar-model-speed">${radarNumber(speed)===null?'—':`<span class="radar-speed-value">${speed.toFixed(1)}</span><span>t/s</span>`}</span><span class="radar-model-scores">${summary}</span></summary>${rows}</details>`;
   }).join('');
   const loading=RADAR_SOURCE_IDS.some(id=>snapshot.sources[id].loading);
-  return `<header class="codex-radar-head"><a href="https://codexradar.com" data-radar-link>codexradar.com</a><span class="radar-updated" title="${en?'Oldest successful source update; individual times below':'按最早的来源成功时间显示；各来源时间见下方'}">${partial?(en?'Partial update':'部分更新'):(en?'Updated':'更新')} ${esc(updated)}</span><button type="button" class="icon-button" data-radar-refresh aria-label="${en?'Refresh':'刷新'}" title="${en?'Refresh all sources':'刷新全部来源'}" aria-busy="${loading}">↻</button></header><div class="codex-radar-body">${snapshot.modelsError?`<p class="radar-access-note">${en?'Local model list unavailable':'本机模型清单读取失败'}</p>`:''}${groups||`<p class="radar-empty">${en?'Reading local model list…':'正在读取本机模型清单…'}</p>`}</div><footer class="codex-radar-sources">${RADAR_SOURCE_IDS.map(id=>`<span class="${snapshot.sources[id].error?'radar-stale':''}" title="${esc(snapshot.sources[id].error||'')}">${esc(sourceTitle(id))}</span>`).join('')}</footer>`;
+  const sourceStates=RADAR_SOURCE_IDS.map(id=>{
+    const source=snapshot.sources[id],status=source.loading?'loading':source.error?'error':source.successAt===null?'unknown':'success';
+    const mark={loading:'↻',error:'×',unknown:'—',success:'✓'}[status];
+    const label=en?{loading:'Refreshing',error:'Failed; previous values retained',unknown:'Not updated',success:'Updated'}[status]:{loading:'刷新中',error:'更新失败，保留旧值',unknown:'未更新',success:'更新成功'}[status];
+    return `<span class="radar-source-state ${status}" aria-label="${esc(labels[id]+' '+label)}">${esc(labels[id])}<b aria-hidden="true">${mark}</b></span>`;
+  }).join('');
+  return `<header class="codex-radar-head"><a href="https://codexradar.com" data-radar-link>codexradar.com</a><span class="radar-updated" aria-label="${esc((en?'Refresh time ':'刷新时间 ')+updated+' · '+(partial?(en?'Incomplete update':'更新不完全'):(en?'Updated':'已更新')))}">${esc(updated)}</span><span class="radar-source-states">${sourceStates}</span><button type="button" class="icon-button" data-radar-refresh aria-label="${en?'Refresh':'刷新'}" aria-busy="${loading}">↻</button><button type="button" class="icon-button" data-radar-close aria-label="${en?'Close':'关闭'}">×</button></header><div class="codex-radar-body">${snapshot.modelsError?`<p class="radar-access-note">${en?'Local model list unavailable':'本机模型清单读取失败'}</p>`:''}${ratings}${groups||`<p class="radar-empty">${en?'Reading local model list…':'正在读取本机模型清单…'}</p>`}</div>`;
 }

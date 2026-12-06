@@ -8,6 +8,10 @@ pub(crate) struct Generation {
     pub turn_id: String,
     pub phase: String,
     pub at: Option<i64>,
+    pub since: Option<i64>,
+    pub waiting_since: Option<i64>,
+    pub previous_phase: Option<String>,
+    pub previous_ms: Option<u64>,
     pub config: SpeedConfig,
 }
 
@@ -21,6 +25,20 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn phase(&mut self, phase: &str, at: Option<i64>) {
+        if self.value.phase != phase {
+            self.value.previous_phase = None;
+            self.value.previous_ms = None;
+            if !self.value.phase.is_empty() && self.value.phase != "idle" {
+                if let Some((start, end)) = self.value.since.zip(at).filter(|(s, e)| e >= s) {
+                    self.value.previous_phase = Some(self.value.phase.clone());
+                    self.value.previous_ms = Some((end - start) as u64);
+                }
+            }
+            self.value.phase = phase.into();
+            self.value.since = at;
+        }
+    }
     pub fn new(target: &str) -> Self {
         Self {
             target: target.into(),
@@ -69,12 +87,19 @@ impl State {
             return;
         }
         if record.kind == "turn_context" {
-            self.value.turn_id = p.turn_id.clone().unwrap_or_default();
-            self.value.config = SpeedConfig {
-                model: p.model.clone(),
-                effort: p.effort.clone(),
-                service_tier: self.tier.clone(),
-            };
+            let Some(turn) = p.turn_id.as_ref() else { return; };
+            if &self.value.turn_id != turn {
+                self.value.turn_id.clone_from(turn);
+                self.value.config = SpeedConfig { service_tier: self.tier.clone(), ..Default::default() };
+            }
+            let config = &mut self.value.config;
+            let same_model = config.model.is_none() || p.model.is_none() || config.model == p.model;
+            if config.model.is_none() {
+                config.model.clone_from(&p.model);
+            }
+            if same_model && config.effort.is_none() {
+                config.effort.clone_from(&p.effort);
+            }
         }
     }
 }
@@ -85,6 +110,23 @@ mod tests {
     use serde_json::{json, Value};
     fn apply(state: &mut State, kind: &str, payload: Value, second: u8) {
         state.apply(&serde_json::from_value(json!({"type":kind,"timestamp":format!("2026-10-28T00:00:{second:02}Z"),"payload":payload})).unwrap());
+    }
+    #[test]
+    fn opening_model_is_stable_and_late_context_fills_the_new_turn() {
+        let mut state=State::new("main");
+        apply(&mut state,"session_meta",json!({"id":"main"}),0);
+        apply(&mut state,"turn_context",json!({"turn_id":"old","model":"first","effort":"high"}),1);
+        apply(&mut state,"turn_context",json!({"turn_id":"old","model":"later","effort":"low"}),2);
+        assert_eq!(state.value.config.model.as_deref(),Some("first"));
+        assert_eq!(state.value.config.effort.as_deref(),Some("high"));
+        apply(&mut state,"event_msg",json!({"type":"thread_settings_applied","thread_settings":{"model":"unsent"}}),3);
+        apply(&mut state,"event_msg",json!({"type":"task_started","turn_id":"new"}),4);
+        apply(&mut state,"response_item",json!({"type":"function_call_output"}),55);
+        assert_eq!(state.value.turn_id,"old");
+        apply(&mut state,"turn_context",json!({"turn_id":"new","model":"second","effort":"xhigh"}),56);
+        assert_eq!(state.value.turn_id,"new");
+        assert_eq!(state.value.config.model.as_deref(),Some("second"));
+        assert_eq!(state.value.config.effort.as_deref(),Some("xhigh"));
     }
     #[test]
     fn tools_and_late_lifecycle_events_do_not_replace_the_speed_configuration() {

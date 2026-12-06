@@ -1,7 +1,7 @@
 pub mod context;
 pub mod costs;
 pub mod ledger;
-mod pricing;
+pub(crate) mod pricing;
 
 use rusqlite::Connection;
 use std::{
@@ -31,6 +31,8 @@ fn open_database(path: &Path) -> Result<Connection, String> {
          CREATE TABLE IF NOT EXISTS quota_samples(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,until INTEGER NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS quota_account ON quota_samples(account,id);
          CREATE TABLE IF NOT EXISTS quota_ack(event_id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS quota_notice_scan(account TEXT PRIMARY KEY,since INTEGER NOT NULL,through INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS quota_notice_seen(account TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(account,event_id));
          CREATE TABLE IF NOT EXISTS quota_derivations(account TEXT NOT NULL,scope TEXT NOT NULL,version INTEGER NOT NULL,inputs INTEGER NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(account,scope));
          CREATE TABLE IF NOT EXISTS quota_event_alias(account TEXT NOT NULL,minutes INTEGER NOT NULL,old_id TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(account,minutes,old_id));
          CREATE TABLE IF NOT EXISTS quota_card_history(scope TEXT NOT NULL,event_id TEXT NOT NULL,kind TEXT NOT NULL,occurred_at INTEGER NOT NULL,PRIMARY KEY(scope,event_id));

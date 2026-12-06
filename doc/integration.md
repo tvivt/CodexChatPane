@@ -31,6 +31,8 @@ New snapshots carry `observation_source=online-mcp/cli-fallback`; imported obser
 
 At startup, the app checks key SQLite tables and columns. If the schema does not match, it reports an incompatibility instead of guessing what fields mean.
 
+Desktop diagnostics follow the target Codex process and installation identity across Store and older installs. Incremental reads handle rotation, same-name replacements, truncation and incomplete lines. Actions that require desktop activation use evidence from the target window. If the window is ambiguous, a different window in the same process is insufficient.
+
 ## 2. Deep links
 
 Main supported routes:

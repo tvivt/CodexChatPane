@@ -241,6 +241,55 @@ fn weekly_early_threshold_is_inclusive_and_a_gap_alone_is_not_natural() {
 }
 
 #[test]
+fn merged_weekly_first_use_survives_a_brief_old_snapshot_overlap() {
+    let first_use=1_000_000;
+    let width=604800;
+    let point=|id,offset,used,deadline,source:&str| {
+        let mut row=sample(id,first_use,used,deadline);
+        row.at+=offset;
+        row.until=row.at;
+        row.value.primary.as_mut().unwrap().window_minutes=10080;
+        row.value.observation_source=Some(source.into());
+        row
+    };
+    let live_rows=vec![
+        point(1,-90_000,94.0,first_use+width-60_000,"online-mcp"),
+        point(2,-27_000,95.0,first_use+width-60_000,"online-mcp"),
+        point(3,32_000,0.0,first_use+width,"online-mcp"),
+        point(4,120_000,1.0,first_use+width,"online-mcp"),
+    ];
+    let dir=tempfile::tempdir().unwrap();
+    let db=crate::usage::database(dir.path()).unwrap();
+    let live=resolve(&db,"test","overlap-live",&live_rows,None,&[]).unwrap();
+    let current=|state:&State|state.cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap();
+    assert_eq!(current(&live).started_at,Some(first_use*1000));
+    let mut rows=live_rows.clone();
+    rows.extend([
+        point(-1,1_424,96.0,first_use+width-60_000,"history-log"),
+        point(-2,13_446,0.0,first_use+width,"history-log"),
+    ]);
+    let merged=resolve(&db,"test","overlap-history",&rows,Some(&live),&[]).unwrap();
+    assert_eq!(current(&merged).id,current(&live).id);
+    assert_eq!(current(&merged).started_at,Some(first_use*1000),"a 1.424s old snapshot must not erase the proven first-use time");
+    let mut legacy=merged.clone();
+    for cycle in legacy.projected.as_mut().unwrap().iter_mut().filter(|c|c.ended_at.is_none()) {
+        cycle.started_at=None;
+    }
+    db.execute("UPDATE quota_derivations SET state=?1 WHERE account='test' AND scope='overlap-history'",[serde_json::to_string(&legacy).unwrap()]).unwrap();
+    drop(db);
+    let db=crate::usage::database(dir.path()).unwrap();
+    let replay=resolve(&db,"test","overlap-history",&rows,Some(&live),&[]).unwrap();
+    assert_eq!(current(&replay).started_at,Some(first_use*1000),"reopening repairs a cached missing start without inventing a new cycle");
+    let mut conflicting=live_rows;
+    conflicting.extend([
+        point(-1,6_000,96.0,first_use+width-60_000,"history-log"),
+        point(-2,13_446,0.0,first_use+width,"history-log"),
+    ]);
+    let unknown=resolve(&db,"test","overlap-conflict",&conflicting,Some(&live),&[]).unwrap();
+    assert!(current(&unknown).started_at.is_none(),"a conflict outside the existing 5s tolerance must not borrow the live start");
+}
+
+#[test]
 fn weekly_deadline_jitter_within_three_minutes_keeps_the_known_start_and_no_extra_period() {
     let start = 1_000_000;
     let expiry = start + 604800;
@@ -638,7 +687,7 @@ fn a_recovery_that_returns_to_the_old_deadline_cannot_confirm_the_anomalous_wind
 }
 
 #[test]
-fn account_and_plan_boundaries_are_separate_from_early_reset_events() {
+fn plan_changes_keep_the_period_but_account_boundaries_remain_separate() {
     let mut plan = sample(2, 20, 30.0, 1000);
     plan.value.plan_type = Some("pro".into());
     let mut returned = sample(3, 30, 30.0, 1000);
@@ -646,13 +695,70 @@ fn account_and_plan_boundaries_are_separate_from_early_reset_events() {
     returned.account_boundary = true;
     let state = derive(&[sample(1, 10, 30.0, 1000), plan, returned]);
     let events = ended(&state);
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 1);
     assert!(events.iter().all(|c| matches!(
         c.reset_type.as_deref(),
-        Some("plan_changed" | "account_changed")
+        Some("account_changed")
     )));
     assert_eq!(state.windows[&300].cycle.started_at, Some(30_000));
     assert!(state.windows[&300].cycle.incomplete);
+}
+
+#[test]
+fn plan_change_replays_legacy_cache_without_losing_known_start_or_new_balance() {
+    let start = 1_795_695_900;
+    let expiry = start + 604800;
+    let point = |id, at, used, deadline, plan: &str| {
+        let mut row = sample(id, at, used, deadline);
+        row.value.primary.as_mut().unwrap().window_minutes = 10080;
+        row.value.plan_type = Some(plan.into());
+        row
+    };
+    let mut samples = vec![
+        point(1,start+60,40.0,expiry,"plus"),
+        point(2,start+180,41.0,expiry,"plus"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::usage::database(dir.path()).unwrap();
+    let first = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(first.cycles()[0].started_at,Some(start*1000));
+    let changed = point(3,start+172800,10.0,expiry,"pro");
+    let mut legacy = first.clone();
+    let mut window = legacy.windows.remove(&10080).unwrap();
+    let before = window.last.clone();
+    let mut after = before.clone();
+    after.id = changed.id;
+    after.at = changed.at;
+    after.used = 10.0;
+    after.plan = Some("pro".into());
+    legacy.reset(&mut window,&before,&after,&after,"plan_changed",None);
+    legacy.windows.insert(10080,window);
+    samples.push(changed);
+    db.execute("UPDATE quota_derivations SET version=5,inputs=?1,fingerprint=?2,state=?3 WHERE account='test' AND scope='plan'",params![samples.len(),fingerprint(&observations(&samples)).unwrap(),serde_json::to_string(&legacy).unwrap()]).unwrap();
+    let replayed = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    let cycle = replayed.cycles().pop().unwrap();
+    assert_eq!(replayed.cycles().len(),1);
+    assert_eq!(cycle.started_at,Some(start*1000));
+    assert_eq!(cycle.scheduled_reset,Some(expiry*1000));
+    assert_eq!(cycle.remaining,90.0);
+    assert!(cycle.ended_at.is_none());
+    let again = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(again.cycles()[0].started_at,cycle.started_at);
+    samples.extend([
+        point(4,expiry+30,0.0,expiry+604800,"pro"),
+        point(5,expiry+150,1.0,expiry+604800,"pro"),
+    ]);
+    let next = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(next.cycles().len(),2);
+    let closed = ended(&next).pop().unwrap();
+    assert_eq!(closed.started_at,Some(start*1000));
+    assert_eq!(closed.ended_at,Some(expiry*1000));
+    let current = next.cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap();
+    assert_eq!(current.started_at,Some(expiry*1000));
+    assert_eq!(current.remaining,99.0);
+    let unknown = resolve(&db,"test","observation",&samples[2..3],None,&[]).unwrap();
+    assert_eq!(unknown.cycles()[0].started_at,None);
+    assert_eq!(unknown.cycles()[0].observed_start,samples[2].at);
 }
 
 #[test]

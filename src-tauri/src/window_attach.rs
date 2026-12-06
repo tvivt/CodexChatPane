@@ -190,6 +190,12 @@ mod windows {
     #[derive(Clone)]
     pub struct State(Arc<AtomicU8>);
 
+    impl State {
+        pub(crate) fn follows_codex(&self) -> bool {
+            self.0.load(Ordering::Relaxed) == 1
+        }
+    }
+
     impl Default for State {
         fn default() -> Self {
             Self(Arc::new(AtomicU8::new(1)))
@@ -249,6 +255,47 @@ mod windows {
             flags: u32,
         ) -> i32;
         fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: Hwnd,
+            attribute: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    pub fn configure_main_frame(window: &tauri::WebviewWindow, logger: &Logger) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let color: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE preserves the native resize frame.
+        let result = unsafe {
+            DwmSetWindowAttribute(hwnd.0 as Hwnd, 34, &color as *const _ as *const c_void, 4)
+        };
+        if result >= 0 {
+            logger.info(format!(
+                "main border suppressed hwnd={:?} hresult=0x{result:08X}",
+                hwnd.0
+            ));
+        } else {
+            logger.warn(format!(
+                "main border suppression unavailable hresult=0x{result:08X}"
+            ));
+        }
+        let corners: u32 = 2; // DWMWCP_ROUND
+        let result = unsafe {
+            DwmSetWindowAttribute(hwnd.0 as Hwnd, 33, &corners as *const _ as *const c_void, 4)
+        };
+        if result >= 0 {
+            logger.info("main rounded corners enabled");
+        } else {
+            logger.warn(format!(
+                "main rounded corners unavailable hresult=0x{result:08X}"
+            ));
+        }
     }
 
     #[link(name = "kernel32")]
@@ -449,10 +496,11 @@ mod windows {
         state: &State,
         logger: &Logger,
     ) -> Result<(), String> {
+        let pane = window.hwnd().map_err(|error| error.to_string())?.0 as Hwnd;
+        set_taskbar_visibility(pane, false, logger);
         if state.0.load(Ordering::Relaxed) != 1 {
             return Ok(());
         }
-        let pane = window.hwnd().map_err(|error| error.to_string())?.0 as Hwnd;
         attach_existing_codex(pane, logger)
     }
 
@@ -482,6 +530,33 @@ mod windows {
                 result,
                 last_error
             ));
+        }
+    }
+
+    type TaskbarProc=unsafe extern "system" fn(Hwnd,u32,usize,isize,usize,usize)->isize;
+    #[link(name="comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(hwnd:Hwnd,proc:TaskbarProc,id:usize,data:usize)->i32;
+        fn RemoveWindowSubclass(hwnd:Hwnd,proc:TaskbarProc,id:usize)->i32;
+        fn DefSubclassProc(hwnd:Hwnd,msg:u32,w:usize,l:isize)->isize;
+    }
+    #[repr(C)]
+    struct WindowStyles { old:u32,new:u32 }
+    unsafe extern "system" fn keep_off_taskbar(hwnd:Hwnd,msg:u32,w:usize,l:isize,id:usize,_:usize)->isize {
+        if msg==0x007c && w as i32==GWL_EXSTYLE && l!=0 { // WM_STYLECHANGING
+            // Tao rebuilds extended styles on show/restore; keep the tray policy in that write.
+            let styles=&mut *(l as *mut WindowStyles);
+            styles.new=(styles.new & !(WS_EX_APPWINDOW as u32)) | WS_EX_TOOLWINDOW as u32;
+        }else if msg==0x0082 {RemoveWindowSubclass(hwnd,keep_off_taskbar,id);} // WM_NCDESTROY
+        DefSubclassProc(hwnd,msg,w,l)
+    }
+    pub fn hide_taskbar(window: &tauri::WebviewWindow, logger: &Logger) {
+        if let Ok(hwnd)=window.hwnd() {
+            let hwnd=hwnd.0 as usize;let log=logger.clone();
+            if let Err(error)=window.run_on_main_thread(move || unsafe {
+                if SetWindowSubclass(hwnd as Hwnd,keep_off_taskbar,0x50435442,0)==0 {log.warn("taskbar style guard unavailable");}
+                set_taskbar_visibility(hwnd as Hwnd,false,&log);
+            }) {logger.warn(format!("taskbar initialization failed: {error}"));}
         }
     }
 
@@ -600,8 +675,9 @@ mod windows {
             let previous = SetWindowLongPtrW(pane, GWLP_HWNDPARENT, owner as isize);
             (previous, GetLastError())
         };
+        let current = unsafe { GetWindow(pane, GW_OWNER) };
+        crate::desktop_logs::follow_owner(window_process_id(current));
         if detailed {
-            let current = unsafe { GetWindow(pane, GW_OWNER) };
             logger.debug(format!(
                 "set_owner before=[{}] requested={} previous=0x{:X} current={} win32LastError={} after=[{}]",
                 before.unwrap_or_default(),
@@ -1118,7 +1194,7 @@ mod windows {
             "set_mode previous={previous} current={mode} pane={}",
             window_identity(pane)
         ));
-        set_taskbar_visibility(pane, mode != 1, logger);
+        set_taskbar_visibility(pane, false, logger);
         if mode != 1 {
             tray_state.clear_auto_closed();
             set_owner(pane, std::ptr::null_mut(), logger);
@@ -1244,6 +1320,8 @@ mod other {
 
     #[derive(Clone, Default)]
     pub struct State;
+    pub fn configure_main_frame(_: &tauri::WebviewWindow, _: &Logger) {}
+    pub fn hide_taskbar(_: &tauri::WebviewWindow, _: &Logger) {}
     pub fn start(_: tauri::AppHandle, _: State, _: TrayState, _: Logger) {}
     pub fn prepare_open(_: &tauri::Window, _: &State, _: &Logger) -> Result<(), String> {
         Ok(())

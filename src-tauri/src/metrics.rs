@@ -8,15 +8,38 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-mod agents;
+pub(crate) mod agents;
 pub(crate) mod analysis;
 pub(crate) mod details;
 mod latest;
 mod legacy;
+mod timing;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    #[serde(default)]
+    pub request_speed: Option<f64>,
+    #[serde(default)]
+    pub model_ms: u64,
+    #[serde(default)]
+    pub timed_request_count: usize,
+    #[serde(default)]
+    pub timed_output_tokens: u64,
+    #[serde(default)]
+    pub request_coverage: Option<f64>,
+    #[serde(default)]
+    pub request_timing_estimated: bool,
+    #[serde(default)]
+    pub first_visible_ms: Option<f64>,
+    #[serde(default)]
+    pub model_elapsed_ms: Option<u64>,
+    #[serde(default)]
+    pub model_observed_at: Option<i64>,
+    #[serde(default)]
+    pub model_active: bool,
+    #[serde(default)]
+    pub recorded_output_tokens: Option<u64>,
     pub input_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -35,6 +58,14 @@ pub struct Summary {
     pub ttft_estimated: bool,
     pub duration_ms: Option<u64>,
     pub tool_wait_ms: u64,
+    #[serde(default)]
+    pub model_wait_ms: Option<u64>,
+    #[serde(default)]
+    pub model_waiting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_ms: Option<u64>,
     pub turn_count: usize,
     pub completed_turn_count: usize,
     #[serde(default)]
@@ -44,12 +75,22 @@ pub struct Summary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
+    #[serde(default)]
+    pub model_start_ms: Option<i64>,
+    #[serde(default)]
+    pub model_intervals: Vec<(i64, i64)>,
+    #[serde(default)]
+    pub model_excluded_reason: Option<String>,
+    #[serde(default)]
+    pub model_timing_estimated: bool,
     pub response_id: String,
     pub input_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     pub start_ms: Option<i64>,
+    #[serde(default)]
+    pub first_output_ms: Option<i64>,
     pub end_ms: Option<i64>,
     pub included: bool,
     pub excluded_reason: Option<String>,
@@ -77,6 +118,16 @@ pub struct Activity {
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
     pub turn_id: String,
+    #[serde(default)]
+    pub latest_request: Option<Summary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_request_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_turn_speed: Option<PreviousTurnSpeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_start_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_end_at: Option<i64>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub service_tier: Option<String>,
@@ -87,6 +138,19 @@ pub struct Turn {
     pub requests: Vec<Request>,
     pub activities: Vec<Activity>,
     pub consumption: Option<crate::usage::costs::Totals>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousTurnSpeed {
+    pub ended_at: Option<i64>,
+    pub speed: Option<f64>,
+}
+
+impl From<&Turn> for PreviousTurnSpeed {
+    fn from(turn: &Turn) -> Self {
+        Self { ended_at: turn.observed_end_at, speed: turn.recent_request_speed }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -115,6 +179,8 @@ pub struct Subagent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMetrics {
+    #[serde(default)]
+    pub latest_request: Option<Summary>,
     pub thread_id: String,
     pub title: String,
     pub cwd: Option<String>,
@@ -123,6 +189,8 @@ pub struct ChatMetrics {
     pub archived: bool,
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
+    #[serde(default)]
+    pub last_activity_at: Option<i64>,
     pub as_of: i64,
     pub complete: bool,
     pub warnings: Vec<String>,
@@ -185,6 +253,11 @@ struct Candidate {
 #[derive(Clone, Serialize, Deserialize)]
 struct TurnState {
     turn: Turn,
+    // Preserve millisecond display bounds without rewriting existing speed samples.
+    #[serde(default)]
+    phase_started_at: Option<i64>,
+    #[serde(default)]
+    phase_completed_at: Option<i64>,
     candidate: Candidate,
     boundary: Option<i64>,
     own: bool,
@@ -199,6 +272,11 @@ impl TurnState {
         Self {
             turn: Turn {
                 turn_id: id.into(),
+                latest_request: None,
+                recent_request_speed: None,
+                previous_turn_speed: None,
+                observed_start_at: None,
+                observed_end_at: None,
                 model: None,
                 effort: None,
                 service_tier: None,
@@ -210,6 +288,8 @@ impl TurnState {
                 activities: vec![],
                 consumption: None,
             },
+            phase_started_at: None,
+            phase_completed_at: None,
             candidate: Candidate::default(),
             boundary: None,
             own: false,
@@ -347,6 +427,7 @@ impl Parser {
             ("event_msg", "task_started") => {
                 let state = self.turn(&id);
                 state.turn.started_at = time_field(p, "started_at").or(at);
+                state.phase_started_at = at.or(state.turn.started_at);
                 state.ttft_started_at = at.or(state.turn.started_at);
             }
             ("event_msg", "task_complete") => {
@@ -354,6 +435,7 @@ impl Parser {
                 state.turn.status = "completed".into();
                 state.turn.started_at = time_field(p, "started_at").or(state.turn.started_at);
                 state.turn.completed_at = time_field(p, "completed_at").or(at);
+                state.phase_completed_at = at.or(state.turn.completed_at);
                 state.native_ttft = p["time_to_first_token_ms"].as_f64().filter(|n| *n >= 0.0);
                 state.duration = p["duration_ms"].as_u64();
             }
@@ -361,8 +443,16 @@ impl Parser {
                 let state = self.turn(&id);
                 state.turn.status = "interrupted".into();
                 state.turn.completed_at = time_field(p, "completed_at").or(at);
+                state.phase_completed_at = at.or(state.turn.completed_at);
                 state.duration = p["duration_ms"].as_u64();
                 state.native_ttft = p["time_to_first_token_ms"].as_f64().filter(|n| *n >= 0.0);
+            }
+            ("event_msg", "item_started") => {
+                if matches!(text(&p["item"]["type"]), "Reasoning" | "AgentMessage") {
+                    if let Some(start) = p["started_at_ms"].as_i64().or(at) {
+                        self.turn(&id).candidate.outputs.push(start);
+                    }
+                }
             }
             ("event_msg", "item_completed") => self.item(&id, p, at),
             ("event_msg", "token_count") => {
@@ -606,6 +696,12 @@ impl Parser {
             reason = Some("跨越前一请求");
         }
         let request = Request {
+            model_start_ms: None,
+            model_intervals: vec![],
+            model_timing_estimated: true,
+            model_excluded_reason: reason
+                .filter(|reason| matches!(*reason, "日志段不完整" | "用量字段无效"))
+                .map(str::to_owned),
             response_id: response.into(),
             input_tokens: usage.input_tokens,
             cached_input_tokens: usage.cached_input_tokens,
@@ -613,6 +709,7 @@ impl Parser {
             reasoning_tokens: usage.reasoning_output_tokens,
             total_tokens: usage.total_tokens,
             start_ms: start,
+            first_output_ms: candidate.outputs.iter().min().copied(),
             end_ms: end,
             included: reason.is_none(),
             excluded_reason: reason.map(str::to_owned),
@@ -629,7 +726,14 @@ impl Parser {
             .insert(response.into(), (usage, turn.into(), index));
     }
 
-    fn finish(mut self) -> (Vec<Turn>, Vec<Tool>, Vec<Subagent>, Vec<String>, bool) {
+    fn finish(self) -> (Vec<Turn>, Vec<Tool>, Vec<Subagent>, Vec<String>, bool) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        self.finish_at(now)
+    }
+    fn finish_at(mut self, now: i64) -> (Vec<Turn>, Vec<Tool>, Vec<Subagent>, Vec<String>, bool) {
         let mut waits: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
         let mut missing = HashMap::<String, Vec<i64>>::new();
         for call in self.calls.values() {
@@ -649,16 +753,34 @@ impl Parser {
                     .push(call.start);
             }
         }
-        if !missing.is_empty() {
+        if missing.keys().any(|id| {
+            self.turns
+                .get(id)
+                .is_some_and(|state| state.turn.status != "inProgress")
+        }) {
             self.warning("部分工具缺少返回记录，相关速度样本已排除");
         }
         let mut previous_end = None;
-        let mut turns = vec![];
+        let mut turns = Vec::<Turn>::new();
         for id in self.order.clone() {
             let Some(mut state) = self.turns.remove(&id).filter(|state| state.own) else {
                 continue;
             };
             let intervals = waits.get(&id).cloned().unwrap_or_default();
+            timing::requests(
+                &mut state.turn.requests,
+                state.turn.started_at,
+                &intervals,
+                missing.get(&id).map(Vec::as_slice).unwrap_or_default(),
+            );
+            // Native TTFT covers the first request only; later requests use observable output boundaries.
+            if let Some(request) = state.turn.requests.first_mut() {
+                if let Some(first) = state.turn.started_at.zip(state.native_ttft)
+                    .map(|(start, wait)| start.saturating_add(wait.round() as i64))
+                {
+                    request.first_output_ms = Some(first);
+                }
+            }
             for request in &mut state.turn.requests {
                 if request.included {
                     let start = request.start_ms.unwrap();
@@ -678,6 +800,25 @@ impl Parser {
                 }
             }
             let mut metrics = summarize(&state.turn.requests);
+            timing::turn(
+                &mut metrics,
+                state.turn.started_at,
+                state.turn.completed_at,
+                &state.turn.status,
+                &intervals,
+                missing.get(&id).map(Vec::as_slice).unwrap_or_default(),
+                now,
+            );
+            if state.turn.status == "inProgress" {
+                timing::waiting_current(
+                    &mut metrics,
+                    state.turn.requests.last().and_then(|r| r.settled_at).or(state.turn.started_at),
+                    state.candidate.outputs.iter().min().copied().unwrap_or(now),
+                    &intervals,
+                    missing.get(&id).map(Vec::as_slice).unwrap_or_default(),
+                );
+                metrics.model_waiting = metrics.model_active && state.candidate.outputs.is_empty();
+            }
             // Tool-first turns lack a reliable first-token boundary before the first text.
             let estimated_ttft = state
                 .ttft_started_at
@@ -691,6 +832,11 @@ impl Parser {
                 })
                 .map(|(start, first)| (first - start) as f64);
             metrics.ttft_ms = state.native_ttft.or(estimated_ttft);
+            metrics.first_visible_ms = state
+                .ttft_started_at
+                .zip(state.first_text_at)
+                .filter(|(s, e)| e >= s)
+                .map(|(s, e)| (e - s) as f64);
             metrics.ttft_estimated = state.native_ttft.is_none() && metrics.ttft_ms.is_some();
             metrics.ttft_median_ms = metrics.ttft_ms;
             metrics.ttft_sample_count = usize::from(metrics.ttft_ms.is_some());
@@ -699,9 +845,21 @@ impl Parser {
                     .duration
                     .or_else(|| match (state.turn.started_at, state.turn.completed_at) {
                         (Some(s), Some(e)) if e >= s => Some((e - s) as u64),
+                        (Some(s), None) if state.turn.status == "inProgress" && now >= s => {
+                            Some((now - s) as u64)
+                        }
                         _ => None,
                     });
-            metrics.tool_wait_ms = interval_sum(intervals);
+            let mut tool_intervals = intervals;
+            let observed_end = state.phase_completed_at.or(state.turn.completed_at).unwrap_or(now);
+            tool_intervals.extend(
+                missing
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|&start| (start, observed_end.max(start))),
+            );
+            timing::phases(&mut metrics, &state, &tool_intervals, now);
             metrics.turn_count = 1;
             metrics.completed_turn_count = usize::from(state.turn.status == "completed");
             metrics.activity_count = state.turn.activities.len();
@@ -709,6 +867,19 @@ impl Parser {
             if state.turn.requests.is_empty() && state.fallback.is_some() {
                 self.warning("旧日志仅有线程累计用量；轮次用量与生成速度不可用");
             }
+            state.turn.latest_request = state
+                .turn
+                .requests
+                .iter()
+                .rev()
+                .find(|request| request.output_tokens.is_some())
+                .map(|request| summarize(std::slice::from_ref(request)));
+            state.turn.recent_request_speed = recent_request_speed(&state.turn.requests);
+            state.turn.observed_start_at = state.phase_started_at.or(state.turn.started_at);
+            state.turn.observed_end_at = state.phase_completed_at.or(state.turn.completed_at);
+            state.turn.previous_turn_speed = turns.last()
+                .filter(|previous| previous.recent_request_speed.is_some())
+                .map(PreviousTurnSpeed::from);
             state.turn.metrics = metrics;
             turns.push(state.turn);
         }
@@ -725,6 +896,10 @@ impl Parser {
 fn exclude(request: &mut Request, reason: &str) {
     request.included = false;
     request.excluded_reason = Some(reason.into());
+    if reason == "用量冲突" {
+        request.model_intervals.clear();
+        request.model_excluded_reason = Some(reason.into());
+    }
 }
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
@@ -856,6 +1031,7 @@ fn summarize(requests: &[Request]) -> Summary {
         result.valid_output_tokens += request.output_tokens.unwrap_or(0);
         result.generation_ms += (request.end_ms.unwrap() - request.start_ms.unwrap()) as u64;
     }
+    timing::summary(&mut result, requests);
     result.token_speed = (result.generation_ms > 0).then(|| {
         (result.valid_output_tokens - result.valid_request_count as u64) as f64 * 1000.0
             / result.generation_ms as f64
@@ -872,6 +1048,13 @@ fn summarize(requests: &[Request]) -> Summary {
         .map(|output| result.valid_output_tokens as f64 / output as f64);
     result
 }
+fn recent_request_speed(requests: &[Request]) -> Option<f64> {
+    let samples: Vec<_> = requests.iter().rev()
+        .filter(|request| request.settled_at.is_some() && request.output_tokens.is_some() && request.model_excluded_reason.is_none() && !request.model_intervals.is_empty())
+        .take(3).cloned().collect();
+    summarize(&samples).request_speed
+}
+
 fn aggregate(turns: &[Turn]) -> Summary {
     let completed: Vec<_> = turns
         .iter()
@@ -890,13 +1073,22 @@ fn aggregate(turns: &[Turn]) -> Summary {
         .sum();
     summary.duration_ms = sum_options(completed.iter().map(|turn| turn.metrics.duration_ms));
     summary.tool_wait_ms = completed.iter().map(|turn| turn.metrics.tool_wait_ms).sum();
+    summary.model_wait_ms = sum_options(completed.iter().map(|turn| turn.metrics.model_wait_ms));
+    summary.generation_elapsed_ms = completed.iter().filter_map(|turn| turn.metrics.generation_elapsed_ms).reduce(|sum, value| sum + value);
+    summary.compaction_ms = completed.iter().filter_map(|turn| turn.metrics.compaction_ms).reduce(|sum, value| sum + value);
     let mut ttfts: Vec<_> = completed
         .iter()
+        .filter(|turn| !turn.metrics.ttft_estimated)
         .filter_map(|turn| turn.metrics.ttft_ms)
         .collect();
     ttfts.sort_by(f64::total_cmp);
     summary.ttft_sample_count = ttfts.len();
-    summary.ttft_estimated = completed.iter().any(|turn| turn.metrics.ttft_estimated);
+    let visible: Vec<_> = completed
+        .iter()
+        .filter_map(|turn| turn.metrics.first_visible_ms)
+        .collect();
+    summary.first_visible_ms =
+        (!visible.is_empty()).then(|| visible.iter().sum::<f64>() / visible.len() as f64);
     if !ttfts.is_empty() {
         summary.ttft_ms = Some(ttfts.iter().sum::<f64>() / ttfts.len() as f64);
         summary.ttft_median_ms =
@@ -905,15 +1097,25 @@ fn aggregate(turns: &[Turn]) -> Summary {
     summary
 }
 
-pub fn read_latest(thread_id: &str) -> Result<ChatMetrics, String> {
-    latest::read(&crate::source::codex_home()?, thread_id)
+pub fn read_latest(
+    home: &Path,
+    thread_id: &str,
+    turn_id: Option<&str>,
+) -> Result<ChatMetrics, String> {
+    let mut data = latest::read(home, thread_id)?;
+    if let Some(turn_id) = turn_id.filter(|id| !data.turns.iter().any(|turn| turn.turn_id == *id)) {
+        if let Some(turn) = details::read_turn(home, thread_id, turn_id)? {
+            data.turns.push(turn);
+        }
+    }
+    Ok(data)
 }
 
 pub(crate) fn read_own(home: &Path, thread_id: &str) -> Result<ChatMetrics, String> {
     analysis::read(home, thread_id).map(|(data, _)| data)
 }
 
-fn catalog(home: &Path, thread_id: &str) -> Result<(String, ChatMetrics), String> {
+pub(crate) fn catalog(home: &Path, thread_id: &str) -> Result<(String, ChatMetrics), String> {
     let db = Connection::open_with_flags(
         home.join("state_5.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -930,6 +1132,7 @@ fn catalog(home: &Path, thread_id: &str) -> Result<(String, ChatMetrics), String
     Ok((
         path,
         ChatMetrics {
+            latest_request: None,
             thread_id: thread_id.into(),
             title,
             cwd,
@@ -938,6 +1141,7 @@ fn catalog(home: &Path, thread_id: &str) -> Result<(String, ChatMetrics), String
             archived,
             created_at: created.map(|n| n.saturating_mul(1000)),
             updated_at: updated.map(|n| n.saturating_mul(1000)),
+            last_activity_at: None,
             as_of,
             complete: true,
             warnings: vec![],
@@ -1046,7 +1250,7 @@ fn read_at_mode(
         }
     }
     legacy.attach(&mut parser);
-    let (turns, tools, mut subagents, mut warnings, mut complete) = parser.finish();
+    let (turns, tools, mut subagents, mut warnings, mut complete) = parser.finish_at(data.as_of);
     let mut summary = aggregate(&turns);
     if turns.iter().all(|turn| turn.requests.is_empty()) && !subagent && !inherited_history {
         if let Some(usage) = last_fallback {
@@ -1078,12 +1282,16 @@ fn read_at_mode(
     data.warnings = warnings;
     data.parent_thread_id = parent_thread_id;
     data.latest_turn_id = latest_turn_id;
+    data.latest_request = turns
+        .iter()
+        .find(|turn| Some(&turn.turn_id) == data.latest_turn_id.as_ref())
+        .and_then(|turn| turn.latest_request.clone());
     data.summary = summary;
     data.turns = turns;
     data.tools = tools;
     data.subagents = subagents;
     if !usage_only {
-        crate::usage::costs::attach_metrics(&mut data);
+        crate::usage::costs::attach_metrics(home, &mut data);
     }
     Ok(data)
 }
@@ -1092,6 +1300,36 @@ fn read_at_mode(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_first_token_statistics_do_not_mix_visible_reply_estimates() {
+        let mut native = TurnState::new("native").turn;
+        native.status = "completed".into();
+        native.metrics = Summary {
+            ttft_ms: Some(1000.0),
+            first_visible_ms: Some(1000.0),
+            ..Default::default()
+        };
+        let mut estimated = TurnState::new("visible-only").turn;
+        estimated.status = "completed".into();
+        estimated.metrics = Summary {
+            ttft_ms: Some(3000.0),
+            ttft_estimated: true,
+            first_visible_ms: Some(3000.0),
+            ..Default::default()
+        };
+        let summary = aggregate(&[native, estimated.clone()]);
+        assert_eq!(summary.ttft_ms, Some(1000.0));
+        assert_eq!(summary.ttft_median_ms, Some(1000.0));
+        assert_eq!(summary.ttft_sample_count, 1);
+        assert!(!summary.ttft_estimated);
+        assert_eq!(summary.first_visible_ms, Some(2000.0));
+        let visible_only = aggregate(&[estimated]);
+        assert_eq!(visible_only.ttft_ms, None);
+        assert_eq!(visible_only.ttft_median_ms, None);
+        assert_eq!(visible_only.ttft_sample_count, 0);
+        assert_eq!(visible_only.first_visible_ms, Some(3000.0));
+    }
 
     fn event(parser: &mut Parser, payload: Value) {
         parser.apply(json!({"type":"event_msg","payload":payload}));
@@ -1112,6 +1350,145 @@ mod tests {
             parser,
             json!({"type":"task_complete","turn_id":"turn","duration_ms":65000,"time_to_first_token_ms":1800}),
         );
+    }
+
+    #[test]
+    fn cumulative_wait_uses_native_first_request_then_tool_ready_to_output() {
+        let mut parser = Parser::new("main");
+        parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:01Z","payload":{"type":"task_started","turn_id":"turn"}}));
+        output(&mut parser, "Reasoning", "one", 3000, 3900);
+        parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:00:03.900Z","payload":{"type":"function_call","call_id":"tool","name":"tool"}}));
+        usage(&mut parser, "one", 100, 10, "1970-01-01T00:00:04Z");
+        parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:00:08Z","payload":{"type":"function_call_output","call_id":"tool"}}));
+        output(&mut parser, "AgentMessage", "two", 9000, 10000);
+        usage(&mut parser, "two", 100, 0, "1970-01-01T00:00:10Z");
+        event(&mut parser, json!({"type":"task_complete","turn_id":"turn","time_to_first_token_ms":500}));
+        let (turns, _, _, _, _) = parser.finish_at(10000);
+        assert_eq!(turns[0].metrics.model_wait_ms, Some(1500));
+        assert_eq!(turns[0].metrics.tool_wait_ms, 4100);
+        assert!(turns[0].metrics.model_ms > 1500);
+    }
+
+    #[test]
+    fn started_output_ends_current_wait_before_item_completion() {
+        for kind in ["Reasoning", "AgentMessage"] {
+            let mut parser = Parser::new("main");
+            parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}));
+            let (turns, _, _, _, _) = parser.clone().finish_at(1000);
+            assert_eq!(turns[0].metrics.model_wait_ms, Some(1000));
+            parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:02Z","payload":{"type":"item_started","turn_id":"turn","item":{"type":kind}}}));
+            let (turns, _, _, _, _) = parser.clone().finish_at(8000);
+            assert_eq!(turns[0].metrics.model_wait_ms, Some(2000));
+            output(&mut parser, kind, "reply", 2000, 10000);
+            let (turns, _, _, _, _) = parser.finish_at(12000);
+            assert_eq!(turns[0].metrics.model_wait_ms, Some(2000));
+        }
+    }
+
+    #[test]
+    fn phase_durations_keep_recorded_generation_and_remove_real_overlaps() {
+        for compact in [false, true] {
+            let mut parser = Parser::new("main");
+            parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}));
+            output(&mut parser, "Reasoning", "reason", 1000, 10000);
+            output(&mut parser, "AgentMessage", "overlap", 5000, 9000);
+            if compact {
+                output(&mut parser, "ContextCompaction", "compact", 6000, 8000);
+                output(&mut parser, "ContextCompaction", "compact-overlap", 7000, 9000);
+            }
+            parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:00:09.976Z","payload":{"type":"function_call","call_id":"tool","name":"tool"}}));
+            usage(&mut parser, "one", 100, 10, "1970-01-01T00:00:10.010Z");
+            parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:00:12Z","payload":{"type":"function_call_output","call_id":"tool"}}));
+            output(&mut parser, "AgentMessage", "two", 13000, 15000);
+            usage(&mut parser, "two", 100, 0, "1970-01-01T00:00:15Z");
+            parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:15Z","payload":{"type":"task_complete","turn_id":"turn","duration_ms":15000,"time_to_first_token_ms":2000}}));
+            let (turns, _, _, _, _) = parser.finish_at(15000);
+            let metrics = &turns[0].metrics;
+            let data = serde_json::to_value(metrics).unwrap();
+            assert_eq!(data["generationElapsedMs"], if compact { 7976 } else { 10976 });
+            assert_eq!(metrics.model_wait_ms, Some(2000), "native wait overlapping recorded generation counts only once");
+            assert_eq!(metrics.tool_wait_ms, 2024);
+            assert_eq!(data["compactionMs"], if compact { json!(3000) } else { Value::Null });
+            assert_eq!(metrics.ttft_ms, Some(2000.0), "native first-token remains unchanged");
+            assert_eq!(metrics.valid_request_count, 1, "phase display does not relax speed samples");
+            assert_eq!(metrics.generation_ms, 2000);
+            assert_eq!(metrics.token_speed, Some(49.5));
+        }
+    }
+
+    #[test]
+    fn phase_records_survive_missing_usage_but_not_missing_time_boundaries() {
+        let mut parser = Parser::new("main");
+        parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}));
+        output(&mut parser, "Reasoning", "reason", 1000, 4000);
+        event(&mut parser, json!({"type":"item_completed","turn_id":"turn","started_at_ms":4000,"item":{"type":"ContextCompaction","id":"unknown-end"}}));
+        event(&mut parser, json!({"type":"task_complete","turn_id":"turn","duration_ms":8000}));
+        let (turns, _, _, _, _) = parser.finish_at(8000);
+        assert_eq!(turns[0].metrics.generation_elapsed_ms, Some(3000));
+        assert_eq!(turns[0].metrics.compaction_ms, None);
+        assert_eq!(turns[0].metrics.token_speed, None);
+        assert_eq!(turns[0].metrics.model_wait_ms, None);
+    }
+
+    #[test]
+    fn phase_boundaries_keep_event_milliseconds_without_changing_speed_samples() {
+        let mut parser = Parser::new("main");
+        let start = timestamp(&json!("2026-11-27T05:27:37.867Z")).unwrap();
+        let end = start + 35065;
+        parser.apply(json!({"type":"event_msg","timestamp":"2026-11-27T05:27:37.867Z","payload":{"type":"task_started","turn_id":"turn","started_at":start/1000}}));
+        output(&mut parser, "Reasoning", "reason", start + 4021, end - 6000);
+        output(&mut parser, "AgentMessage", "reply", end - 5000, end - 90);
+        usage(&mut parser, "one", 100, 10, "2026-11-27T05:28:12.910Z");
+        parser.apply(json!({"type":"event_msg","timestamp":"2026-11-27T05:28:12.932Z","payload":{"type":"task_complete","turn_id":"turn","completed_at":end/1000,"duration_ms":35065,"time_to_first_token_ms":17044}}));
+        let (turns, _, _, _, _) = parser.finish_at(end);
+        let metrics = &turns[0].metrics;
+        assert_eq!(metrics.generation_elapsed_ms, Some(30954));
+        assert_eq!(metrics.model_wait_ms, Some(4021));
+        assert_eq!(metrics.generation_ms, 30954);
+        assert_eq!(metrics.ttft_ms, Some(17044.0));
+        assert_eq!(metrics.duration_ms, Some(35065));
+        assert_eq!(turns[0].started_at, Some(start/1000*1000), "phase precision does not rewrite existing speed boundaries");
+    }
+
+    #[test]
+    fn recent_request_window_weights_three_settlements_and_survives_tools() {
+        let mut parser = Parser::new("main");
+        parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:00:00Z","payload":{"type":"task_started","turn_id":"turn"}}));
+        for (id,start,end,at,tokens) in [
+            ("one",1000,9900,"1970-01-01T00:00:10Z",100),
+            ("two",10100,10900,"1970-01-01T00:00:11Z",200),
+            ("three",11100,13900,"1970-01-01T00:00:14Z",90),
+            ("four",14100,20900,"1970-01-01T00:00:21Z",210),
+        ] {
+            output(&mut parser,"AgentMessage",id,start,end);
+            usage(&mut parser,id,tokens,0,at);
+            let (turns,_,_,_,_)=parser.clone().finish_at(end+100);
+            let actual=serde_json::to_value(&turns[0]).unwrap()["recentRequestSpeed"].as_f64();
+            let expected=match id {"one"=>10.0,"two"=>300.0/11.0,"three"=>390.0/14.0,_=>500.0/11.0};
+            assert!(actual.is_some_and(|speed|(speed-expected).abs()<0.000001),"{id}: {actual:?}, expected weighted {expected}");
+        }
+        parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:00:21Z","payload":{"type":"function_call","call_id":"sleep","name":"sleep"}}));
+        let (before,_,_,_,_)=parser.clone().finish_at(22000);
+        let (after,_,_,_,_)=parser.clone().finish_at(80000);
+        assert_eq!(serde_json::to_value(&before[0]).unwrap()["recentRequestSpeed"],serde_json::to_value(&after[0]).unwrap()["recentRequestSpeed"]);
+        parser.apply(json!({"type":"response_item","timestamp":"1970-01-01T00:01:20Z","payload":{"type":"function_call_output","call_id":"sleep"}}));
+        let (resumed,_,_,_,_)=parser.clone().finish_at(82000);
+        assert_eq!(before[0].recent_request_speed,resumed[0].recent_request_speed,"tool return without settlement keeps the same window");
+        parser.apply(json!({"type":"event_msg","timestamp":"1970-01-01T00:02:00Z","payload":{"type":"task_started","turn_id":"new"}}));
+        let (turns,_,_,_,_)=parser.finish_at(120000);
+        assert!(serde_json::to_value(turns.last().unwrap()).unwrap()["recentRequestSpeed"].is_null());
+    }
+
+    #[test]
+    fn recent_request_window_skips_invalid_and_unsettled_without_using_generation_speed() {
+        let make=|output,duration,settled| serde_json::from_value::<Request>(json!({"responseId":"test","outputTokens":output,"modelIntervals":[[0,duration]],"settledAt":settled,"included":false})).unwrap();
+        let mut rows=vec![make(100,10000,Some(10000)),make(200,1000,Some(11000)),make(90,3000,Some(14000))];
+        let mut invalid=make(9999,1,Some(14001));invalid.model_excluded_reason=Some("用量冲突".into());
+        rows.push(invalid);rows.push(make(9999,1,None));
+        assert!((recent_request_speed(&rows).unwrap()-390.0/14.0).abs()<0.000001);
+        rows.push(make(210,7000,Some(21000)));
+        assert!((recent_request_speed(&rows).unwrap()-500.0/11.0).abs()<0.000001);
+        assert_eq!(recent_request_speed(&[]),None);
     }
 
     #[test]
@@ -1364,6 +1741,22 @@ mod tests {
             turns[0].requests[0].excluded_reason.as_deref(),
             Some("用量冲突")
         );
+    }
+
+    #[test]
+    #[ignore = "reads statistics and preview from a real conversation selected by the update check"]
+    fn live_post_update_usage_and_preview() {
+        let id = std::env::var("CODEX_PANE_CHECK_SAMPLE_THREAD").unwrap();
+        let home = crate::source::codex_home().unwrap();
+        let metrics = read_at(&home, &id, false).unwrap();
+        assert_eq!(metrics.thread_id, id);
+        assert!(!metrics.turns.is_empty(), "real sample has no parsed turns");
+        assert!(metrics.summary.input_tokens.unwrap_or_default() > 0, "real sample has no parsed input usage");
+        assert!(metrics.summary.output_tokens.unwrap_or_default() > 0, "real sample has no parsed output usage");
+        let preview = serde_json::to_value(crate::preview::transcript::read(&id, None).unwrap()).unwrap();
+        assert!(preview["items"].as_array().is_some_and(|items| items.iter().any(|item| {
+            item["text"].as_str().is_some_and(|text| !text.trim().is_empty())
+        })), "real sample has no parsed messages in preview");
     }
 
     #[test]

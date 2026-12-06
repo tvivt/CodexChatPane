@@ -26,6 +26,20 @@ npm run dev
 
 ## 2. 验证命令
 
+### Codex Desktop 更新后一键自查
+
+保持 Codex Desktop 和日用 Pane 打开，在仓库根目录运行：
+
+```powershell
+npm run check:codex-update
+```
+
+结果写到 `.runtime/codex-update-checks/<时间>/report.md` 和 `report.json`。每行标明方法和「实测通过」「失败」「未测」，日志在同一目录。退出码 `1` 表示有失败，`2` 表示没有失败但仍有未测，`0` 才表示清单全部通过。人工场景默认保留为未测。
+
+- 脚本核对实际进程、安装 EXE 和本地构建对照哈希，执行当前检出的自动回归和真实只读探测。SQLite 结构快照只保存库、表和字段结构，对照同一 Codex 数据目录的上次快照。首次运行只建立基线。
+- 已启动独立 Pane 时，会用 `.runtime/test-pane/instance.json` 守卫验证后运行布局测试。没有运行实例时这项为未测，可用 `.\scripts\start-test-pane.ps1 -ChatTreeFixture` 启动后重跑。也可用 `--manifest <路径>` 指定清单。验证失败时不连接日用 WebView。CLI 挂载测试使用新建的合成数据，真实 Codex 数据默认只读。
+- 如自动选不到真实样本，可传 `--sample-thread <已有对话ID>`。如需实测归档往返，先准备一条**已归档**、标题精确为 `CodexChatPane 自查 · 归档测试` 的专用对话，再运行 `npm run check:codex-update -- --archive-fixture <对话ID>`。这是唯一可选的真实写入，先恢复再归档并回读。Codex 可能为激活工具打开这条专用对话。若报告提示恢复失败，手动核对其归档状态。
+
 前端构建和无框架检查：
 
 ```powershell
@@ -82,7 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
 开发仓库是文档的唯一维护处。公开的 `README.md`、`README.zh-CN.md`、`doc/` 和截图同步到发布仓库；内部设计文档只保留在开发仓库。发布前在开发仓库更新一次，再同步公开子集。
 
-版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，本次文档核对版本为 0.6.7；修改版本时同步锁文件中的本包版本。发布任务才同步改版本和附件名，固定本地入口保留 CodexChatPane.exe。文档的历史 v0.2.1 记录只描述当时产物。
+应用与 CLI 的本地源码版本为 0.9.6。版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，锁文件中的本包版本也需一致。固定本地入口保留 `CodexChatPane.exe`。本次同步仅准备本地发布检出，公开附件和标签另行处理。[版本说明](releases/v0.9.6.md)
 
 ## 5. 修改检查表
 

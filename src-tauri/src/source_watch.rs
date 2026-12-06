@@ -1,10 +1,12 @@
 #[cfg(windows)]
 mod windows {
+    use crate::diagnostics::{Level, Logger};
     use std::{
         collections::HashSet, ffi::c_void, os::windows::ffi::OsStrExt, path::Path, sync::Arc,
         thread, time::Duration,
     };
-    use tauri::Emitter;
+    use std::{sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::Instant};
+    use tauri::{Emitter, Manager};
 
     type Handle = *mut c_void;
     const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
@@ -47,8 +49,11 @@ mod windows {
         pub catalog: bool,
         pub history: bool,
         pub threads: Vec<String>,
+        pub watch_batch: u64,
         #[serde(skip)]
         settings: bool,
+        #[serde(skip)]
+        chat_tree: bool,
     }
 
     fn thread_id(path: &str) -> Option<String> {
@@ -69,7 +74,9 @@ mod windows {
     fn classify(path: &str, change: &mut Change, ids: &mut HashSet<String>) {
         let lower = path.to_ascii_lowercase();
         let name = lower.rsplit('\\').next().unwrap_or(&lower);
-        if name == ".codex-global-state.sqlite" || name == ".codex-global-state.sqlite-wal" {
+        if name == crate::chat_tree::FILE || name == "chat-tree.sqlite-journal" {
+            change.chat_tree = true;
+        } else if name == ".codex-global-state.sqlite" || name == ".codex-global-state.sqlite-wal" {
             change.settings = true;
         } else if name == ".codex-global-state.json"
             || name == "session_index.jsonl"
@@ -102,14 +109,55 @@ mod windows {
     }
 
     pub fn start(app: tauri::AppHandle, root: &Path) -> Result<(), String> {
+        let logger = app.state::<Logger>().inner().clone();
+        let (debug, receiver) = mpsc::channel();
+        let debug_logger = logger.clone();
+        thread::spawn(move || {
+            while let Ok(first) = receiver.recv() {
+                let until = Instant::now() + Duration::from_millis(200);
+                let mut notices = vec![first];
+                while let Ok(next) = receiver.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    notices.push(next);
+                    if Instant::now() >= until { break; }
+                }
+                debug_logger.debug(format!("source_watch batches={}", serde_json::Value::Array(notices)));
+            }
+        });
+        let sequence = AtomicU64::new(0);
         watch(
-            Arc::new(move |change| {
-                let _ = app.emit("codex-source-changed", change);
+            Arc::new(move |mut change| {
+                change.watch_batch = sequence.fetch_add(1, Ordering::Relaxed) + 1;
+                let sent = app.emit("codex-source-changed", &change);
+                record_delivery(&logger, &change, sent.as_ref().err().map(|error| error.to_string()).as_deref());
+                if logger.enabled(Level::Debug) {
+                    let _ = debug.send(serde_json::json!({
+                        "watch": change.watch_batch, "result": if sent.is_ok() { "sent" } else { "send_failed" },
+                        "full": change.full, "catalog": change.catalog, "history": change.history,
+                        "thread_count": change.threads.len(), "threads": change.threads.iter().take(24).collect::<Vec<_>>(),
+                    }));
+                }
             }),
             root,
             String::new(),
             false,
         )
+    }
+
+    fn record_delivery(logger: &Logger, change: &Change, error: Option<&str>) {
+        let Some(attempts) = logger.issue("source_watch_delivery", error) else { return; };
+        if let Some(error) = error {
+            logger.warn(format!("source_watch watch={} result=send_failed observed=true full={} catalog={} history={} threads={:?} previous_attempts={} error={}",
+                change.watch_batch, change.full, change.catalog, change.history,
+                change.threads.iter().take(24).collect::<Vec<_>>(), attempts, error.replace(['\r','\n'], " ")));
+        } else {
+            logger.info(format!("source_watch watch={} result=delivery_resumed failed_attempts={attempts}", change.watch_batch));
+        }
+    }
+
+    pub fn start_chat_tree(app: tauri::AppHandle, root: &Path) -> Result<(), String> {
+        watch(Arc::new(move |change| {
+            if change.chat_tree || change.full { let _ = app.emit_to("main", "pane-chat-tree-changed", ()); }
+        }), root, String::new(), false)
     }
 
     fn watch(
@@ -217,7 +265,7 @@ mod windows {
                             }
                         }
                     }
-                    if change.full || change.catalog || change.history || !change.threads.is_empty()
+                    if change.full || change.catalog || change.history || change.chat_tree || !change.threads.is_empty()
                     {
                         emit(change);
                     }
@@ -246,6 +294,23 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn observed_but_undelivered_notification_is_deduplicated_at_info() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("watch.log");
+            let logger = Logger::new(path.clone(), Level::Info);
+            let mut change = Change { history: true, threads: vec!["test-thread".into()], ..Default::default() };
+            for id in 1..=50 {
+                change.watch_batch = id;
+                record_delivery(&logger, &change, Some("fixture bridge unavailable"));
+            }
+            change.watch_batch = 51;
+            record_delivery(&logger, &change, None);
+            let log = std::fs::read_to_string(path).unwrap();
+            assert_eq!(log.lines().count(), 2);
+            assert!(log.contains("watch=1 result=send_failed observed=true") && log.contains("watch=51 result=delivery_resumed failed_attempts=50"));
+        }
         #[test]
         fn metadata_notifications() {
             use rusqlite::Connection;
@@ -381,9 +446,12 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::start;
+pub use windows::{start, start_chat_tree};
 
 #[cfg(not(windows))]
 pub fn start(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> {
     Err("source watcher is only available on Windows".into())
 }
+
+#[cfg(not(windows))]
+pub fn start_chat_tree(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> { Ok(()) }
