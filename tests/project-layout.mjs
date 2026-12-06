@@ -1426,18 +1426,18 @@ const scenario=async()=>{
   projects=scrollProjectIds.map(id=>makeProject(id));
   {
     const parents=state.chatParents;
-    state.chatParents=new Map([['drop-child','drop-first']]);
-    chats=[['drop-first','ScrollA'],['drop-child','ScrollA'],['drop-moving','ScrollA'],['drop-other','ScrollB']]
+    state.chatParents=new Map([['drop-child','drop-first'],['drop-child-moving','drop-first']]);
+    chats=[['drop-first','ScrollA'],['drop-child','ScrollA'],['drop-child-moving','ScrollA'],['drop-moving','ScrollA'],['drop-other','ScrollB']]
       .map(([id,projectId])=>makeChat(id,projectId,'',{projectMembership:projectId}));
     const original=chats.map(chat=>chat.id);
     const rows=()=>[...lower().querySelectorAll('[data-recent-project-group="ScrollA"] > .chat-row')];
+    const emit=(name,y)=>fire(document.elementFromPoint(20,y),name,{button:0,clientX:20,clientY:y});
+    const pressRow=row=>fire(row.querySelector('.chat-title'),'pointerdown',{button:0,clientX:20,clientY:row.getBoundingClientRect().top+3});
     for(const area of ['heading','row']){
       Object.assign(state,{showRecentPinned:false,recentProjectMode:'groups',recentChatSort:'custom',recentChatOrder:original.slice(),recentProjectOrder:scrollProjectIds.slice()});
       recentCollapsedProjects.clear();render();lower().scrollTop=0;
-      const [first,child,moving]=rows(),head=heading('ScrollA');
+      const [first,child,,moving]=rows(),head=heading('ScrollA');
       const headerY=head.getBoundingClientRect().bottom-2;
-      const emit=(name,y)=>fire(document.elementFromPoint(20,y),name,{button:0,clientX:20,clientY:y});
-      const pressRow=row=>fire(row.querySelector('.chat-title'),'pointerdown',{button:0,clientX:20,clientY:row.getBoundingClientRect().top+3});
       if(area==='heading'){
         pressRow(child);
         emit('pointermove',headerY);
@@ -1456,8 +1456,26 @@ const scenario=async()=>{
       emit('pointermove',y);
       check(first.classList.contains('drop-before'),'project heading edge or first chat upper half draws the line before the first branch');
       emit('pointerup',y);suppressChatOpen=false;
-      check(rows().map(row=>row.dataset.chat).join(',')==='drop-moving,drop-first,drop-child'
+      check(rows().map(row=>row.dataset.chat).join(',')==='drop-moving,drop-first,drop-child,drop-child-moving'
         && state.recentChatOrder[0]==='drop-moving','dropping before the first branch persists the new first chat without changing its descendants');
+    }
+    for(const area of ['parent','row']){
+      state.recentChatOrder=original.slice();render();lower().scrollTop=0;
+      const [parent,first,moving,other]=rows();
+      pressRow(moving);
+      if(area==='parent'){
+        emit('pointermove',other.getBoundingClientRect().bottom-2);
+        check(draggedCustomChat?.id==='drop-child-moving'&&!lower().querySelector('.drop-before, .drop-after'),'a different root edge is not a child drop target');
+        emit('pointermove',parent.getBoundingClientRect().top+3);
+        check(!lower().querySelector('.drop-before, .drop-after'),'the upper part of the parent row is not a child drop target');
+      }
+      const y=area==='parent'?parent.getBoundingClientRect().bottom-2:first.getBoundingClientRect().top+3;
+      check(document.elementFromPoint(20,y).closest('.chat-row')===(area==='parent'?parent:first),'pointer hits the parent edge or first child upper half');
+      emit('pointermove',y);
+      check(first.classList.contains('drop-before'),'both child drop positions draw the line before the first child');
+      emit('pointerup',y);suppressChatOpen=false;
+      check(rows().map(row=>row.dataset.chat).join(',')==='drop-first,drop-child-moving,drop-child,drop-moving'
+        && state.chatParents.get('drop-child-moving')==='drop-first','dropping at the first child changes only the sibling order');
     }
     state.chatParents=parents;
   }

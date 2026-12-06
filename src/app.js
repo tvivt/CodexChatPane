@@ -6513,18 +6513,25 @@ function customChatDropTarget(point) {
   if (!Number.isFinite(point.clientY)) return null;
   const {field,id,pinned,element:source}=draggedCustomChat;
   const recent=field==='recentChatSort' && !pinned;
+  const edgeSize=8;
   let element = point.target?.closest?.('[data-chat-sort-field]');
   if (!element && recent && state.recentProjectMode==='groups') {
     const group=point.target?.closest?.('.recent-project-group');
     if (group && group===source?.parentElement) {
       const heading=group.querySelector(':scope > .recent-project-heading[aria-expanded="true"]');
       const first=group.querySelector(':scope > [data-chat-sort-field]');
-      if (heading && first && point.clientY>=heading.getBoundingClientRect().bottom-8
+      if (heading && first && point.clientY>=heading.getBoundingClientRect().bottom-edgeSize
         && point.clientY<first.getBoundingClientRect().top) element=first;
     }
   }
   if (!element || element.dataset.chatSortField !== field || element.dataset.chat === id) return null;
   if(Boolean(element.closest('[data-recent-pin-list]'))!==Boolean(pinned))return null;
+  const displayParent=source?.dataset.chatDisplayParent;
+  if (recent && displayParent && element.dataset.chat===displayParent) {
+    const firstChild=element.nextElementSibling;
+    if (firstChild?.dataset.chatDisplayParent===displayParent
+      && point.clientY>=element.getBoundingClientRect().bottom-edgeSize) element=firstChild;
+  }
   const depth=Number(source?.dataset.chatDepth || 0);
   if (recent && element.dataset.chatDepth!==undefined) {
     while (Number(element?.dataset.chatDepth)>depth) element=element.previousElementSibling;
@@ -6532,7 +6539,7 @@ function customChatDropTarget(point) {
   }
   if (recent && (element.dataset.chat===id
     || state.chatParents.get(element.dataset.chat)!==state.chatParents.get(id)
-    || element.dataset.chatDisplayParent!==source?.dataset.chatDisplayParent)) return null;
+    || element.dataset.chatDisplayParent!==displayParent)) return null;
   const projectSort = pinned?'off':recent ? (['groups','blocks'].includes(state.recentProjectMode)?'grouped':'off') : state.dynamicProjectSort;
   if (projectSort !== 'off' && chats.find(chat=>chat.id===element.dataset.chat)?.projectId !== chats.find(chat=>chat.id===id)?.projectId) return null;
   let last=element;
