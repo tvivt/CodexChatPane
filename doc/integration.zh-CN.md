@@ -47,7 +47,7 @@ codex://threads/new?path=<project-path>
 
 ## 3. Codex App MCP
 
-管道发现优先使用 `codex-app-tools-*`，兼容旧版本的 `codex-browser-use-*`。新版本浏览器管道不再注册 App Tools；向它发送 `tools/list` 会返回 `No handler registered for method: tools/list`，不能据此判断所有 App 工具已移除。各候选管道仍通过工具目录确认所需能力，命名空间使用实际返回值。对话 Pin、Project Pin、重命名、归档/恢复和额度查询共用此发现逻辑。
+管道发现按当前 Codex 实例匹配所有者，优先使用 `codex-app-tools-*`，兼容旧版本的 `codex-browser-use-*`。各候选通过实际工具目录确认能力和命名空间。重连保持对应的目标实例。缺少可靠的实例或窗口证据时，操作返回错误。
 
 本地只读协议核对：运行忽略的 `codex_app_mcp::tests::live_app_tool_catalog_matches_action_arguments` 检查实际工具名、必填字段及参数类型；`reads_live_usage_limits_over_mcp` 使用已有线程 ID 验证外部完整调用。这两项不更改真实对话。实际写操作仍需单独验证，目录匹配不能替代状态回读。
 
@@ -66,6 +66,8 @@ codex://threads/new?path=<project-path>
 - Chat 重命名。
 - Chat Pin / Unpin。
 - Chat 归档或恢复。
+- 移动 Chat 到项目、移出项目，或经 Codex 授权永久删除。
+- 根据「待查看」徽标批量标为已读，每条发送前复核是否仍是当时的未读轮次。
 - Project Pin / Unpin。
 
 如果发现工具不可用、Renderer 未激活或 Codex 返回错误，界面显示失败提示，不把本地状态伪装成成功。

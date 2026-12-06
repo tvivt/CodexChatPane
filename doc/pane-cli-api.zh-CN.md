@@ -1,6 +1,6 @@
 # CodexChatPane 本机接口
 
-适用于 Windows 版 CodexChatPane v0.9.4，协议版本为 `1`。AI 或脚本可运行 `CodexChatPaneCli.exe`，把同一项目里已有的对话挂到指定对话下面。当前公开的动作只有 `chat.attach`。Pane 开着会刷新对话树，关着也能调用，下次打开即可看到结果。
+适用于 Windows 版 CodexChatPane v0.9.6，协议版本为 `1`。AI 或脚本可运行 `CodexChatPaneCli.exe`，把同一项目里已有的对话挂到指定对话下面。当前公开的动作只有 `chat.attach`。Pane 开着会刷新对话树，关着也能调用，下次打开即可看到结果。
 
 ## 快速开始
 

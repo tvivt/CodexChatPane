@@ -47,7 +47,7 @@ Creating a conversation in a project uses the project path, not the deprecated `
 
 ## 3. Codex App MCP
 
-Pipe discovery prefers `codex-app-tools-*` and retains `codex-browser-use-*` for older Desktop versions. Current browser pipes no longer register App Tools; calling `tools/list` on them returns `No handler registered for method: tools/list`. Each candidate is still checked for the required tool, using the namespace returned by its catalog. Chat pinning, project pinning, rename, archive/unarchive, and usage queries share this discovery path.
+Pipe discovery matches the current Codex instance by owner. It prefers `codex-app-tools-*` and supports `codex-browser-use-*` on older Desktop versions. Pane checks each candidate's tool catalog and uses the namespace it returns. Reconnection stays with the target instance. The operation fails if Pane cannot verify the required instance or window.
 
 The ignored `codex_app_mcp::tests::live_app_tool_catalog_matches_action_arguments` test checks live tool names, required fields, and argument types without modifying chats. `reads_live_usage_limits_over_mcp` verifies an external end-to-end read using an existing thread ID. Catalog checks do not replace readback verification of actual write operations.
 
@@ -64,6 +64,8 @@ Supported write operations include:
 - Rename a chat.
 - Pin or unpin a chat.
 - Archive or restore a chat.
+- Move a chat into or out of a project, or permanently delete it with Codex approval.
+- Mark chats as read from an unread badge. Pane rechecks each unread turn before sending the command.
 - Pin or unpin a project.
 
 If a tool is unavailable, the renderer is not active, or Codex returns an error, the UI reports failure instead of showing a false local success.

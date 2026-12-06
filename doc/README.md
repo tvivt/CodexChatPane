@@ -26,10 +26,11 @@ This index covers the complete feature set. Feature descriptions use the deliver
 | --- | --- | --- |
 | 主界面 | 顶栏列表、搜索、历史、雷达、窗口模式和托盘；Projects 内嵌树与独立 Chats 两种布局 | [主界面](usage.zh-CN.md#2-主界面) |
 | Project / Chat 目录 | 状态库元数据先显示；真实标题、项目关系、归档及 Pin；无项目对话单独归类 | [产品](product.zh-CN.md#4-project-与-chat-归类)、[启动数据流](architecture.zh-CN.md#3-启动与刷新) |
-| 动态区和所有对话 | 最近自然日与全日期两种范围；各自保存 `C`、`P`、置顶、项目、Star 和状态；支持挂载树、标题关键词移出及下方联动 | [主界面](usage.zh-CN.md#2-主界面) |
+| 动态区和所有对话 | 动态区支持滚动天数与固定日期；所有对话覆盖全日期。两者各自保存排序和筛选，置顶栏可单设日期 | [主界面](usage.zh-CN.md#2-主界面) |
 | 本地组织 | 文件夹、Star、顺序、折叠、多选、拖动及本地回收；不改真实项目目录 | [常用操作](usage.zh-CN.md#3-常用操作)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
 | 分栏收起 | Projects 与 Chats 各自关闭、各自展开，恢复保留内容状态 | [主界面](usage.zh-CN.md#2-主界面) |
 | 状态与诊断 | 待回答、需关注错误、待查看、工作中、已读；同档保持相对顺序，新进入的排顶部 | [产品状态](product.zh-CN.md#5-排序与状态)、[使用](usage.zh-CN.md#2-主界面) |
+| 对话树与批量已读 | 日期、Star 和状态筛选可保留符合条件的分支。点击待查看徽标可批量标记其中的对话 | [对话树](conversation-tree.zh-CN.md)、[使用](usage.zh-CN.md#3-整理项目和对话) |
 | 打开与新建 | Deep Link 定位对话，按项目路径新建；复制标题、链接或诊断，直接打开预览和详情 | [Deep Link](integration.zh-CN.md#2-deep-link)、[菜单](usage.zh-CN.md#6-右键菜单速查) |
 | Codex 写操作 | 重命名、Pin、Project Pin、归档/恢复、迁移项目及永久删除；能力校验与结果回读 | [App MCP](integration.zh-CN.md#3-codex-app-mcp) |
 | 归档与菜单 | 归档行提供恢复与预览，按保存关系恢复所在对话树 | [菜单](usage.zh-CN.md#6-右键菜单速查) |

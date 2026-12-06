@@ -29,7 +29,7 @@ CODEX_HOME/.codex-chat-pane + localStorage
 - `src-tauri/src/source.rs`：读取 Codex 状态库并聚合 Project、Chat 快照。
 - `src-tauri/src/source/rollout.rs`：增量解析 rollout 活动和执行时间。
 - `src-tauri/src/source/rate_limits.rs`：通过 App MCP 读取实时额度，失败后走 CLI app-server，限制查询时间并清理查询进程。
-- `src-tauri/src/source/diagnostics.rs`：读取有限的桌面诊断日志并分类错误。
+- `src-tauri/src/desktop_logs/` 按运行中的 Codex 实例定位桌面日志，处理轮转和续读。`source/diagnostics.rs` 使用相关日志判定错误。
 - `src-tauri/src/source_watch.rs`：Codex home 根目录不递归监听，只递归监听 `sessions` / `archived_sessions`。
 - `src-tauri/src/preview.rs` 与 `preview/transcript.rs` 读取所选对话的日志链，并按完整消息行追加更新。
 - `src-tauri/src/metrics.rs` / `metrics/latest.rs`：完整自身详情与最新请求增量读取；后者另外维护至多 3 条预测样本，保持单次实测 summary 不变。
@@ -45,7 +45,7 @@ CODEX_HOME/.codex-chat-pane + localStorage
 ### 前端
 
 - `src/app.js`：应用状态、快照合并、排序、渲染和事件处理。
-- `src/dynamic.js`：Group、成员、折叠和稳定顺序。
+- `src/chat-tree.js`：挂载关系投影、可见分支和防循环选择。
 - `src/usage.js` / `usage-preload.js`：额度独立窗口、通知、缓存先显示与按真实消费者合并变化 ID；无启动全周期预加载。
 - `src/i18n.js`：运行时中英文文本。
 - `src/styles.css`：布局、主题、窗口和控件样式。
@@ -53,18 +53,18 @@ CODEX_HOME/.codex-chat-pane + localStorage
 
 ## 3. 启动与刷新
 
-1. Tauri 启动主窗口和托盘。
+1. Tauri 启动主窗口和托盘。状态栏由主 WebView 绘制。
 2. 前端加载本地配置和兼容的 `localStorage` 状态。
 3. `get_snapshot` 与 `get_catalog_snapshot` 都先走 `scan_catalog`：只读状态库和全局目录，不读 rollout、历史消息、诊断、项目路径文件系统或额度。缓存中的执行/待回答状态保留，冷态未知不假装完成。
-4. 前端立即用稳定 ID 合并并渲染，恢复 Folder/Group，随后通过 `get_chat_activity` 异步补历史状态和项目路径检查。首次批量投影后，只读运行中、待回答、选中或实际变化的目标；片段投影优先，缺失时回退逻辑线程 ID。`activityPending` 保留新线程或换路径目标。
+4. 前端立即用稳定 ID 合并并渲染，恢复文件夹和对话树，随后通过 `get_chat_activity` 异步补状态和项目路径检查。启动检查点复用已确认的活动摘要。首次投影后主要处理运行中、待回答、选中及实际变化的目标。
 5. 目录变化只更新列表元数据并复用活动缓存；rollout 变化只更新受影响对话 ID。历史库变化比较缓存的最新轮次状态摘要，只补查实际变化的 ID，包括晚到的失败详情；工具输出和投影变化不重读所有 rollout。
-   活动对话每秒增量检查 rollout 和诊断，不查询历史库；耗时使用缓存开始时间和本地时钟。预览首次读取目标对话全文，后续接收增量，隐藏或关闭后停止刷新。
+   文件通知优先。可见且有活跃会话时保留约一秒的活动兜底检查，待回答也有定向复核。耗时使用缓存开始时间和本地时钟。预览只在打开时读取选中对话的内容，后续接收增量，隐藏或关闭后停止刷新。
    窗口隐藏时保留待更新对象，恢复可见时集中处理，不全量重扫执行历史。额度在启动、恢复可见时独立刷新，可见期间每分钟刷新。监听溢出或重新连接时允许全量扫描，补回丢失的事件。
 6. Rust 扫描失败时保留最后有效快照，并向界面报告错误。
 
 原生数据加载完成前不会把空的前端状态写回本地配置，避免启动竞态清空用户整理结果。
 
-快照锁只用于克隆/比较版本和短暂提交，历史查询、路径验证和解压在锁外。提交前核对目录身份与版本，竞态时重试或保留有效快照。`latest` 按线程独立锁并合并同目标读取，慢压缩线程不持有全局 latest I/O 锁。消费索引仍串行更新其数据库，前端不替其他窗口取消已启动的共享任务。
+目录和活动数据按需共享，单条活动更新只改受影响的快照字段。历史查询、路径验证和解压在快照锁外。提交前核对目录身份与版本。`latest` 按线程合并同目标读取，消费索引串行更新。已确认工作的轮次在后台识别暂时失败时保留，明确结束或确认后台换代时再复核。
 
 ## 4. 快照边界
 
@@ -85,7 +85,7 @@ Chat 的工作状态和诊断来自结构化事件与受限日志读取；rollou
 
 - 稳定工具配置写入 `%CODEX_HOME%\.codex-chat-pane\settings.toml`。
 - `remoteDebuggingPort` 默认 `0`（关闭）。“设置 / 诊断”接受 `0–65535`；非零端口在完全退出并重启工具后开启仅本机连接的 WebView2 CDP。主窗口和预览共用启动时参数，并保留原有浏览器默认参数；保存新端口不改变当前运行的 WebView 环境。
-- Folder、Group、Star、动态规则和本地归属写入同目录下的 `folders.json`。未设置 `CODEX_HOME` 时根目录为 `%USERPROFILE%\.codex`。
+- 文件夹、Star、动态规则和本地归属写入同目录下的 `folders.json`，挂载关系写入 `chat-tree.sqlite`。未设置 `CODEX_HOME` 时根目录为 `%USERPROFILE%\.codex`。
 - 高频界面状态写入浏览器 `localStorage`。
 - Codex 原始数据库、rollout 和日志只读打开。
 - 配置文件是本机运行状态，公开仓库不会提交它们。

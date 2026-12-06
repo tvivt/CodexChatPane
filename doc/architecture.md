@@ -29,7 +29,7 @@ CODEX_HOME/.codex-chat-pane + localStorage
 - `src-tauri/src/source.rs`: reads Codex state and aggregates project and chat snapshots.
 - `src-tauri/src/source/rollout.rs`: incrementally parses rollout activity and execution time.
 - `src-tauri/src/source/rate_limits.rs`: reads live usage limits through App MCP with a CLI app-server fallback and bounded process cleanup.
-- `src-tauri/src/source/diagnostics.rs`: reads a limited set of desktop diagnostic logs and classifies errors.
+- `src-tauri/src/desktop_logs/` selects logs for the running Codex instance and handles rotation and incremental reads. `source/diagnostics.rs` uses the relevant records to classify errors.
 - `src-tauri/src/source_watch.rs`: watches the Codex home root without recursion and only watches `sessions` / `archived_sessions` recursively.
 - `src-tauri/src/preview.rs` and `preview/transcript.rs` read the selected conversation's rollout chain and append complete new messages.
 - `metrics.rs` / `metrics/latest.rs`: full own details and per-thread latest-request cursors; a separate three-request forecast leaves measured summaries unchanged.
@@ -45,7 +45,7 @@ CODEX_HOME/.codex-chat-pane + localStorage
 ### Frontend
 
 - `src/app.js`: app state, snapshot merging, sorting, rendering, and event handling.
-- `src/dynamic.js`: groups, membership, collapse state, and stable ordering.
+- `src/chat-tree.js`: attachment relationships, visible branches, and cycle-safe selection.
 - `src/usage.js` / `usage-preload.js`: quota window, notifications, cache-first reports and changed-ID queues for actual consumers; no startup period preloader.
 - `src/i18n.js`: runtime Chinese and English text.
 - `src/styles.css`: layout, themes, windows, and controls.
@@ -53,18 +53,18 @@ CODEX_HOME/.codex-chat-pane + localStorage
 
 ## 3. Startup and refresh
 
-1. Tauri starts the main window and tray.
+1. Tauri starts the main window and tray. The main WebView draws the status bar.
 2. The frontend loads local settings and compatible `localStorage` state.
 3. Both snapshot commands use metadata-only `scan_catalog`: state/global metadata, no rollout/history bodies, diagnostics, project-path I/O or quota dependency. Cached state is preserved; cold unknown is neutral.
-4. Render immediately, then defer history status and project-path validation through `get_chat_activity`. Initial projections bootstrap status; subsequent work targets active/waiting/selected/changed IDs. Fragment projections fall back to the logical thread if absent; `activityPending` carries new or relocated threads.
+4. Render the list immediately, then defer status and project-path validation through `get_chat_activity`. The startup checkpoint reuses known activity. After the initial projection, work mainly targets active, waiting, selected, or changed chats.
 5. Catalog changes update list metadata and reuse activity caches; rollout changes update only the affected chat IDs. History changes compare a cached latest-turn status summary and supplement only changed IDs, including late failure details. Tool output and projection changes do not reload all rollouts.
-   Active chats receive an incremental rollout / diagnostic check once per second without querying history; elapsed clocks use cached start times. A preview reads the selected chat in full on opening, receives incremental updates and stops refreshing when hidden or closed.
+   File notifications take priority. While Pane is visible and chats are active, a roughly one-second check provides a fallback. Waiting chats also get targeted checks. Elapsed clocks use cached start times. A preview reads the selected chat when opened and receives incremental updates while visible.
    Hidden windows retain pending changes; becoming visible flushes those changes without a full history scan. Usage limits refresh independently at startup, on visibility resume, and once per minute while visible. Watcher overflow or recovery can trigger a full scan to restore lost events.
 6. If the Rust scan fails, the app keeps the last valid snapshot and reports the error in the UI.
 
 Before native data finishes loading, the app does not write empty frontend state back to local settings. This prevents a startup race from clearing the user's organization.
 
-Snapshot I/O runs outside its short clone/version/commit lock; identity and epoch are rechecked before commit. Latest requests have per-thread locks rather than a global lock held through decompression. Consumption database indexing remains serialized and shared tasks are not cancelled for another consumer.
+Catalog and activity data share unchanged parts of the snapshot. A targeted activity update changes the affected fields. I/O runs outside the snapshot lock, and the source identity and version are rechecked before commit. Latest requests are coordinated per thread, and consumption indexing remains serialized. A confirmed running turn keeps its state during a temporary backend detection failure. An explicit end or a confirmed backend replacement triggers a fresh check.
 
 ## 4. Snapshot boundary
 
@@ -83,7 +83,7 @@ Chat activity and diagnostics come from structured events and limited log reads.
 
 - Stable tool settings are written to `%CODEX_HOME%\.codex-chat-pane\settings.toml`.
 - `remoteDebuggingPort` defaults to `0` (off). Settings / Diagnostics accepts `0–65535`; a nonzero port enables loopback-only WebView2 CDP after a complete app restart. The main and preview windows share the startup arguments, including the existing browser defaults. Changing the saved port does not alter the running WebView environment.
-- Folders, groups, stars, recent activity overrides, and local assignments are written to `folders.json` in the same directory. Without `CODEX_HOME`, the root is `%USERPROFILE%\.codex`.
+- Folders, stars, activity overrides, and local assignments are written to `folders.json`. Chat attachments are stored in `chat-tree.sqlite`. Without `CODEX_HOME`, the root is `%USERPROFILE%\.codex`.
 - Frequently changing UI state is stored in browser `localStorage`.
 - Original Codex databases, rollouts, and logs are opened read only.
 - These config files are local runtime state and are not committed to the public repository.

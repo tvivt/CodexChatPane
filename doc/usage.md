@@ -20,11 +20,15 @@ The chat tree lets you nest one chat under another within the same project. Use 
 
 | To | Do this |
 | --- | --- |
-| Change the date range | Click the calendar. `3` includes today and the previous two days. `0` shows all dates. Projects can follow the main range or use their own, and the pinned section has a separate calendar. |
-| Find an older chat | Click the title bar list icon to open **All chats**. It keeps its own filters. Click again to return to recent activity. |
+| Change the date range | Click the calendar to pick the last few days or a fixed start and end date. `3` includes today and the previous two days. `0` shows all dates. Projects and the pinned section follow the main range by default and can each use their own. |
+| Find an older chat | Click the title bar list icon to open **All chats**. It shows unarchived chats from all dates and keeps its own filters and sort order. Click again to return to recent activity. |
 | Search by title | Click the magnifier and type part of the title. |
 | Narrow the list to certain projects or starred chats | Use the funnel to choose projects. The toolbar star keeps chat trees with a starred chat, as well as standalone starred chats. The star on a chat row marks that chat. |
 | Change the order or layout | `C` switches between status and manual order. `P` cycles collapsible project sections, consecutive project blocks, and flat lists with or without project names. |
+
+Use the pin at the left of the toolbar to show a separate pinned section. It lists pinned chats using its own calendar. A pinned chat also appears in the lower list when it meets that list's filters.
+
+In the lower list, a chat can bring other eligible members of its tree into view when it matches the date, star, or status filter. Each chat still contributes to the count for its own status.
 
 ## 3. Organize projects and chats
 
@@ -37,6 +41,8 @@ To organize a project, open its menu and use **Project folders** to create a fol
 Open **Settings** from the app icon at the upper left and enable **Codex MCP actions**. Use the chat menu to pin, rename, archive, or move a chat to another project. Restore archived chats from the archive list.
 
 Click the unread count beside a project or a parent chat, then select **Mark all as read**. This applies to the chats counted by that badge.
+
+To read a chat before opening it in Codex, enable **Conversation preview** in Settings and open the preview from the chat menu.
 
 ## 4. Read the status bar and review quota
 
@@ -52,4 +58,4 @@ Click **Details** in the lower right of the notice to compare model usage or vie
 
 Use the window mode button just left of Minimize to switch between **Normal**, **Show with Codex**, and **Always on top**. Switching to **Show with Codex** fits the pane to the chat list once. You can move or resize it afterward. To fit again, switch to another mode and back.
 
-Open **Settings** from the app icon to change the theme, language, font size, or bold text. You can also show model labels in Recent activity. The label updates when a new turn starts and Pane receives its model and reasoning effort. Use the Windows system tray to quit Pane.
+Open **Settings** from the app icon to change the theme, language, font size, or bold text. You can also show model labels in Recent activity and All chats. The label updates when a new turn starts and Pane receives its model and reasoning effort. Use the Windows system tray to quit Pane.
