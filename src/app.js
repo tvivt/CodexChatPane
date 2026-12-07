@@ -3027,13 +3027,19 @@ function nameSortButton(field, action) {
   return ui`<button class="icon-button sort-control ${value !== 'off' ? 'active' : ''}" data-action="${esc(action)}" aria-pressed="${value !== 'off'}" title="${title}" aria-label="${title}">${nameSortGlyph(value)}</button>`;
 }
 function syncRecentProjectOrder(rows = projectRecentBaseChats()) {
-  const seed = [...new Set(rows.map(chat=>chat.projectId))];
-  if (seed.length && ['asc','desc'].includes(state.recentProjectSort)) {
+  const seed = [...new Set(rows.map(chat=>chat.projectId))].filter(id=>typeof id==='string'&&id.length>0&&id.length<=4096);
+  const migrated = seed.length>0 && ['asc','desc'].includes(state.recentProjectSort);
+  if (migrated) {
     const direction=state.recentProjectSort==='desc'?-1:1;
     if (!state.recentProjectOrder.length) seed.sort((a,b)=>direction*projectLabel(byProject(a)).localeCompare(projectLabel(byProject(b)),language())||a.localeCompare(b));
     state.recentProjectSort='custom';
   }
-  state.recentProjectOrder = [...new Set([...state.recentProjectOrder,...seed].filter(id=>typeof id==='string'&&id.length>0&&id.length<=4096))];
+  const known = new Set(state.recentProjectOrder);
+  const added = seed.filter(id=>!known.has(id));
+  if (!added.length) return migrated;
+  state.recentProjectOrder = state.allChatsOpen
+    ? [...state.recentProjectOrder,...added] : [...added,...state.recentProjectOrder];
+  return true;
 }
 function moveRecentProject(id, targetId, mode, pinned = false) {
   if (pinned || id === targetId || !['before','after'].includes(mode)) return false;
@@ -4022,7 +4028,7 @@ function render(background = false, scopes = null) {
   }
   if(syncCalendarDate())scopes=null;
   const recentRows = projectRecentBaseChats();
-  syncRecentProjectOrder(recentRows);
+  const projectOrderChanged = syncRecentProjectOrder(recentRows);
   recentWindowSignature=recentRangeSignature(recentRows);
   applyChatLeadWidth();
   state.tab = state.allChatsOpen?'timeline':'project';
@@ -4064,7 +4070,8 @@ function render(background = false, scopes = null) {
   }
   if(!scopes)document.querySelectorAll('.scroll, .dynamic-list, .recycle-list, .archive-list').forEach((element,index)=>{if(!retainedElements.has(element)&&element.scrollTop!==(retainedScroll[index]?.top||0))element.scrollTop=retainedScroll[index]?.top||0;});
   for (const {element,top,left} of retainedScroll) if (element.isConnected) { if(element.scrollTop!==top)element.scrollTop=top;if(element.scrollLeft!==left)element.scrollLeft=left; }
-  if (!background) { savePreferences();saveFolders(); }
+  if (!background || !state.allChatsOpen && projectOrderChanged) savePreferences();
+  if (!background) saveFolders();
   for (const el of document.querySelectorAll('details')) if (!el.hidden && openDetails.includes(detailKey(el))) el.open = true;
   if (focused?.isConnected === false && focusData && Object.keys(focusData).length && focused.id !== 'context-menu' && !focused.closest?.('#context-menu')) {
     const match = [...document.querySelectorAll('button, input, [tabindex]')].find(el => el.tagName === focused.tagName && Object.entries(focusData).every(([key,value]) => el.dataset[key] === value));

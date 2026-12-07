@@ -2797,17 +2797,21 @@ vm.runInContext(`{
     chats[0].timelineAt=chats[1].timelineAt=now;render();
     assert.deepEqual(projectRecentChats().map(c=>c.projectId),['A','B','C'],'B returns to its original relative position');
     state.recentExcludedProjectIds=['A','B','C'];state.recentQuery='no match';state.recentStatus='working';
-    chats.push(chat('idle-e','E',now));render();
-    assert.deepEqual(state.recentProjectOrder,['A','B','C','E'],'filters cannot hide a first candidate from the order');
-    chats[3].timelineAt=now;render();
-    assert.deepEqual(state.recentProjectOrder,['A','B','C','E','D'],'E enters before directory-only D');
+    chats.push(chat('idle-e','E',now));render(true,['.project-recent-panel']);
+    assert.deepEqual(state.recentProjectOrder,['E','A','B','C'],'a new project enters at the top despite temporary filters');
+    assert.deepEqual(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).recentProjectOrder,state.recentProjectOrder,'background discovery saves the new position immediately');
+    chats[3].timelineAt=now;render(true,['.project-recent-panel']);
+    assert.deepEqual(state.recentProjectOrder,['D','E','A','B','C'],'another project enters at the top when its first chat becomes eligible');
     state.recentExcludedProjectIds=[];state.recentQuery='';state.recentStatus='all';render();
-    assert.deepEqual(projectRecentChats().map(c=>c.projectId),['A','B','C','E','D']);
+    assert.deepEqual(projectRecentChats().map(c=>c.projectId),['D','E','A','B','C']);
     const persisted=JSON.parse(localStorage.getItem(PREFERENCES_KEY));
     assert.deepEqual(persisted.recentProjectOrder,state.recentProjectOrder);
     globalThis.recentOrderForRestart=persisted;
     const legacy=['B','D','A','C'];state.recentProjectOrder=[...legacy];render();
-    assert.deepEqual(state.recentProjectOrder,[...legacy,'E'],'legacy slots remain intact because prior visits cannot be distinguished from old prefill');
+    assert.deepEqual(state.recentProjectOrder,['E',...legacy],'legacy slots remain intact because prior visits cannot be distinguished from old prefill');
+    state.allChatsOpen=true;state.recentProjectOrder=['B','A'];syncRecentProjectOrder();
+    assert.deepEqual(state.recentProjectOrder,['B','A','C','D','E'],'All chats still adds first-time projects at the end of its own order');
+    state.allChatsOpen=false;
     state.recentProjectOrder=persisted.recentProjectOrder;
     state.chatDays=0;render();
     assert.deepEqual(projectRecentBaseChats().map(c=>c.id),['idle-a','idle-b','idle-c','idle-d','idle-e'],'0 includes all dates with exclusion taking precedence');
@@ -2836,7 +2840,7 @@ vm.runInContext(`{
   const saved=JSON.parse(JSON.stringify(context.recentOrderForRestart));
   const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify(saved):null,setItem(){}}});
   vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
-  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentProjectOrder)',reloaded)),['A','B','C','E','D'],'observed project order survives restart');
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentProjectOrder)',reloaded)),['D','E','A','B','C'],'observed project order survives restart');
 }
 vm.runInContext(`{
   const savedChats=chats,savedSelected=state.selectedChatId,savedMetrics=new Map(chatMetrics);
