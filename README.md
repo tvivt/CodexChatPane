@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 CodexChatPane is a chat sidebar for Codex Desktop on Windows. See which chats are running, which need an answer, and which have finished across your projects. Click a chat title to pick up where you left off in Codex.
 
-**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)** · [User guide](doc/usage.md) · [v0.10.0 notes](doc/releases/v0.10.0.md#english)
+**[Download for Windows](https://github.com/tvivt/CodexChatPane/releases/latest)** · [User guide](doc/usage.md) · [v0.10.1 notes](doc/releases/v0.10.1.md#english)
 
 <img src="doc/images/guide-activity.zh-CN.png" width="390" alt="CodexChatPane in dark mode, with elapsed time shown beside the selected running chat">
 
@@ -21,6 +21,8 @@ The main screenshot uses example project names, chat titles, and quota figures. 
 Recent activity shows chats from the last few days. Click the calendar to change the range. `3` includes today and the previous two days, and `0` shows all dates. A project or the pinned section can have its own range. You can filter by project, star, or status. Running chats show how long they have been working, and a question mark flags a chat waiting for your answer. Use the toolbar's display options to show or hide date bars, stars, and model labels.
 
 The chat tree lets you nest one chat under another within the same project. Use the arrow beside the parent chat to expand or collapse its children.
+
+While Pane is running, scripts can also use its [local chat-tree HTTP API (Chinese guide)](doc/local-api.zh-CN.md) to query or change chat-tree relationships.
 
 The **Show Side Chat** setting controls whether side chats appear in conversation lists. Hiding them does not remove their usage from statistics.
 
@@ -53,6 +55,6 @@ The window mode button is just left of Minimize. In **Show with Codex** mode, Pa
 ## More information
 
 - [User guide](doc/usage.md)
-- [v0.10.0 notes](doc/releases/v0.10.0.md#english)
+- [v0.10.1 notes](doc/releases/v0.10.1.md#english)
 - [Development and builds](doc/development.md)
 - [MIT License](LICENSE)

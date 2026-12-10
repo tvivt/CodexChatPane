@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -36,13 +35,11 @@ const root=dirname(testIdentity.dataDirectory);
 assert.ok(isFixture(root),'Start a fresh isolated test Pane with -ChatTreeFixture');
 const sourceFile=join(root,'state_5.sqlite'),originalSource=readFileSync(sourceFile);
 const manifest=JSON.parse(readFileSync(process.env.PANE_TEST_MANIFEST,'utf8'));
-const cli=join(dirname(manifest.executable),'CodexChatPaneCli.exe');
-const api=(action,params,version=1)=>new Promise((resolve,reject)=>{
-  const child=spawn(cli,[],{env:{...process.env,CODEX_HOME:root},windowsHide:true});
-  let stdout='';child.stdout.setEncoding('utf8').on('data',value=>stdout+=value);
-  child.on('error',reject).on('close',code=>{try{const reply=JSON.parse(stdout);assert.equal(code,reply.ok?0:1);resolve(reply);}catch(error){reject(error);}});
-  child.stdin.end(JSON.stringify({action,params,version}));
-});
+const api=async(action,params,version=1)=>{
+  const response=await fetch('http://127.0.0.1:18992/api/chat-tree',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,params,version})});
+  assert.equal(response.status,200);
+  return response.json();
+};
 const attach=(parentId,...chatIds)=>api('chat.attach',{parentId,chatIds});
 const connect=async url=>{
   const socket=new WebSocket(url);
@@ -195,7 +192,7 @@ await waitFor(inFrame(`document.querySelector('.inline-project-chats [data-chat=
 assert.deepEqual(await invoke('get_chat_tree'),{revision:4,parents:{...full,discussion:'later'}});
 assert.equal(await changeError('chat-tree-attach',['check','issue'],'discussion'),'target_current_parent');
 assert.deepEqual(await invoke('get_chat_tree'),{revision:4,parents:{...full,discussion:'later'}});
-assert.deepEqual(readFileSync(sourceFile),originalSource,'UI and CLI only write Pane data');
+assert.deepEqual(readFileSync(sourceFile),originalSource,'UI and HTTP only write Pane data');
 setArchived('issue',true);await mount();
 await waitFor(hasDepth(structure,'reproduce',0));await waitFor(hasDepth(recent,'reproduce',0));
 await waitFor(hasDepth(recent,'check',1));
@@ -239,7 +236,7 @@ source.exec("UPDATE threads SET project_id='same-name',archived=0 WHERE id='chec
 assert.deepEqual(await prune(),{revision:9,parents:{reproduce:'issue',discussion:'later'}});
 source.exec("UPDATE threads SET project_id='primary' WHERE id='check'");
 source.close();
-assert.equal((await attach('discussion','issue','check')).ok,true,'CLI allows mixed mounted and top-level sources');
+assert.equal((await attach('discussion','issue','check')).ok,true,'HTTP allows mixed mounted and top-level sources');
 assert.equal((await attach('reproduce','check')).ok,true);
 setArchived('check',true);
 const chain=await invoke('get_chat_tree');
@@ -255,5 +252,5 @@ setArchived('check',false);
 assert.equal((await attach('issue','reproduce')).ok,true);
 if(process.env.PANE_TREE_RESTART_ARCHIVED==='1')setArchived('issue',true);
 main.close();
-console.log('Chat tree CLI and Pane: atomic failures, duplicate request, overlapping UI/CLI commits, live three-view sync, persisted reload, move and detach retain the subtree.');
+console.log('Chat tree HTTP and Pane: atomic failures, duplicate request, overlapping UI/HTTP commits, live three-view sync, persisted reload, move and detach retain the subtree.');
 console.log(JSON.stringify(first));

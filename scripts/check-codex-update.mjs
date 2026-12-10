@@ -94,14 +94,13 @@ const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex
 const matchesPane = data => data.pane.filter(p => !p.path.toLowerCase().includes('\\.runtime\\test-pane\\')
   && (!options.has('--pane') || samePath(p.path, options.get('--pane'))));
 let current, installed;
-const running = check('install', '当前运行的 Pane / CLI 安装包', 'Windows 进程、文件版本与 SHA-256', () => {
+const running = check('install', '当前运行的 Pane 安装包', 'Windows 进程、文件版本与 SHA-256', () => {
   current = inventory('install');
   const matches = matchesPane(current);
   requireTest(matches.length === 1, '需要一个可识别的运行实例。多实例时可用 --pane 指定路径。');
   installed = matches[0];
   assert.ok(installed.responding, 'Pane 进程无响应');
-  const peer = join(dirname(installed.path), 'CodexChatPaneCli.exe');
-  const paths = [installed.path, peer].map(path => [path, join(runtime, 'bin', basename(path))]);
+  const paths = [installed.path].map(path => [path, join(runtime, 'bin', basename(path))]);
   requireTest(paths.every(pair => pair.every(existsSync)), '安装文件或 .runtime/bin 的对照产物缺失');
   const versions = JSON.parse(powershell('install-versions', String.raw`
 $paths=$env:PANE_CHECK_PATHS|ConvertFrom-Json
@@ -252,23 +251,9 @@ if($p){$p.Path}
   return assertions.length + ' 条断言';
 });
 
-check('cli', '安装 CLI 对话挂载、幂等和跨项目拒绝', '真实安装 CLI / 新建的合成数据目录', () => {
-  requireTest(installed, '没有可识别的安装目录');
-  const cli = join(dirname(installed.path), 'CodexChatPaneCli.exe');
-  requireTest(existsSync(cli), '安装 CLI 缺失');
-  const fixture = join(runtime, 'test-pane', 'chat-tree-fixture-' + randomUUID().replaceAll('-', ''));
-  command('cli-seed', process.execPath, ['tests/chat-tree-api.mjs', '--seed', fixture]);
-  const attach = (label, parentId, chatIds, status) => {
-    const child = spawnSync(cli, [], {cwd: root, env: {...env, CODEX_HOME: fixture}, windowsHide: true,
-      input: JSON.stringify({version: 1, action: 'chat.attach', params: {parentId, chatIds}}), encoding: 'utf8', timeout: 15_000});
-    writeFileSync(join(run, 'cli-' + label + '.log'), (child.stdout || '') + (child.stderr || ''));
-    assert.equal(child.status, status, 'CLI 退出码异常，见 cli-' + label + '.log');
-    return JSON.parse(child.stdout);
-  };
-  assert.deepEqual(attach('attach', 'discussion', ['issue'], 0),
-    {version: 1, ok: true, result: {parentId: 'discussion', changed: ['issue'], unchanged: []}});
-  assert.deepEqual(attach('readback', 'discussion', ['issue'], 0).result.unchanged, ['issue']);
-  assert.equal(attach('reject', 'discussion', ['foreign'], 1).error.code, 'different_project');
+check('tree', '对话树保存、挂载与解散', '生产 Rust / 合成数据目录', () => {
+  const out=command('tree-storage', 'cargo', [...cargo, 'chat_tree::tests::', '--', '--test-threads=1']);
+  assert.match(out,/test result: ok\. [1-9]\d* passed; 0 failed/);
 });
 
 check('archive', 'MCP 真实归档往返', '真实专用测试对话 / 状态回读与恢复', () => {
@@ -295,7 +280,7 @@ check('stability', '检查期间运行版本未切换', '二次核对进程、�
   assert.equal(pane.length, 1);
   for (const key of ['pid', 'start', 'path']) assert.equal(pane[0][key], installed[key], '检查期间 Pane 进程已变化');
   assert.ok(pane[0].responding, '检查结束时 Pane 不响应');
-  for (const file of installed.files) assert.equal(hash(file.file), file.installed, '检查期间 Pane / CLI 安装文件已变化');
+  for (const file of installed.files) assert.equal(hash(file.file), file.installed, '检查期间 Pane 安装文件已变化');
 });
 
 const counts = Object.fromEntries(['实测通过', '失败', '未测'].map(status => [status, results.filter(row => row.status === status).length]));

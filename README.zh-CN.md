@@ -4,7 +4,7 @@
 
 CodexChatPane 是 Windows 上的 Codex Desktop 对话侧栏。几个项目同时在做时，可以集中查看哪些对话还在工作、哪些需要你回答、哪些已经完成。点对话标题，就能回到 Codex 继续处理。
 
-**[下载 Windows 版](https://github.com/tvivt/CodexChatPane/releases/latest)** · [使用说明](doc/usage.zh-CN.md) · [0.10.0 版本记录](doc/releases/v0.10.0.md)
+**[下载 Windows 版](https://github.com/tvivt/CodexChatPane/releases/latest)** · [使用说明](doc/usage.zh-CN.md) · [0.10.1 版本记录](doc/releases/v0.10.1.md)
 
 <img src="doc/images/guide-activity.zh-CN.png" width="390" alt="CodexChatPane 深色界面，选中的对话正在工作，行首显示已运行时间">
 
@@ -21,6 +21,8 @@ CodexChatPane 是 Windows 上的 Codex Desktop 对话侧栏。几个项目同时
 动态区集中显示最近几天的对话。点日历可以改范围，`3` 表示今天和前两天，`0` 表示不限天数。项目和置顶栏也可以单独设天数。工具栏可以按项目、星标或状态筛选。正在工作的对话会显示已运行多久，等你回答的对话会有问号提示。工具栏的显示配置可以控制彩条、星标和行尾模型。
 
 对话树可以把同一项目里的对话挂成父子关系，点父对话旁的箭头就能展开或收起子对话。
+
+Pane 运行时也提供本机对话树 HTTP 接口，供脚本查询或调整对话树关系，见[接口说明](doc/local-api.zh-CN.md)。
 
 设置里的「显示 Side Chat」可以控制侧聊是否出现在各个对话列表中；隐藏侧聊不会影响用量统计。
 
@@ -53,6 +55,6 @@ Projects 适合按项目找对话。可以把相近的项目收在一个文件�
 ## 更多资料
 
 - [使用说明](doc/usage.zh-CN.md)
-- [0.10.0 版本记录](doc/releases/v0.10.0.md)
+- [0.10.1 版本记录](doc/releases/v0.10.1.md)
 - [开发与构建](doc/development.zh-CN.md)
 - [MIT License](LICENSE)

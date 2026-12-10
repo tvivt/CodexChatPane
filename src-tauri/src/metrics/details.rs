@@ -206,7 +206,9 @@ pub(crate) fn read(
     if saved.as_ref().is_none_or(|e|e.signature!=signature) {
         if let Some(mut entry)=crate::storage::results::get::<Entry>(home,"chat",id,&basis) {
             entry.context=context.clone();entry.signature=signature.clone();entry.revision=crate::usage::now().to_string();
+            let bytes=entry.estimated_bytes();
             *saved=Some(entry);
+            trim_budget(home,id,bytes)?;
         }
     }
     if saved.as_ref().is_none_or(|e| e.signature != signature) {

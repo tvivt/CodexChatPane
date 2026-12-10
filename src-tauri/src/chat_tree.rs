@@ -282,6 +282,10 @@ struct Request {
 }
 
 pub fn dispatch(input: &[u8]) -> (bool, Value) {
+    dispatch_at(input, source::codex_home())
+}
+
+fn dispatch_at(input: &[u8], home: Result<std::path::PathBuf,String>) -> (bool, Value) {
     let result = (|| {
         let request: Request = serde_json::from_slice(input).map_err(|_| {
             Error::new(
@@ -295,15 +299,29 @@ pub fn dispatch(input: &[u8]) -> (bool, Value) {
                 "Protocol version 1 is supported.",
             ));
         }
+        let home=home.map_err(|e|Error::new("source_unavailable",e))?;
         match request.action.as_str() {
+            "chat.tree" => {
+                Ok(json!({"version":1,"ok":true,"result":view(&home)?}))
+            }
+            "chat.top" | "chat.dissolve" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all="camelCase", deny_unknown_fields)]
+                struct Params { chat_ids: Vec<String>, #[serde(default)] all: bool, revision: Option<u32> }
+                let p: Params = serde_json::from_value(request.params)
+                    .map_err(|_| Error::new("invalid_params", "Expected chatIds, optional all and revision."))?;
+                let operation = if request.action == "chat.top" { Operation::Top } else {
+                    Operation::Dissolve { all:p.all, revision:p.revision.ok_or_else(|| Error::new("invalid_params", "Read chat.tree and supply its revision."))? }
+                };
+                let (tree,changed,unchanged)=change(&home,p.chat_ids,operation)?;
+                Ok(json!({"version":1,"ok":true,"result":{"tree":tree,"changed":changed,"unchanged":unchanged}}))
+            }
             "chat.attach" => {
                 let Attach {
                     parent_id,
                     chat_ids,
                 } = serde_json::from_value(request.params)
                     .map_err(|_| Error::new("invalid_params", "Expected parentId and chatIds."))?;
-                let home = source::codex_home()
-                    .map_err(|error| Error::new("source_unavailable", error))?;
                 let (_, changed, unchanged) =
                     change(&home, chat_ids, Operation::Attach(&parent_id, false))?;
                 Ok(
@@ -363,5 +381,14 @@ mod tests {
         let all = apply(&["root"], Operation::Dissolve { all: true, revision: anchored.revision }).unwrap();
         assert_eq!(all.parents, Parents::from([("root".into(), "top".into())]));
         assert_eq!(view(home).unwrap().parents, all.parents);
+        let api=|action:&str,params:Value| dispatch_at(&serde_json::to_vec(&json!({"version":1,"action":action,"params":params})).unwrap(),Ok(home.into()));
+        assert!(api("chat.attach",json!({"parentId":"top","chatIds":["branch"]})).0);
+        assert_eq!(api("chat.tree",json!({})).1["result"]["parents"]["branch"],"top");
+        assert!(api("chat.top",json!({"chatIds":["branch"]})).0);
+        assert!(!view(home).unwrap().parents.contains_key("branch"));
+        let revision=view(home).unwrap().revision;
+        assert!(!api("chat.dissolve",json!({"chatIds":["top"],"revision":revision-1})).0);
+        assert!(api("chat.dissolve",json!({"chatIds":["top"],"revision":revision})).0);
+        assert!(view(home).unwrap().parents.is_empty());
     }
 }

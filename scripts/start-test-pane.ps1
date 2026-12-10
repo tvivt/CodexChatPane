@@ -24,7 +24,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Test frontend build failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Test instance build failed' }
 $testExe = Join-Path $testBin 'CodexChatPaneTest.exe'
 Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/CodexChatPane.exe') -Destination $testExe -Force
-Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/CodexChatPaneCli.exe') -Destination $testBin -Force
 if ((Get-Item -LiteralPath $testExe).VersionInfo.ProductName -ne 'CodexChatPane Isolated Test') { throw 'Test configuration was not embedded; refusing to start' }
 $testToken = [Guid]::NewGuid().ToString()
 $testStart = New-Object Diagnostics.ProcessStartInfo

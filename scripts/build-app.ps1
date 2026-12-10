@@ -71,7 +71,7 @@ if ($LASTEXITCODE -ne 0) { throw "Rust build failed: $LASTEXITCODE" }
 
 $outputDirectory = Join-Path $projectRoot '.runtime/bin'
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
-foreach ($binary in @('CodexChatPane.exe', 'CodexChatPaneCli.exe')) {
+foreach ($binary in @('CodexChatPane.exe')) {
     $builtApp = Join-Path $env:CARGO_TARGET_DIR "release/$binary"
     $outputApp = Join-Path $outputDirectory $binary
     if (!(Test-Path -LiteralPath $outputApp) -or
@@ -79,4 +79,4 @@ foreach ($binary in @('CodexChatPane.exe', 'CodexChatPaneCli.exe')) {
         Copy-Item -LiteralPath $builtApp -Destination $outputApp -Force
     }
 }
-Write-Host '[build] Ready: .runtime/bin/CodexChatPane.exe and CodexChatPaneCli.exe'
+Write-Host '[build] Ready: .runtime/bin/CodexChatPane.exe'

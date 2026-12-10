@@ -1,4 +1,5 @@
 pub mod chat_tree;
+mod local_api;
 mod codex_app_mcp;
 mod chat_list_align;
 mod desktop_logs;
@@ -1752,6 +1753,10 @@ pub fn run() {
             if !isolated_test {main.show()?;}
             if let Err(error) = source_watch::start_chat_tree(app.handle().clone(), &data_dir) {
                 logger.warn(format!("chat tree watch failed error={error}"));
+            }
+            let api_port=if isolated_test {18992} else {18990};
+            if let Err(error)=local_api::start(app.handle().clone(),api_port) {
+                logger.warn(format!("local API unavailable address=127.0.0.1:{api_port} error={error}"));
             }
             if isolated_test {return Ok(());}
             let price_window_events = app.handle().clone();

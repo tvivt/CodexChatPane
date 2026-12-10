@@ -1,18 +1,16 @@
 [package]
 name = "CodexChatPane"
-version = "0.10.0"
+version = "0.10.1"
 description = "Codex project and chat side panel"
 authors = ["CodexChatPane contributors"]
 edition = "2021"
 default-run = "CodexChatPane"
+autobins = false
 
 [[bin]]
 name = "CodexChatPane"
 path = "src/main.rs"
 
-[[bin]]
-name = "CodexChatPaneCli"
-path = "src/bin/pane-cli.rs"
 
 [lib]
 name = "codex_chat_pane_lib"
