@@ -35,6 +35,11 @@ jobs:
       - name: Check and build portable executable
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
+      - name: Stage versioned executable
+        run: |
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          Copy-Item -LiteralPath .runtime/bin/CodexChatPane.exe -Destination "release/CodexChatPane-$env:GITHUB_REF_NAME.exe"
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
