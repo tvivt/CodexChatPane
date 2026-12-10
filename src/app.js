@@ -686,7 +686,6 @@ let liveRateLimitsInFlight = false;
 let liveRateLimitsQueued = false;
 let liveRateLimitsQueuedManual = false;
 let liveRateLimitsWaiters = [];
-let quotaRefreshButtonBusy = false;
 let quotaCardsGeneration = 0;
 const quotaCatchups = new Map();
 let quotaCatchupAccount=null;
@@ -1571,9 +1570,8 @@ function quotaMarkup(now = Date.now()) {
     const next=resetCardUrgency(card.expiresAt,now);
     return next==='urgent'||next==='warning'&&best!=='urgent'?next:best;
   },'');
-  const alert = urgency ? `<span class="quota-card-alert ${urgency}" role="img" aria-label="${t(urgency === 'urgent' ? '3 天内到期' : '7 天内到期')}">${urgency === 'urgent' ? '❗' : '⚠'}</span>` : '';
   const tip = [...tips, '', resetCardsTip(cards,now)].join('\n');
-  return `<span class="quota-content" title="${esc(tip)}">${markup}<span class="quota-card-count"><span aria-hidden="true">|</span><span>${count ?? '—'}${alert}</span></span></span>`;
+  return `<span class="quota-content" title="${esc(tip)}">${markup}<span class="quota-card-count"><span aria-hidden="true">|</span><span class="quota-card-number ${urgency}">${count ?? '—'}</span></span></span>`;
 }
 
 let hoveredChatId = '';
@@ -2076,7 +2074,7 @@ function updateSyncStatus() {
   if (element && element.innerHTML !== markup) element.innerHTML = markup;
 }
 function renderStatusbar() {
-  return ui`<footer class="statusbar"><span class="status-sync">${syncMarkup()}</span><div class="status-chat">${statusChatMarkup()}</div><div class="status-quota-group"><div class="status-quota" role="button" tabindex="0" aria-label="${t('额度通知')}">${quotaMarkup()}</div><button type="button" class="status-quota-refresh" data-action="refresh-quota" title="${t('刷新额度')}" aria-label="${t('刷新额度')}"${quotaRefreshButtonBusy?' disabled aria-busy="true"':''}>${icon('refresh')}</button></div></footer><div id="running-metrics-tip" class="running-metrics-tip" role="tooltip">${runningMetricsTipMarkup()}</div>`;
+  return ui`<footer class="statusbar"><span class="status-sync">${syncMarkup()}</span><div class="status-chat">${statusChatMarkup()}</div><div class="status-quota-group"><div class="status-quota" role="button" tabindex="0" aria-label="${t('额度通知')}">${quotaMarkup()}</div></div></footer><div id="running-metrics-tip" class="running-metrics-tip" role="tooltip">${runningMetricsTipMarkup()}</div>`;
 }
 let statusChatFramePending=false;
 function queueStatusChatUpdate() {
@@ -5704,15 +5702,6 @@ function updateRowSelection(kind, row, event) {
 }
 
 document.addEventListener("click", async event => {
-  const quotaRefresh = event.target.closest('[data-action="refresh-quota"]');
-  if(quotaRefresh&&nativeInvoke){
-    event.preventDefault();
-    if(quotaRefreshButtonBusy)return;
-    quotaRefreshButtonBusy=true;quotaRefresh.disabled=true;quotaRefresh.setAttribute('aria-busy','true');
-    try{await refreshLiveRateLimits(true,true);}
-    finally{quotaRefreshButtonBusy=false;const button=document.querySelector('[data-action="refresh-quota"]');if(button){button.disabled=false;button.removeAttribute('aria-busy');}}
-    return;
-  }
   const readBadge = event.target.closest('[data-action="bulk-read-menu"]');
   if (readBadge) {
     event.preventDefault();
@@ -5728,7 +5717,9 @@ document.addEventListener("click", async event => {
     }
     else if(action==='details'){
       try{await nativeInvoke('open_usage_window');}catch(error){showToast(t('操作失败'),String(error),'error');}
-    } else if(action==='refresh-current') quotaNoticeView.refreshCurrent();
+    } else if(action==='refresh-current') {
+      try{await quotaNoticeView.refreshCurrent();}catch(error){showToast(t('操作失败'),String(error),'error');}
+    }
     else quotaNoticeView.close();
     return;
   }

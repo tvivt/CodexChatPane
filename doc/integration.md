@@ -23,7 +23,7 @@ CodexChatPane's own settings are kept separately in `.codex-chat-pane` under tha
 - JSONL.ZST and history_base chains use the same logical reader. Previews may show inherited text; metrics/forecast ownership excludes inherited and child events. Migration preserves event times.
 - Codex Desktop logs: a limited set of retry and activity diagnostics.
 
-Usage limits are read through Codex App MCP first, using an existing chat as context. If MCP fails, the app queries `account/rateLimits/read` through the Desktop CLI app-server. Limits refresh at startup and when the window becomes visible, then every 1–10 minutes while visible (3 minutes by default). A failed query keeps the last value.
+Usage limits are read through Codex App MCP first, using an existing chat as context. If MCP fails, the app queries `account/rateLimits/read` through the Desktop CLI app-server. Limits refresh at startup, when the window becomes visible, and once per minute while visible. A failed query keeps the last value.
 
 New snapshots carry `observation_source=online-mcp/cli-fallback`; imported observations use `history-log`, while legacy provenance stays unknown. Existing quota storage retains mode/candidate checkpoints, redemption evidence and stable-event aliases. `startedAt/endedAt` are the adopted `[start,end)` boundary for both labels and consumption; `boundaryFrom/boundaryTo` retain observation evidence. The current interface provides no reliable reset-occurrence timestamp. First consumption cannot substitute for one.
 

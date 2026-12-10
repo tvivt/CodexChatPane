@@ -24,7 +24,7 @@ The chat tree lets you nest one chat under another within the same project. Use 
 | Find an older chat | Click the title bar list icon to open **All chats**. It shows unarchived chats from all dates and keeps its own filters and sort order. Click again to return to recent activity. |
 | Search by title | Click the magnifier and type part of the title. |
 | Narrow the list to certain projects or starred chats | Use the funnel to choose projects, or right-click a project header and select **Hide project**. To show it again, select it in the funnel menu. The toolbar star keeps chat trees containing a starred chat and standalone starred chats. |
-| Change the order or layout | `C` switches between status and manual order. `P` switches between **Project groups** and **Flat**; Flat hides the project column. |
+| Change the order or layout | `S` switches between status and manual order. `P` switches project groups and a flat list. |
 
 Use the pin at the left of the toolbar to show a separate pinned section. It lists pinned chats using its own calendar. A pinned chat also appears in the lower list when it meets that list's filters.
 
@@ -38,11 +38,11 @@ To organize a project, open its menu and use **Project folders** to create a fol
 
 ### Manage chats with Codex MCP
 
-Open **Settings** from the app icon at the upper left and enable **Codex MCP actions** to rename, pin, archive, restore, or move chats to another project from Pane.
+Open **Settings** from the app icon at the upper left and enable **Codex MCP actions**. Right-click a chat to find **Rename** above **Copy title**. The chat menu also offers pinning, archiving, and moving to another project. Restore archived chats from the archive list.
 
 Click the unread count beside a project or a parent chat, then select **Mark all as read**. This applies to the chats counted by that badge.
 
-Enable **Conversation preview** in Settings to add a preview button at the end of each chat row. Click it to read the chat in Pane.
+To read a chat before opening it in Codex, enable **Conversation preview** in Settings and open the preview from the chat menu.
 
 ## 4. Read the status bar and review quota
 
@@ -56,6 +56,12 @@ Click **Details** in the lower right of the notice to compare model usage or vie
 
 ## 5. Adjust the window and appearance
 
-Use the window mode button just left of Minimize to switch between **Normal**, **Show with Codex**, and **Always on top**. **Show with Codex** follows Codex visibility and keeps Pane fitted to its chat list. Switch to **Normal** to move or resize Pane independently.
+Use the window mode button just left of Minimize to switch between **Normal**, **Show with Codex**, and **Always on top**. Switching to **Show with Codex** fits the pane to the chat list once. You can move or resize it afterward. To fit again, switch to another mode and back.
 
-Open **Settings** from the app icon to change the theme, language, font size, or bold text. You can also show model labels in Recent activity and All chats. The label updates when a new turn starts and Pane receives its model and reasoning effort. Use the Windows system tray to quit Pane.
+Open **Settings** from the app icon to change the theme, language, font size, or bold text. The toolbar display menu controls date bars, stars and model labels. Model labels update when a new turn starts and Pane receives its configuration. Use the Windows system tray to quit Pane.
+
+## 6. Back up or move to another computer
+
+Settings has separate **Configuration** and **Database** rows, each with **Import** followed by **Export**. Configuration contains tool settings such as theme and fonts. Database exports contain folders, order, stars, chat trees, usage and quota history in portable JSON. They exclude Codex message bodies and login credentials; prepare your Codex data separately when moving computers.
+
+Before a database import, Pane checks the current chat catalog and shows up to three missing titles plus the total. You decide whether to continue. Organization is replaced; usage and quota history is merged, keeping local values on conflicts. A database snapshot is saved before importing.

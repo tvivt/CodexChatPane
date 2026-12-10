@@ -151,7 +151,7 @@ export function createQuotaNoticeView({invoke, element}) {
     notice.hidden=!notice.innerHTML;
     if(focus)notice.querySelector(`[data-quota-action="${focus}"]:enabled`)?.focus();
   }
-  function update(refreshCurrent = false,target=selected) {
+  function update(refreshCurrent = false,target=selected,manual=false) {
     const c=events.find(c=>c.id===target);
     if (c) {
       const failure=failures.get(c.id);
@@ -174,11 +174,11 @@ export function createQuotaNoticeView({invoke, element}) {
             if(cached.indexed||cached.totals?.requests){entry.data=cached;render();}
             if(to!==null&&cached.indexed){failures.delete(c.id);return;}
             if(to!==null&&prior?.key&&prior.key!==key){if(!entry.data)entry.unavailable=true;render();return;}
-            const data=await invoke('get_usage_consumption',{query,refresh:true});
+            const data=await invoke('get_usage_consumption',{query,refresh:true,...(manual?{manual:true}:{})});
             if(context===generation&&reports.get(c.id)===entry){failures.delete(c.id);if(data.indexed===false&&!data.totals?.requests)entry.unavailable=true;else entry.data=data;render();}
           } catch(error) {
             if(context===generation&&reports.get(c.id)===entry){entry.error=String(error);const count=(failures.get(c.id)?.count||0)+1,delay=count===1?600000:1800000;failures.set(c.id,{count,next:Date.now()+delay});if(count<3){clearTimeout(retryTimers.get(c.id));retryTimers.set(c.id,setTimeout(()=>{if(context===generation)update(true,c.id);},delay));}render();}
-          } finally {entry.loading=false;}
+          } finally {entry.loading=false;if(context===generation&&reports.get(c.id)===entry)render();}
         });
       }
     }
@@ -213,10 +213,16 @@ export function createQuotaNoticeView({invoke, element}) {
       const index=events.findIndex(c=>c.id===selected), c=events[index+direction];
       if(index>=0&&c)return present(c);
     },
-    refreshCurrent() {
+    async refreshCurrent() {
       if(preview)return;
       const c=events.find(c=>c.id===selected);
-      if(c&&c.endedAt==null){clearTimeout(retryTimers.get(c.id));retryTimers.delete(c.id);failures.delete(c.id);update(true,c.id);}
+      if(c&&c.endedAt==null){
+        const context=generation;
+        await this.refresh(false);
+        if(context!==generation)return;
+        const current=events.find(c=>c.id===selected);
+        if(current&&current.endedAt==null){clearTimeout(retryTimers.get(current.id));retryTimers.delete(current.id);failures.delete(current.id);update(true,current.id,true);}
+      }
     },
     pricesChanged() {
       const context = generation;

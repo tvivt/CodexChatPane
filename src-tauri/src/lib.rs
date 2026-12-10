@@ -992,6 +992,7 @@ async fn get_usage_consumption(
     app: tauri::AppHandle,
     query: usage::costs::Query,
     refresh: Option<bool>,
+    manual: Option<bool>,
 ) -> Result<usage::costs::Report, String> {
     query.validate()?;
     let snapshot = app
@@ -1004,6 +1005,7 @@ async fn get_usage_consumption(
         let home = source::codex_home()?;
         let identity = usage::context::identity(&home)?;
         if refresh.unwrap_or(false) {
+            if manual.unwrap_or(false) {usage::jobs::retry(&format!("cycle|{identity}|{}",serde_json::to_string(&(query.from,query.to,&query.ranges)).map_err(|e|e.to_string())?));}
             return usage::jobs::run(format!("cycle|{identity}|{}",serde_json::to_string(&(query.from,query.to,&query.ranges)).map_err(|e|e.to_string())?),180,||{
             usage::costs::index(&home, snapshot.as_ref(), &query, |done, total| {
                 let _ = app.emit_to(

@@ -14,6 +14,7 @@ struct Failure { attempts:u8, next:Option<Instant> }
 fn failures()->&'static Mutex<HashMap<String,Failure>> {
     static ROWS:OnceLock<Mutex<HashMap<String,Failure>>>=OnceLock::new(); ROWS.get_or_init(Default::default)
 }
+pub(crate) fn retry(key:&str) { if let Ok(mut rows)=failures().lock(){rows.remove(key);} }
 pub(crate) fn run<T>(key:String,seconds:u64,work:impl FnOnce()->Result<T,String>)->Result<T,String> {
     // Nested parsing shares the outer slot, deadline and failure policy.
     if DEADLINE.with(|d|d.get().is_some()){check()?;return work();}

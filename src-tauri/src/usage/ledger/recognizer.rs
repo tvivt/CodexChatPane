@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 const FIXED_MS: i64 = 5_000;
 const FLOAT_MS: i64 = 5_000;
 const WIDE_MS: i64 = 120_000;
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Mode {

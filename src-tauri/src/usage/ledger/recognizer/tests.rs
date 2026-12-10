@@ -769,6 +769,27 @@ fn plan_change_replays_legacy_cache_without_losing_known_start_or_new_balance() 
 }
 
 #[test]
+fn account_observation_does_not_erase_an_earlier_verified_week_start() {
+    let start = 1_796_907_541;
+    let expiry = start + 604800;
+    let point = |id, at, boundary| {
+        let mut row = sample(id, at, 3.0, expiry);
+        row.value.primary.as_mut().unwrap().window_minutes = 10080;
+        row.account_boundary = boundary;
+        row
+    };
+    let mut old=point(1,start-600,false);
+    old.value.primary.as_mut().unwrap().resets_at=Some(expiry-604800);
+    let rows = vec![old,point(2,start+63,true),point(3,start+183,false)];
+    let dir=tempfile::tempdir().unwrap();
+    let db=crate::usage::database(dir.path()).unwrap();
+    let state=resolve(&db,"test","account-start",&rows,None,&[]).unwrap();
+    let current=state.cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap();
+    assert_eq!(current.started_at,Some(start*1000));
+    assert_eq!(resolve(&db,"test","account-start",&rows,None,&[]).unwrap().cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap().started_at,current.started_at);
+}
+
+#[test]
 fn an_ambiguous_merge_never_uses_deadline_proximity_as_identity() {
     let samples = vec![
         sample(1, 10, 80.0, 1000),

@@ -116,6 +116,7 @@ assert.ok(unpricedDetails.includes('unknown&lt;model&gt; · Ultrafast')&&unprice
   await view.open();await new Promise(setImmediate);
   assert.equal(noticeTimeText(element.innerHTML),'进行中');
   assert.ok(element.innerHTML.includes('$0.0100'));
+  assert.doesNotMatch(element.innerHTML, /data-quota-action="refresh-current"[^>]*disabled/, 'completed calculations re-enable the actual refresh button');
   assert.deepEqual(calls.filter(call=>call.command==='get_usage_consumption').map(call=>call.args.query.to),[null,null],'the current model report uses an open-ended period');
   await view.step(-1);assert.equal(noticeTimeText(element.innerHTML),'2026-10-23 10:00','previous reaches the latest completed reset');
   report={...sample,totals:{...totals,costUsd:.02}};
@@ -124,7 +125,9 @@ assert.ok(unpricedDetails.includes('unknown&lt;model&gt; · Ultrafast')&&unprice
   report={...sample,totals:{...totals,costUsd:.03}};
   await view.refresh(true);await new Promise(setImmediate);
   assert.ok(element.innerHTML.includes('$0.0200'),'quota percentage refreshes reuse current totals until the page is opened again');
-  calls.length=0;view.refreshCurrent();await new Promise(setImmediate);
+  calls.length=0;await view.refreshCurrent();await new Promise(setImmediate);
+  assert.ok(calls.some(call=>call.command==='get_quota_notices'),'manual refresh reloads the current cycle');
+  assert.ok(calls.some(call=>call.args?.manual===true),'manual recomputation bypasses failed-job backoff');
   assert.ok(calls.some(call=>call.command==='get_usage_consumption'&&call.args.refresh===true),'manual cycle refresh requests a full usage recomputation');
   assert.ok(element.innerHTML.includes('$0.0300'),'manual refresh replaces the saved current-cycle report with the recomputed result');
   view.close();await view.refresh(true);assert.ok(element.hidden,'ongoing periods stay closed after a manual dismissal');

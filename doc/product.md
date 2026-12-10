@@ -23,7 +23,7 @@ CodexChatPane makes local Codex Desktop projects and chats easier to browse, fil
 - CodexChatPane saves local folders, stars, recent activity rules, manual order, themes, and window settings.
 - Working state, execution time, usage limits, and diagnostics are derived from Codex data and events; the app does not rewrite original events.
 - Parsers may inspect message content temporarily for state/questions. Complete text is shown on demand in preview/details, not persisted in ordinary catalog snapshots or settings.
-- Settled metrics and consumption are distinct from Σ predictions. Durable usage and calculated results live in `pane.sqlite`; forecast phases and timers are memory-only.
+- Settled metrics and consumption are distinct from Σ predictions. Forecast phases/timers are memory-only; rebuildable own-request and short question-summary caches stay in the app's data directory.
 
 ## 4. Project assignment for chats
 
@@ -51,20 +51,20 @@ Chat titles observe both `threads.name` (falling back to `title`) and `session_i
 - Recent activity normally follows the selected day range. A chat may be set to always include or exclude through the context menu; the Activity rules dialog lists both overrides and can restore automatic behavior. Include uses a solid purple bar; exclude uses a striped purple bar.
 - Status order is waiting for an answer, error needing attention, unread, working, and read. New arrivals enter the top of their tier while existing members keep their order. Clicking or reading a chat does not advance its confirmed input time. Project, Star and status filters can be combined with the chat tree.
 - Waiting uses `?` for both projects and chats. Projects and Chats each have independent close and upward restore controls, retaining their organization and saved expansion state.
-- The app icon opens Settings. Hover over ChatPane to see the running version. The titlebar has All chats and search on the left, followed on the right by history, radar, window mode and minimize to tray. Show with Codex follows Codex visibility and keeps Pane fitted to the chat list; Normal mode can be moved and resized independently.
-- Session-only navigation records successful opens through the existing Pane entry points. Consecutive duplicates are collapsed, new opens after Back replace the forward branch, and failed opens preserve the history position. Normal clicks and context-menu opens keep their existing behavior; only history arrows actively select their destination. Chat-title tooltips prefix the actual ID's last four characters; visible titles are unchanged.
+- The app icon opens Settings. Hover over ChatPane to see the running version. The titlebar has All chats and search on the left, followed on the right by history, radar, window mode and minimize to tray. Choosing Show with Codex fits once and respects later manual geometry.
+- Session-only navigation records successful opens through the existing Pane entry points. Consecutive duplicates are collapsed, new opens after Back replace the forward branch, and failed opens preserve the history position. Existing click/context-menu selection and linkage preferences are preserved; only arrow navigation actively selects its destination. Chat-title tooltips prefix the actual ID's last four characters; visible titles are unchanged.
 
 ## 6. Local persistence
 
-Settings, durable data, and rebuildable cache are stored separately:
+The app separates settings from rebuildable analytics:
 
 - `%CODEX_HOME%\.codex-chat-pane\settings.toml`: language, theme, font sizes, window mode and dimensions, preview switch, log level, and MCP consent.
-- `pane.sqlite` in the same directory: folders, local project/chat assignments, stars, order, chat-tree relationships, usage requests, quota/reset-card history, price tables, and durable calculated results.
-- Rebuildable report cache: `cache/stats-cache.sqlite` in the runtime directory. It is capped at about 50 MiB and evicts the 400 least recently used reports; it does not replace durable results or travel in a database export.
+- `pane.sqlite` in the same directory: folders, local assignments, stars, activity rules, order, UI preferences, chat attachments, requests, quota observations, notice acknowledgements and historical prices. Legacy files are migrated and retained.
+- Parser checkpoints and question summaries stay in bounded memory, with at most two concurrent on-demand parses. Usage is partitioned by account; local estimates are not an account bill.
 
 Without `CODEX_HOME`, the app uses `%USERPROFILE%\.codex`. Preview is off by default.
 
-Filters, pane heights, and some frequently changing UI state are stored in browser `localStorage`. They are not synced to Codex.
+Filters and pane heights are stored in `pane.sqlite`, without modifying Codex. Settings separates Configuration and Database import/export. Database exports are portable JSON containing organization and history, excluding authentication, logs and browser caches.
 
 ## 7. Out of scope
 

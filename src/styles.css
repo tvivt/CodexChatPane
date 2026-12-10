@@ -126,14 +126,10 @@ select.settings-choice option { background:var(--popup); color:var(--text); }
 .status-values { flex:0 0 auto; }
 .status-quota { flex:0 0 auto; display: flex; gap: 8px; max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .status-quota-group { flex:0 0 auto; display:flex; align-items:center; gap:4px; min-width:0; max-width:100%; }
-.status-quota-refresh { flex:0 0 20px; width:20px; height:22px; display:grid; place-items:center; padding:0; border:0; border-radius:4px; background:transparent; color:var(--focus); cursor:pointer; }
-.status-quota-refresh .icon { width:14px; height:14px; }
-.status-quota-refresh:hover, .status-quota-refresh:focus-visible { color:var(--focus); background:var(--hover); }
-.status-quota-refresh:disabled { opacity:.5; cursor:wait; }
 .quota-content { display:inline-flex; align-items:center; gap:inherit; }
 .quota-card-count { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; color:var(--text); font-variant-numeric:tabular-nums; }
-.quota-card-alert.warning { color:var(--warning); }
-.quota-card-alert.urgent { color:var(--danger); }
+.quota-card-number.warning { color:var(--warning); }
+.quota-card-number.urgent { color:var(--danger); }
 .quota-window { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color:var(--text); font-variant-numeric: tabular-nums; }
 .quota-ring { flex: 0 0 16px; height: 16px; border-radius: 50%; background: conic-gradient(var(--quota-color) var(--remaining), var(--line) 0); position: relative; }
 .quota-ring::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--rail); }

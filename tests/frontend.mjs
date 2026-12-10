@@ -710,7 +710,7 @@ vm.runInContext(`
   const settings = renderSettingsPane();
   assert.ok(settings.includes('data-action="set-language"') && settings.includes('data-action="set-theme"') && settings.includes('data-theme="system"') && !settings.includes('data-input="theme-family"'));
   assert.match(settings,/<input[^>]*min="1"[^>]*max="10"[^>]*data-input="quota-refresh-minutes"[^>]*value="3"/,'quota polling defaults to three minutes and allows one to ten');
-  assert.ok(renderStatusbar().includes('data-action="refresh-quota"'),'status bar exposes a separate manual quota refresh button');
+  assert.ok(!renderStatusbar().includes('data-action="refresh-quota"'),'status bar has no manual quota refresh button');
   assert.ok(settings.includes('data-theme="light"') && settings.includes('data-theme="dark"'),'both appearance modes stay available');
   assert.ok(settings.includes('data-action="nudge-font"') && settings.includes('data-action="toggle-codex-mcp"'));
   assert.ok(renderTitlebar().includes('data-window-action="minimize"'), 'titlebar keeps only the tray minimize control');
@@ -1006,13 +1006,15 @@ vm.runInContext(`
   assert.ok(!quotaMarkup(quotaNow).includes('quota-reset-time'), 'weekly reset remains in tips only');
   const quotaDay = 86400000;
   const visibleQuota = markup => markup.replace(/<[^>]*>/g,'');
-  for (const [days,extra,marker] of [[8,0,''],[7,1,''],[7,0,'⚠'],[3,1,'⚠'],[3,0,'❗'],[1,0,'❗']]) {
+  for (const [days,extra,tone] of [[8,0,''],[7,1,''],[7,0,'warning'],[3,1,'warning'],[3,0,'urgent'],[1,0,'urgent']]) {
     state.resetCards = [
       {id:'near',status:'available',expiresAt:quotaNow+days*quotaDay+extra},
       {id:'later',status:'available',expiresAt:quotaNow+30*quotaDay}
     ];
     const markup = quotaMarkup(quotaNow);
-    assert.ok(visibleQuota(markup).endsWith('|2'+marker),'expiry boundary '+days+'d + '+extra+'ms');
+    assert.ok(visibleQuota(markup).endsWith('|2'),'expiry boundary '+days+'d + '+extra+'ms');
+    assert.ok(markup.includes('class="quota-card-number '+tone+'">2</span>'),'only the number receives the expiry color');
+    assert.ok(!markup.includes('quota-card-alert')&&!/[⚠❗]/.test(visibleQuota(markup)),'expiry does not add a separate icon');
     assert.equal((markup.match(/title="/g)||[]).length,1,'card count and alert have no separate tooltips');
     assert.ok(!visibleQuota(markup).includes('重置卡'));
     assert.ok(markup.includes('重置卡：2 张') && markup.includes('到期：'));
@@ -1021,7 +1023,7 @@ vm.runInContext(`
     {id:'seven',status:'available',expiresAt:quotaNow+7*quotaDay},
     {id:'three',status:'available',expiresAt:quotaNow+3*quotaDay}
   ];
-  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|2❗'),'the nearest expiry gives urgent priority');
+  assert.ok(quotaMarkup(quotaNow).includes('class="quota-card-number urgent">2</span>'),'the nearest expiry gives urgent priority');
   state.resetCards = [{id:'used-a',status:'used',expiresAt:quotaNow+quotaDay},{id:'used-b',status:'used',expiresAt:quotaNow+quotaDay}];
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|0'),'zero cards remain visible without a warning');
   state.resetCards = [
@@ -1036,13 +1038,13 @@ vm.runInContext(`
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|—'));
   assert.ok(quotaMarkup(quotaNow).includes('重置卡：未知'));
   state.resetCards = [{id:'three',status:'available',expiresAt:quotaNow+3*quotaDay+1}];
-  assert.ok(visibleQuota(quotaMarkup(quotaNow+1)).endsWith('|1❗'),'existing clock refresh can cross the urgency boundary');
+  assert.ok(quotaMarkup(quotaNow+1).includes('class="quota-card-number urgent">1</span>'),'existing clock refresh can cross the urgency boundary');
   state.rateLimits.primary = {used_percent:9,window_minutes:300,resets_at:quotaReset/1000};
   state.rateLimits.secondary = quotaWeek;
   assert.ok(!quotaMarkup(quotaNow).includes('>5h<') && !quotaMarkup(quotaNow).includes('>W<'),'suppressed 5h quota does not leave a W label');
   state.rateLimits.plan_type = 'plus';
   assert.ok(quotaMarkup(quotaNow).includes('aria-label="5h: 91%"') && quotaMarkup(quotaNow).includes('aria-label="W: 83%"'));
-  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|1⚠'));
+  assert.ok(quotaMarkup(quotaNow).includes('class="quota-card-number warning">1</span>'));
   assert.ok(quotaMarkup(quotaNow).includes('5h: 91%') && quotaMarkup(quotaNow).includes('W:  83%'),'tooltip retains weekly quota when the status bar hides it');
   state.resetCards = null;
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|—'),'missing card metadata is not invented as zero');
@@ -2407,7 +2409,7 @@ await vm.runInContext(`(async () => {
     assert.equal(metricsTooltip(tipMetrics,tipData,tipChat),[
       '本轮共耗时 8m27s · 总请求数 82',
       '首字: 1s · 等模型: 12.3s · 生成: 1.6s · 工具: 1m13s',
-      '速度（本轮最近最多3次，含等待）: 26.5 t/s · 最近请求生成: 48.4 t/s',
+      '速度: 含等待 26.5 t/s · 不含等待 48.4 t/s',
       '输出 63 · 输入 95,320 · 缓存命中率 99.92%',
     ].join(String.fromCharCode(10)));
     assert.ok(metricsTooltip(tipMetrics,{...tipData,latestRequest:{cacheHitRate:0}},tipChat).includes('缓存命中率 0.00%'));
@@ -2994,7 +2996,7 @@ vm.runInContext(`{
     assert.ok(statusChatCurrentMarkup().includes('27t/s·97.07%'));
     assert.ok(runningMetricsMarkup().includes('Σ(1) 27 t/s'));
     assert.ok(runningMetricsTipMarkup().includes('26.5t/s'));
-    assert.ok(metricsTooltip(metrics,chatMetrics.get(id),chats[0]).includes('26.5 t/s · 最近请求生成: 39.8 t/s'));
+    assert.ok(metricsTooltip(metrics,chatMetrics.get(id),chats[0]).includes('26.5 t/s · 不含等待 39.8 t/s'));
     assert.ok(metricsSelectionMarkup(data,turnId).includes('42.4t/s'),'explicit turn-average detail statistics retain their scope');
     const other={id:'other-active',title:'Second request',turnId:'other-turn',working:true,generation:{turnId:'other-turn',phase:'thinking'}};
     chats.push(other);rememberChatMetrics({threadId:other.id,latestTurnId:other.turnId,turns:[{turnId:other.turnId,recentRequestSpeed:12.34,metrics:{requestSpeed:999},latestRequest:{requestSpeed:12.34}}]});
@@ -3006,7 +3008,7 @@ vm.runInContext(`{
     const transition=statusChatCurrentData();
     assert.equal(transition.values,'—·—·—','a new active message without a turn ID cannot inherit old first-token/cache values');
     assert.equal(transition.turnId,'','the action target cannot retain the old turn ID');
-    assert.ok(transition.tooltip.includes('速度（本轮最近最多3次，含等待）: — · 最近请求生成: —'));
+    assert.ok(transition.tooltip.includes('速度: 含等待 — · 不含等待 —'));
     assert.ok(transition.tooltip.includes('输出 — · 输入 — · 缓存命中率 —'));
     assert.ok(statusChatCurrentMarkup().includes('data-metrics-action="open"'),'the summary entry remains available');
     assert.ok(runningMetricsMarkup().includes('Σ(2) 12 t/s'),'the ID-less transition contributes zero');

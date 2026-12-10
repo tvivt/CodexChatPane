@@ -44,7 +44,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 
 A few tests against local Codex data are ignored by default. They need real data or environment settings such as `CODEX_PANE_VERIFY_THREAD` and are not required for normal CI.
 
-Do not indiscriminately enable all ignored tests: some query live quotas or write app caches. Read-only `live_catalog_audit`, `live_analysis_audit` and `live_generation_replay` separately check metadata I/O, real-log and persisted-result equivalence, and forecast evidence. The latter two include local fixture IDs and need suitable local data. `CODEX_PANE_ROUND_VERIFY_IDS` selects round reconciliation IDs; `CODEX_PANE_VERIFY_METRICS_THREAD` selects latest/full comparison. To reuse the build script's cache, set `CARGO_HOME` to `.runtime/cargo-home` and `CARGO_TARGET_DIR` to `.runtime/app-target`, then use `--lib --locked --offline` where dependencies are cached.
+Do not indiscriminately enable all ignored tests: some query live quotas or write app caches. Read-only `live_catalog_audit`, `live_analysis_audit` and `live_generation_replay` separately check metadata I/O, real-log equivalence/warm checkpoints, and forecast evidence. The latter two include local fixture IDs and need suitable local data. `CODEX_PANE_ROUND_VERIFY_IDS` selects round reconciliation IDs; `CODEX_PANE_VERIFY_METRICS_THREAD` selects latest/full comparison. To reuse the build script's cache, set `CARGO_HOME` to `.runtime/cargo-home` and `CARGO_TARGET_DIR` to `.runtime/app-target`, then use `--lib --locked --offline` where dependencies are cached.
 
 ## 3. Build the portable Windows executable
 
@@ -84,7 +84,7 @@ The 2026-11-06 fixes passed 151 default Rust tests (27 ignored), frontend, dynam
 - Layout or interaction changes: update `doc/usage.md` and run frontend checks; use sanitized current data if visual review is needed.
 - Settings changes: keep personal state under `%CODEX_HOME%\.codex-chat-pane\` out of commits.
 - Keep measured single-request/turn summary, recentSpeed forecast samples and generation phases separate. Validate ownership, no inherited/child duplication, complete-range certificates, partial tails and old cumulative baselines when changing analytics. Preserve delayed changed IDs through view switches, discard old-account results, and stop queued work without consumers.
-- Keep UI/menu, data contracts, integration/test events and documentation synchronized. The [metrics handoff](conversation-metrics.zh-CN.md), [consumption reference](usage-history.zh-CN.md), [menu matrix](usage.zh-CN.md#3-整理项目和对话) and [cache table](architecture.zh-CN.md#缓存与失效) identify the relevant interfaces and limits.
+- Keep UI/menu, data contracts, integration/test events and documentation synchronized. The [metrics handoff](conversation-metrics.zh-CN.md), [consumption reference](usage-history.zh-CN.md), [menu matrix](usage.zh-CN.md#6-右键菜单速查) and [cache table](architecture.zh-CN.md#缓存与失效) identify the relevant interfaces and limits.
 - Use the [full feature index](README.md) for documentation coverage. Update both language guides and affected numerical references; check relative links, anchors and superseded behavior. Documentation-only edits do not require a rebuild, restart or full local-log scan.
 
 Historical evidence recorded on 2026-10-28: default Rust 101 passed/20 ignored, frontend and dynamic checks passed; three real logs reconciled usage and question rounds, and a latest request matched full details. Debug metadata reads took 34/25 ms for 578 chats with zero rollout bytes; deferred status was separately 3.8/2.1 seconds. Warm analysis read zero source content; cold analysis was not uniformly faster. Those real-data checks were not rerun for v0.5.0 and do not certify subsequent forecast changes. The [dated record](development.zh-CN.md#7-本次验证记录) contains measurements and reproducible entry points. No browser/native interaction acceptance, actual MCP writes, exhaustive account/file replacement combinations, full-history memory test or Release native startup benchmark was performed. Expanded compressed previews may still decode repeatedly; small append guards are not a full-file tampering proof.
@@ -110,6 +110,5 @@ Commit only source, tests, lockfiles, necessary documentation, and the license t
 - `.runtime/`
 - `.codegraph/`
 - `src-tauri/gen/`
-- Personal `settings.toml`, `pane.sqlite`, and WAL files from `%CODEX_HOME%\.codex-chat-pane\`
-- `stats-cache.sqlite` and WAL files from the local runtime cache directory
+- Personal `settings.toml` and `folders.json` from `%CODEX_HOME%\.codex-chat-pane\`
 - Local logs, conversation exports, or screenshots containing private data

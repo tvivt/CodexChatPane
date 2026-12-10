@@ -398,8 +398,12 @@ impl State {
             let Some(first) = rows.first() else {
                 continue;
             };
-            let first_use = |lower: Option<i64>, upper: Option<i64>, id: &str| {
-                let inferred = Self::first_use(rows, minutes, lower, upper);
+            let first_use = |opening: Option<&Event>, upper: Option<i64>, id: &str| {
+                let lower = opening.map(|e| e.adopted);
+                // Account observation begins after the account's timer may already have started.
+                let account_rows: Vec<_> = rows.iter().filter(|p| lower.is_none_or(|at| p.at >= at)).cloned().collect();
+                let lower = lower.filter(|_| opening.is_none_or(|e| e.kind != "account_changed"));
+                let inferred = Self::first_use(&account_rows, minutes, lower, upper);
                 let known = previous
                     .iter()
                     .find(|c| c.id == id && c.minutes == minutes && c.start_reset_type.as_deref() != Some("plan_changed"))
@@ -430,7 +434,7 @@ impl State {
                 cycle.acknowledged = closing.historical;
                 if minutes == 10080 {
                     cycle.started_at = first_use(
-                        opening.map(|e: &Event| e.adopted),
+                        opening,
                         cycle.ended_at,
                         &cycle.id,
                     );
@@ -444,7 +448,7 @@ impl State {
                 opening = Some(closing);
             }
             if minutes == 10080 {
-                cycle.started_at = first_use(opening.map(|e| e.adopted), None, &cycle.id);
+                cycle.started_at = first_use(opening, None, &cycle.id);
             }
             Self::period_observations(&mut cycle, rows, opening, None);
             result.push(cycle);

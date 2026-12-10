@@ -68,7 +68,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib --locked --offline live_an
 cargo test --manifest-path src-tauri/Cargo.toml --lib --locked --offline live_generation_replay -- --ignored --nocapture
 ```
 
-`live_catalog_audit` 验证首目录不读 rollout，后台状态时间单独报告。`live_analysis_audit` 在临时 App 数据库中对照历史样例的完整读取结果与当前解析结果；测试含三个本机固定样例，不是可移植 CI fixture，换机器应先确认 ID 是否存在。`CODEX_PANE_ROUND_VERIFY_IDS` 可为问题轮次对账指定逗号分隔的线程 ID；`CODEX_PANE_VERIFY_METRICS_THREAD` 用于 `local_latest_request_matches_full_history`。这些值只放本地环境，不提交账号/日志。普通回归应使用仓库合成数据。格式检查或构建通过均不能替代原生窗口交互验收。
+`live_catalog_audit` 验证首目录不读 rollout，后台状态时间单独报告。`live_analysis_audit` 在临时 App 数据库中对照旧完整读取和新检查点；测试含三个本机固定样例，不是可移植 CI fixture，换机器应先确认 ID 是否存在。`CODEX_PANE_ROUND_VERIFY_IDS` 可为问题轮次对账指定逗号分隔的线程 ID；`CODEX_PANE_VERIFY_METRICS_THREAD` 用于 `local_latest_request_matches_full_history`。这些值只放本地环境，不提交账号/日志。普通回归应使用仓库合成数据。格式检查或构建通过均不能替代原生窗口交互验收。
 
 ## 3. 构建便携版 Windows exe
 
@@ -108,7 +108,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 - 速度/归属修改：先读[统计交接](conversation-metrics.zh-CN.md)；`summary` 单次/轮次实测、`recentSpeed` 预测样本、`generation` 阶段是不同接口，禁止用预测回填真实用量或首字。
 - 冷启动/缓存修改：先读[架构](architecture.zh-CN.md)的启动和失效表；验证元数据首屏、旧状态保持、后台补齐与 source/account 竞态，避免为了显示而全量扫日志。
 - 额度/费用/轮次修改：先读[额度说明](usage-history.zh-CN.md)；维护 `indexed` 的完整覆盖、JSONL 半尾行、旧累计基线、主/子/继承去重；对照完整读取器与问题轮次合计，未知保持未知。
-- 菜单/测试协议修改：`itemMenu`、`contextmenu`、`handleMenuAction` 与[菜单速查](usage.zh-CN.md#3-整理项目和对话)一起核对；内部通知测试入口见[接入文档](integration.zh-CN.md#6-内部数据测试入口)。
+- 菜单/测试协议修改：`itemMenu`、`contextmenu`、`handleMenuAction` 与[菜单速查](usage.zh-CN.md#6-右键菜单速查)一起核对；内部通知测试入口见[接入文档](integration.zh-CN.md#6-内部数据测试入口)。
 - 文档修改：先核对[全功能索引](README.md)，同步中英文 README、使用、产品、架构、接入与开发说明，以及受影响的统计专题。检查相对链接、章节锚点和废弃口径；功能完成说明、历史测试记录、当前运行验证分别表达。仅改文档不需要重编译、重启或再次扫描真实日志。
 
 ## 6. 提交边界
@@ -122,13 +122,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 - `.runtime/`
 - `.codegraph/`
 - `src-tauri/gen/`
-- `%CODEX_HOME%\.codex-chat-pane\` 下的个人 `settings.toml`、`pane.sqlite` 及其 WAL 文件
-- `%LOCALAPPDATA%\CodexChatPane\cache\stats-cache.sqlite` 及其 WAL 文件
+- `%CODEX_HOME%\.codex-chat-pane\` 下的个人 `settings.toml` 和 `folders.json`
 - 本机日志、对话导出和真实截图
 
 ## 7. 本次验证记录
 
-以下是早期版本的历史验证记录，不代表 v0.10.1 已完成这些验证。当前公开版本见 [v0.10.1 版本说明](releases/v0.10.1.md) 与[文档总览](README.md)。
+以下保留早期版本的验证时间线，不代表 v0.10.1 的验收。当前公开版本为 [v0.10.1](releases/v0.10.1.md)，远端构建与发布记录见 GitHub Actions 和 Release。
 
 2026-11-07 两边同步验证：release 本地检出通过默认 Rust 151 passed、27 ignored，前端、动态列表、额度及预加载检查，Rust 格式和前端生产构建。两边各 163 个文档相对文件链接、6 处版本字段及 `git diff --check` 通过；release 专用构建脚本和 CI 配置保留。本次未提交、推送、打标签、构建公开附件或替换运行程序。
 
