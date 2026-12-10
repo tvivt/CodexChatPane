@@ -23,7 +23,7 @@ CodexChatPane 自身的设置单独保存在该 Codex home 下的 `.codex-chat-p
 - `.jsonl.zst` 和 `history_base`：统一读取压缩及续接链，预览可以包含继承正文，计量/预测按目标 thread_id 排除继承；迁移不改事件时间。
 - Codex Desktop 日志：有限的 retry 和活动诊断。
 
-额度优先通过 Codex App MCP 读取，使用已有对话作为上下文。MCP 失败时，通过 Desktop CLI 的 app-server 查询 `account/rateLimits/read`。启动、窗口恢复可见时刷新额度，可见期间每分钟刷新一次；查询失败保留上次结果。
+额度优先通过 Codex App MCP 读取，使用已有对话作为上下文。MCP 失败时，通过 Desktop CLI 的 app-server 查询 `account/rateLimits/read`。启动、窗口恢复可见时刷新额度；可见期间按设置的 1–10 分钟间隔刷新，默认 3 分钟。查询失败保留上次结果。
 
 新额度快照附 `observation_source=online-mcp/cli-fallback`，历史合并附 `history-log`；旧来源缺失不猜测。识别器区分窗口、事件和消耗周期，持久保存模式、候选、核销证据与稳定事件别名，不增加采集通道。`startedAt/endedAt` 是显示与消费共同采用的半开区间，`boundaryFrom/boundaryTo` 保留原观察时间，仅供诊断。接口目前没有可靠的重置发生时间字段，不能用首次消费时间代替。
 

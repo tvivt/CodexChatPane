@@ -1,6 +1,6 @@
 # CodexChatPane 本机接口
 
-适用于 Windows 版 CodexChatPane v0.9.7，协议版本为 `1`。AI 或脚本可运行 `CodexChatPaneCli.exe`，把同一项目里已有的对话挂到指定对话下面。当前公开的动作只有 `chat.attach`。Pane 开着会刷新对话树，关着也能调用，下次打开即可看到结果。
+适用于 Windows 版 CodexChatPane v0.10.0，协议版本仍为 `1`。AI 或脚本可运行 `CodexChatPaneCli.exe`，把同一项目里已有的对话挂到指定对话下面。当前公开的动作只有 `chat.attach`。Pane 开着会刷新对话树，关着也能调用，下次打开即可看到结果。
 
 ## 快速开始
 
@@ -61,7 +61,7 @@ $OutputEncoding = [Console]::InputEncoding
 
 - **改挂已有分支。** 对话原来已有上级时，`chat.attach` 会把它移到新的直属上级下，整棵子树随行。项目、文件夹和 Codex 对话内容保持原样。
 - **批量挂载。** 重复的 ID 只处理一次。同时选中祖先和后代时，仅移动最外层选中的分支，后代保留自己的直属上级。整批在一个事务中处理，任一项校验失败时，整批关系保持原样。
-- **选择数据目录。** CLI 与 Pane 应使用同一份 Codex 数据。CLI 优先读取环境变量 `CODEX_HOME`，默认使用 `%USERPROFILE%\.codex`。关系保存在该目录的 `.codex-chat-pane\chat-tree.sqlite`，调用方只需读写 CLI 的输入输出。
+- **选择数据目录。** CLI 与 Pane 应使用同一份 Codex 数据。CLI 优先读取环境变量 `CODEX_HOME`，默认使用 `%USERPROFILE%\.codex`。关系保存在该目录的 `.codex-chat-pane\pane.sqlite`，调用方只需读写 CLI 的输入输出。
 
 ## 失败时怎么处理
 

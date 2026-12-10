@@ -18,7 +18,7 @@ Rust SourceSnapshot
     │                 ├─ Deep Link -> Codex Desktop
     │                 └─ App MCP  -> Codex 写操作
     │
-CODEX_HOME/.codex-chat-pane + localStorage
+CODEX_HOME/.codex-chat-pane/settings.toml + pane.sqlite + localStorage
 ```
 
 ## 2. 代码分层
@@ -35,8 +35,8 @@ CODEX_HOME/.codex-chat-pane + localStorage
 - `src-tauri/src/metrics.rs` / `metrics/latest.rs`：完整自身详情与最新请求增量读取；后者另外维护至多 3 条预测样本，保持单次实测 summary 不变。
 - `metrics/details.rs`：完整计量后释放请求/活动正文，仅缓存轮次及全量汇总；4 个线程槽、50 条轮次/页，快照 ID 保持翻页一致，账号/来源/认证变化隔离。冷读或版本变化后的重开仍可能完整解析。
 - `src-tauri/src/source/rollout/generation.rs`：复用活动游标提取本线程轮次和模型配置，输出 `generation`；运行/终止沿用活动状态，不另造一套生命周期或读取任务。
-- `src-tauri/src/metrics/analysis.rs`：自己的请求、旧累计基线、问答边界和额度观察的一次流式分析及持久追加检查点。
-- `metrics/legacy.rs`：详情与持久分析共用的旧累计快照/新版逐请求对账，处理迟到双记录、压缩偏移和累计回退后的计数分段；不以时间邻近判断同一请求。
+- `src-tauri/src/metrics/analysis.rs`：按需读取目标对话日志，生成请求、问答边界和额度观察；不持久保存逐对话解析器断点。
+- `metrics/legacy.rs`：详情与消费共用的旧累计快照/新版逐请求对账，处理迟到双记录、压缩偏移和累计回退后的计数分段；不以时间邻近判断同一请求。
 - `src-tauri/src/usage/{context,costs,ledger}.rs`：身份隔离、消费索引/计价与额度周期；`costs/rounds.rs`、`ledger/logs.rs` 分别处理问题轮次和按月额度补读。
 - `usage/ledger/recognizer.rs`：只接收紧凑额度观察，统一固定/浮动模式、候选、稳定事件与采用边界；检查点及旧通知别名存既有额度库，独立于 Token 索引。
 - `src-tauri/src/codex_app_mcp.rs`：发现、调用和验证 Codex Desktop 内部 App MCP。
@@ -59,7 +59,7 @@ CODEX_HOME/.codex-chat-pane + localStorage
 4. 前端立即用稳定 ID 合并并渲染，恢复文件夹和对话树，随后通过 `get_chat_activity` 异步补状态和项目路径检查。启动检查点复用已确认的活动摘要。首次投影后主要处理运行中、待回答、选中及实际变化的目标。
 5. 目录变化只更新列表元数据并复用活动缓存；rollout 变化只更新受影响对话 ID。历史库变化比较缓存的最新轮次状态摘要，只补查实际变化的 ID，包括晚到的失败详情；工具输出和投影变化不重读所有 rollout。
    文件通知优先。可见且有活跃会话时保留约一秒的活动兜底检查，待回答也有定向复核。耗时使用缓存开始时间和本地时钟。预览只在打开时读取选中对话的内容，后续接收增量，隐藏或关闭后停止刷新。
-   窗口隐藏时保留待更新对象，恢复可见时集中处理，不全量重扫执行历史。额度在启动、恢复可见时独立刷新，可见期间每分钟刷新。监听溢出或重新连接时允许全量扫描，补回丢失的事件。
+   窗口隐藏时保留待更新对象，恢复可见时集中处理，不全量重扫执行历史。额度在启动、恢复可见时独立刷新，可见期间按设置的间隔刷新，默认 3 分钟。监听溢出或重新连接时允许全量扫描，补回丢失的事件。
 6. Rust 扫描失败时保留最后有效快照，并向界面报告错误。
 
 原生数据加载完成前不会把空的前端状态写回本地配置，避免启动竞态清空用户整理结果。
@@ -85,11 +85,11 @@ Chat 的工作状态和诊断来自结构化事件与受限日志读取；rollou
 
 - 稳定工具配置写入 `%CODEX_HOME%\.codex-chat-pane\settings.toml`。
 - `remoteDebuggingPort` 默认 `0`（关闭）。“设置 / 诊断”接受 `0–65535`；非零端口在完全退出并重启工具后开启仅本机连接的 WebView2 CDP。主窗口和预览共用启动时参数，并保留原有浏览器默认参数；保存新端口不改变当前运行的 WebView 环境。
-- 文件夹、Star、动态规则和本地归属写入同目录下的 `folders.json`，挂载关系写入 `chat-tree.sqlite`。未设置 `CODEX_HOME` 时根目录为 `%USERPROFILE%\.codex`。
+- 文件夹、Star、动态规则、本地归属和挂载关系保存在同目录的 `pane.sqlite`。未设置 `CODEX_HOME` 时 Codex home 为 `%USERPROFILE%\.codex`。
 - 高频界面状态写入浏览器 `localStorage`。
 - Codex 原始数据库、rollout 和日志只读打开。
 - 配置文件是本机运行状态，公开仓库不会提交它们。
-- 额度/消费 SQLite 保存在 App 自己的目录，详情及轮次短摘要可能持久缓存；完整正文和预测阶段不写配置。见[额度存储](usage-history.zh-CN.md#存储与性能)。
+- 正式用量、额度、重置卡、价格表和计算结果保存在 `pane.sqlite`。可重建报表缓存位于运行时目录的 `cache/stats-cache.sqlite`，约 50 MiB 后淘汰最旧的 400 条报表。完整正文和预测阶段不持久化。见[额度存储](usage-history.zh-CN.md#存储与性能)。
 
 ### 缓存与失效
 
@@ -97,14 +97,14 @@ Chat 的工作状态和诊断来自结构化事件与受限日志读取；rollou
 | --- | --- | --- |
 | `metrics/latest.rs` | 当前轮次 parser、最新有效请求、至多 3 个同配置样本 | 32 个线程槽；追加读完整尾行，截断/创建身份/压缩/依赖变化重建；无预测阶段持久化 |
 | `metrics/details.rs` | 轮次摘要、完整汇总及工具/子代理元数据 | 4 个线程槽；窗口每页 50 轮；翻页零正文读取，快照失效重新打开；不缓存或传输请求/活动明细 |
-| `metrics/analysis.rs` | 验证后的用量、legacy 基线、问答短摘要和紧凑额度观察 | 持久版本 `usage-analysis-v4`；普通 JSONL 安全偏移追加，检查路径/创建时间/长度/mtime、首行及游标前小块；替换或历史链变化重建 |
+| `metrics/analysis.rs` | 按需解析目标对话的用量和问答边界 | 解析器断点只在计算期间使用；正式结果写入 `pane.sqlite`，不保存逐对话磁盘解析断点 |
 | `preview.rs` / `rollout_log.rs` | 当前预览正文、链元数据、压缩逻辑长度 | 仅缓存一条对话的预览，链元数据 32 项、长度 128 项。切换对话或日志被替换、截短时重建预览 |
-| `usage/costs.rs` | 逐请求明细、索引覆盖区间、按 UTC 日修订的报告 | `details-v7`；标题/项目/父子/覆盖/价表及相关日期变化失效；部分读取不认证完整范围 |
+| `usage/costs.rs` | 逐请求明细、索引覆盖区间和报告 | 请求账本与正式计算结果在 `pane.sqlite`；可重建报表缓存单独限额并按最近使用淘汰 |
 | `usage/ledger.rs` | 当前身份下按输入版本构建的额度周期 | 8 项；新快照/导入修订/覆盖月/关闭标记/身份变化失效；分钟通知走 live-only，不合并导入历史 |
 | `usage/ledger/recognizer.rs` | 窗口模式、候选、事件证据、输入前缀与关闭别名 | `quota_derivations` / `quota_event_alias` 持久化；追加续判，历史插入仅重放紧凑观察；同一采用边界驱动显示与缓存分组 |
-| `usage/ledger/reset_cards.rs` | 后台只读兑卡历史、用户/账号缓存、分页限频与卡片消失补证 | `quota_card_history` / `quota_card_sync`；同账号窗口的 used 补齐或修订实际边界，识别器版本 5 分别计算首次使用起点与结束事件；跨截止点缺采样标记自然重置待确认并显示预计值，补证沿用原事件身份及关闭状态；忽略三分钟内期限抖动，保留观察锚点、空档和有效周期；通过 `quota-history-changed` 更新通知、已打开的周期行和消费范围，复用消费缓存，不重扫 Token |
+| `usage/ledger/reset_cards.rs` | 重置卡历史和同步状态 | 卡片按 ID 保存在 `pane.sqlite`；额度刷新时复核，缺失或无效的到期时间不覆盖已保存值 |
 
-追加检查是常规日志写入协议的优化，不是对任意同元数据、旧中段原地篡改的全文件校验；无完整内容哈希或文件系统日志证明。缓存命中可免读源正文，首次大日志/压缩读取仍可能较慢，不能把目录延迟等同整个 App 就绪时间。
+默认报表缓存位于 `%LOCALAPPDATA%\CodexChatPane\cache\stats-cache.sqlite`；显式 `CODEX_HOME` 或隔离实例使用对应的 Pane 运行时目录。首次读取较大的明文或压缩日志仍可能较慢。
 
 ## 6. 修改原则
 

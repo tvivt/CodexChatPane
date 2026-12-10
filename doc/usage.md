@@ -24,7 +24,7 @@ The chat tree lets you nest one chat under another within the same project. Use 
 | Find an older chat | Click the title bar list icon to open **All chats**. It shows unarchived chats from all dates and keeps its own filters and sort order. Click again to return to recent activity. |
 | Search by title | Click the magnifier and type part of the title. |
 | Narrow the list to certain projects or starred chats | Use the funnel to choose projects, or right-click a project header and select **Hide project**. To show it again, select it in the funnel menu. The toolbar star keeps chat trees containing a starred chat and standalone starred chats. |
-| Change the order or layout | `C` switches between status and manual order. `P` cycles collapsible project sections, consecutive project blocks, and flat lists with or without project names. |
+| Change the order or layout | `C` switches between status and manual order. `P` switches between **Project groups** and **Flat**; Flat hides the project column. |
 
 Use the pin at the left of the toolbar to show a separate pinned section. It lists pinned chats using its own calendar. A pinned chat also appears in the lower list when it meets that list's filters.
 
@@ -38,11 +38,11 @@ To organize a project, open its menu and use **Project folders** to create a fol
 
 ### Manage chats with Codex MCP
 
-Open **Settings** from the app icon at the upper left and enable **Codex MCP actions**. Right-click a chat to find **Rename** above **Copy title**. The chat menu also offers pinning, archiving, and moving to another project. Restore archived chats from the archive list.
+Open **Settings** from the app icon at the upper left and enable **Codex MCP actions** to rename, pin, archive, restore, or move chats to another project from Pane.
 
 Click the unread count beside a project or a parent chat, then select **Mark all as read**. This applies to the chats counted by that badge.
 
-To read a chat before opening it in Codex, enable **Conversation preview** in Settings and open the preview from the chat menu.
+Enable **Conversation preview** in Settings to add a preview button at the end of each chat row. Click it to read the chat in Pane.
 
 ## 4. Read the status bar and review quota
 
