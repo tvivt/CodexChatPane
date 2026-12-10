@@ -23,12 +23,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn cost(
-        &self,
-        book: &pricing::Book,
-        settled_at: Option<i64>,
-        deps: &mut pricing::Dependencies,
-    ) -> Option<f64> {
+    fn cost(&self, book: &pricing::Book, settled_at: Option<i64>, deps: &mut pricing::Dependencies) -> Option<f64> {
         book.estimate(
             self.model.as_deref(),
             self.tier.as_deref(),
@@ -41,38 +36,18 @@ impl Entry {
         )
     }
 
-    fn from_request(
-        model: &Option<String>,
-        tier: &Option<String>,
-        request: &metrics::Request,
-    ) -> Option<Self> {
-        if matches!(
-            request.excluded_reason.as_deref(),
-            Some("用量冲突" | "用量字段无效")
-        ) {
+    fn from_request(model: &Option<String>, tier: &Option<String>, request: &metrics::Request) -> Option<Self> {
+        if matches!(request.excluded_reason.as_deref(), Some("用量冲突" | "用量字段无效")) {
             return None;
         }
-        let (input, cached, output) = (
-            request.input_tokens?,
-            request.cached_input_tokens?,
-            request.output_tokens?,
-        );
-        if cached > input
-            || request.reasoning_tokens.is_some_and(|n| n > output)
-            || request
-                .cache_write_tokens
-                .is_some_and(|n| n > input - cached)
-        {
+        let (input, cached, output) = (request.input_tokens?, request.cached_input_tokens?, request.output_tokens?);
+        if cached > input || request.reasoning_tokens.is_some_and(|n| n > output)
+            || request.cache_write_tokens.is_some_and(|n| n > input - cached) {
             return None;
         }
         Some(Self {
-            model: model.clone(),
-            tier: tier.clone(),
-            input,
-            cached,
-            output,
-            reasoning: request.reasoning_tokens,
-            writes: request.cache_write_tokens,
+            model: model.clone(), tier: tier.clone(), input, cached, output,
+            reasoning: request.reasoning_tokens, writes: request.cache_write_tokens,
         })
     }
 }
@@ -196,39 +171,18 @@ pub struct Consumption {
     price_observed: bool,
 }
 
+#[derive(Serialize,Deserialize)]
 pub(crate) struct Charges {
     turns: HashMap<String, Vec<(Entry, Option<i64>)>>,
 }
 
 impl Charges {
     pub(crate) fn own(data: &metrics::ChatMetrics) -> Self {
-        Self {
-            turns: data
-                .turns
-                .iter()
-                .map(|turn| {
-                    (
-                        turn.turn_id.clone(),
-                        turn.requests
-                            .iter()
-                            .filter_map(|request| {
-                                Some((
-                                    Entry::from_request(&turn.model, &turn.service_tier, request)?,
-                                    request.settled_at,
-                                ))
-                            })
-                            .collect(),
-                    )
-                })
-                .collect(),
-        }
+        Self { turns: data.turns.iter().map(|turn| (turn.turn_id.clone(), turn.requests.iter()
+            .filter_map(|request| Some((Entry::from_request(&turn.model, &turn.service_tier, request)?, request.settled_at))).collect())).collect() }
     }
 
-    pub(crate) fn apply(
-        &self,
-        data: &mut metrics::ChatMetrics,
-        book: &pricing::Book,
-    ) -> pricing::Dependencies {
+    pub(crate) fn apply(&self, data: &mut metrics::ChatMetrics, book: &pricing::Book) -> pricing::Dependencies {
         let mut deps = pricing::Dependencies::default();
         let mut total = Totals::default();
         let mut turns = HashMap::new();
@@ -250,17 +204,9 @@ impl Charges {
     }
 }
 
-fn consumption(
-    mut total: Totals,
-    book: &pricing::Book,
-    deps: &pricing::Dependencies,
-) -> Consumption {
+fn consumption(mut total: Totals, book: &pricing::Book, deps: &pricing::Dependencies) -> Consumption {
     total.conversations = usize::from(total.requests > 0);
-    Consumption {
-        totals: total,
-        price_date: deps.date(book),
-        price_observed: deps.observed(book),
-    }
+    Consumption { totals: total, price_date: deps.date(book), price_observed: deps.observed(book) }
 }
 
 // Use the already parsed own requests; timing gaps do not invalidate settled token usage.
@@ -274,9 +220,7 @@ pub fn attach_metrics(home: &Path, data: &mut metrics::ChatMetrics) {
         let tier = turn.service_tier.clone();
         for request in &mut turn.requests {
             request.cost_usd = None;
-            let Some(entry) = Entry::from_request(&model, &tier, request) else {
-                continue;
-            };
+            let Some(entry) = Entry::from_request(&model, &tier, request) else { continue };
             let cost = entry.cost(&book, request.settled_at, &mut deps);
             request.cost_usd = cost;
             add(&mut own, &entry, false, cost);
@@ -292,6 +236,10 @@ pub fn attach_metrics(home: &Path, data: &mut metrics::ChatMetrics) {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatTitleTotals {
+    #[serde(default)]
+    pub source_updated_at: Option<i64>,
+    #[serde(default)]
+    pub complete: bool,
     pub thread_id: String,
     pub turn_count: usize,
     pub total_tokens: Option<u64>,
@@ -301,75 +249,60 @@ pub(crate) struct ChatTitleTotals {
 }
 
 pub(crate) fn chat_title_totals(home: &Path, id: &str) -> Result<ChatTitleTotals, String> {
+    let basis=crate::storage::results::chat_basis(home,id)?;
+    let book=pricing::book(home);
+    if let Some((totals,deps,stamp))=crate::storage::results::get::<(ChatTitleTotals,pricing::Dependencies,String)>(home,"title",id,&basis) {
+        if totals.complete&&deps.stamp(&book)==stamp{return Ok(totals);}
+    }
+    super::jobs::run(format!("chat|{}|{id}",super::live_memory::context(home)?),60,||chat_title_totals_read(home,id,&basis))
+}
+fn chat_title_totals_read(home:&Path,id:&str,basis:&str)->Result<ChatTitleTotals,String>{
+    let identity=super::context::identity(home).ok();
+    metrics::details::read(home,id,0,None)?;
     let (path, _) = metrics::catalog(home, id)?;
     let log = Path::new(&path);
-    let cache = database(home).ok();
+    let context=super::live_memory::context(home)?;
+    let key=format!("title|{}|{context}|{id}",pricing::POLICY_VERSION);
     let book = pricing::book(home);
-    let saved = cache.as_ref().and_then(|db| {
-        let (signature, data): (String, String) = db
-            .query_row(
-                "SELECT signature,data FROM usage_title_totals WHERE thread_id=?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .ok()?;
-        if !unchanged(&signature, log) {
-            return None;
-        }
-        let (totals, deps, stamp, version) =
-            serde_json::from_str::<(ChatTitleTotals, pricing::Dependencies, String, u8)>(&data)
-                .ok()?;
-        if version != 3 || totals.thread_id != id || deps.stamp(&book) != stamp {
-            return None;
-        }
+    let saved = super::live_memory::totals_get(&key).and_then(|bytes| {
+        let (signature,data):(String,String)=serde_json::from_slice(&bytes).ok()?;
+        if !unchanged(&signature, log) { return None; }
+        let (totals, deps, stamp, version) = serde_json::from_str::<(ChatTitleTotals, pricing::Dependencies, String, u8)>(&data).ok()?;
+        if version != 4 || totals.thread_id != id || deps.stamp(&book) != stamp { return None; }
         deps.check_missing(home);
         Some(totals)
     });
-    if let Some(totals) = saved {
-        return Ok(totals);
-    }
+    if let Some(totals) = saved { return Ok(totals); }
     let before = rollout_log::open(log).ok().map(|file| file.stamp);
     let (mut data, inputs) = metrics::analysis::read(home, id)?;
     let deps = Charges::own(&data).apply(&mut data, &book);
     deps.check_missing(home);
-    let totals = data
-        .consumption
-        .as_ref()
-        .map(|value| &value.totals)
-        .unwrap();
-    let recorded = data.usage_complete
-        && totals.requests > 0
-        && totals.requests
-            == data
-                .turns
-                .iter()
-                .map(|turn| turn.requests.len())
-                .sum::<usize>();
+    let totals = data.consumption.as_ref().map(|value| &value.totals).unwrap();
+    let recorded = data.usage_complete && totals.requests > 0
+        && totals.requests == data.turns.iter().map(|turn| turn.requests.len()).sum::<usize>();
     let pricing_known = recorded && totals.unpriced_requests == 0;
     let result = ChatTitleTotals {
+        source_updated_at:basis.parse().ok(),
+        complete:data.usage_complete,
         thread_id: data.thread_id,
         turn_count: inputs.input_count,
-        total_tokens: recorded
-            .then(|| totals.input.checked_add(totals.output))
-            .flatten(),
+        total_tokens: recorded.then(|| totals.input.checked_add(totals.output)).flatten(),
         output_tokens: recorded.then_some(totals.output),
-        cache_hit_rate: (recorded && totals.input > 0)
-            .then(|| totals.cached as f64 / totals.input as f64),
+        cache_hit_rate: (recorded && totals.input > 0).then(|| totals.cached as f64 / totals.input as f64),
         api_usd: pricing_known.then_some(totals.cost_usd),
     };
     // Cache only a complete analysis against the exact log checkpoint used for it.
-    if let Some(db) = cache.filter(|_| recorded && before.is_some()) {
-        if let Some(signature) = metrics::analysis::cached_signature(home, id, log)
-            .filter(|_| rollout_log::open(log).ok().map(|file| file.stamp) == before)
-        {
-            if let (Ok(signature), Ok(body)) = (
-                serde_json::to_string(&signature),
-                serde_json::to_string(&(&result, &deps, deps.stamp(&book), 3u8)),
-            ) {
-                let _ = db.execute(
-                    "INSERT OR REPLACE INTO usage_title_totals VALUES(?1,?2,?3)",
-                    params![id, signature, body],
-                );
+    if super::live_memory::context(home)?!=context {return Err("账号或日志来源已切换，请重新读取".into());}
+    if recorded && before.is_some() {
+        if basis==crate::storage::results::chat_basis(home,id)? {
+            if let Some(identity)=identity.as_deref(){let _=crate::storage::results::put(home,"title",id,basis,&(&result,&deps,deps.stamp(&book)),identity);}
+        }
+        if let Some(signature) = signature(home, id, log).ok().filter(|_| {
+            rollout_log::open(log).ok().map(|file| file.stamp) == before
+        }) {
+            if let (Ok(signature), Ok(body)) = (serde_json::to_string(&signature),
+                serde_json::to_string(&(&result, &deps, deps.stamp(&book), 4u8))) {
+                super::live_memory::totals_put(key,serde_json::to_vec(&(signature,body)).map_err(|e|e.to_string())?);
             }
         }
     }
@@ -427,6 +360,8 @@ pub struct Choice {
 pub struct Report {
     rows: Vec<Row>,
     totals: Totals,
+    #[serde(default)]
+    unpriced_models: Vec<Choice>,
     warnings: Vec<String>,
     undated_requests: usize,
     price_date: String,
@@ -603,7 +538,7 @@ pub fn index(
     ))
     .map_err(|e| e.to_string())?;
     super::context::share(key, || {
-        index_shared(home, snapshot, query, progress, &identity)
+        super::jobs::run(format!("cycle|{identity}|{}",serde_json::to_string(&(query.from,query.to,&query.ranges)).map_err(|e|e.to_string())?),180,||index_shared(home, snapshot, query, progress, &identity))
     })
 }
 
@@ -635,7 +570,7 @@ fn sync_catalog_rows(db: &Connection, snapshot: &SourceSnapshot) -> Result<(), S
         let Some(project) = projects.get(chat.project_id.as_str()) else {
             continue;
         };
-        tx.execute("UPDATE usage_threads SET title=?2,project_id=?3,project=?4 WHERE id=?1 AND (title IS NOT ?2 OR project_id IS NOT ?3 OR project IS NOT ?4)", params![chat.id,chat.title,chat.project_id,project]).map_err(|e|e.to_string())?;
+        tx.execute("UPDATE scoped_usage_threads SET title=?2,project_id=?3,project=?4 WHERE id=?1 AND (title IS NOT ?2 OR project_id IS NOT ?3 OR project IS NOT ?4)", params![chat.id,chat.title,chat.project_id,project]).map_err(|e|e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())
 }
@@ -673,13 +608,14 @@ fn index_shared(
     }
     let mut complete = true;
     for (index, (id, title, path, kind)) in threads.iter().enumerate() {
+        super::jobs::check()?;
         if super::context::identity(home)? != identity {
             return Err("账号或日志来源已切换，停止旧索引".into());
         }
         progress(index, threads.len());
         let saved: Option<(String, String, String)> = db
             .query_row(
-                "SELECT signature,project_id,project FROM usage_threads WHERE id=?1",
+                "SELECT signature,project_id,project FROM scoped_usage_threads WHERE id=?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -711,7 +647,7 @@ fn index_shared(
             .is_some_and(|(s, _, _)| unchanged(s, Path::new(path)))
         {
             db.execute(
-                "UPDATE usage_threads SET title=?1,project_id=?2,project=?3 WHERE id=?4",
+                "UPDATE scoped_usage_threads SET title=?1,project_id=?2,project=?3 WHERE id=?4",
                 params![title, project_id, project, id],
             )
             .map_err(|e| e.to_string())?;
@@ -734,6 +670,7 @@ fn index_shared(
             if data.turns.iter().all(|t| t.requests.is_empty()) {
                 issues.push("缺少逐请求用量，未分摊累计快照".into());
             }
+            super::context::with_current(home,identity,||{
             let tx = db.transaction().map_err(|e| e.to_string())?;
             tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS seen_requests(id TEXT PRIMARY KEY); DELETE FROM seen_requests;")
                 .map_err(|e| e.to_string())?;
@@ -743,6 +680,7 @@ fn index_shared(
                         request.excluded_reason.as_deref(),
                         Some("用量冲突" | "用量字段无效")
                     ) {
+                        tx.execute("DELETE FROM scoped_usage_requests WHERE thread_id=?1 AND response_id=?2",params![id,request.response_id]).map_err(|e|e.to_string())?;
                         continue;
                     }
                     let (Some(input), Some(cached), Some(output)) = (
@@ -764,7 +702,7 @@ fn index_shared(
                         reasoning: request.reasoning_tokens,
                         writes: request.cache_write_tokens,
                     };
-                    save_request(&tx, id, request, &entry)?;
+                    save_request(&tx, id, request, &entry,Some(&turn.turn_id))?;
                     tx.execute(
                         "INSERT OR IGNORE INTO seen_requests VALUES(?1)",
                         [&request.response_id],
@@ -772,21 +710,20 @@ fn index_shared(
                     .map_err(|e| e.to_string())?;
                 }
             }
-            if stable {
-                tx.execute("DELETE FROM usage_requests WHERE thread_id=?1 AND response_id NOT IN (SELECT id FROM seen_requests)", [id]).map_err(|e|e.to_string())?;
-            }
+            // A stable tail does not prove that this machine still has the complete old history.
             let parent = data
                 .parent_thread_id
                 .or_else(|| (kind == "subagent").then(String::new));
-            tx.execute("INSERT INTO usage_threads(id,signature,title,project_id,project,parent,error) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,title=excluded.title,project_id=excluded.project_id,project=excluded.project,parent=excluded.parent,error=excluded.error",params![id,if stable {serde_json::to_string(&stamp).map_err(|e|e.to_string())?} else {String::new()},title,project_id,project,parent,(!issues.is_empty()).then(||issues.join("；"))]).map_err(|e|e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO scoped_usage_threads(id,signature,title,project_id,project,parent,error) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,if stable {serde_json::to_string(&stamp).map_err(|e|e.to_string())?} else {String::new()},title,project_id,project,parent,(!issues.is_empty()).then(||issues.join("；"))]).map_err(|e|e.to_string())?;
             tx.commit().map_err(|e| e.to_string())
+            })
         })();
         if super::context::identity(home)? != identity {
             return Err("账号或日志来源已切换，停止旧索引".into());
         }
         if let Err(error) = result {
             complete = false;
-            db.execute("INSERT INTO usage_threads(id,signature,title,project_id,project,error) VALUES(?1,'',?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET signature='',error=excluded.error",params![id,title,project_id,project,error]).map_err(|e|e.to_string())?;
+            super::context::with_current(home,identity,||db.execute("INSERT OR REPLACE INTO scoped_usage_threads(id,signature,title,project_id,project,error) VALUES(?1,'',?2,?3,?4,?5)",params![id,title,project_id,project,error]).map(|_|()).map_err(|e|e.to_string()))?;
         }
     }
     if complete && query.thread_ids.is_none() {
@@ -801,15 +738,15 @@ fn index_shared(
             } else {
                 Some(range.from)
             };
-            db.execute(
-                "INSERT OR REPLACE INTO usage_indexed_ranges VALUES(?1,?2,?3)",
+            super::context::with_current(home,identity,||db.execute(
+                "INSERT OR REPLACE INTO scoped_usage_indexed_ranges VALUES(?1,?2,?3)",
                 params![
                     serde_json::to_string(&(from, range.to)).map_err(|e| e.to_string())?,
                     from,
-                    range.to
+                    range.to.or_else(||Some(super::now()))
                 ],
             )
-            .map_err(|e| e.to_string())?;
+            .map(|_|()).map_err(|e| e.to_string()))?;
         }
     }
     // Keep previously indexed usage outside this range for later lazy-loaded periods.
@@ -870,7 +807,7 @@ fn sync_titles(home: &Path, db: &Connection) -> Result<(), String> {
     {
         let (id, title) = row.map_err(|e| e.to_string())?;
         db.execute(
-            "UPDATE usage_threads SET title=?2 WHERE id=?1 AND title IS NOT ?2",
+            "UPDATE scoped_usage_threads SET title=?2 WHERE id=?1 AND title IS NOT ?2",
             params![id, title],
         )
         .map_err(|e| e.to_string())?;
@@ -879,6 +816,7 @@ fn sync_titles(home: &Path, db: &Connection) -> Result<(), String> {
 }
 
 pub fn report(home: &Path, query: Query) -> Result<Report, String> {
+    let identity=super::context::identity(home)?;
     query.validate()?;
     let book = pricing::book(home);
     let mut prices = pricing::Dependencies::default();
@@ -896,54 +834,22 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
     db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
     // Refresh labels before checking cached reports; token rows do not need reparsing.
     sync_titles(home, &db)?;
-    let key = format!(
-        "details-v7|{}:{}|{}",
-        pricing::PRICE_DATE,
-        pricing::POLICY_VERSION,
-        serde_json::to_string(&query).map_err(|e| e.to_string())?
-    );
-    let metadata: i64 = db
-        .query_row("SELECT revision FROM usage_metadata WHERE id=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|e| e.to_string())?;
-    let days = db.prepare("SELECT day,revision FROM usage_days WHERE day=-1 OR ((?1 IS NULL OR day>=?1) AND (?2 IS NULL OR day<=?2)) ORDER BY day")
-        .map_err(|e|e.to_string())?.query_map(params![query.from.map(|v|v.div_euclid(86400000)),query.to.map(|v|v.saturating_sub(1).div_euclid(86400000))], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?)))
-        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-    let stamp = format!(
-        "{metadata}|{days:?}|{}",
-        round_details
-            .as_ref()
-            .map_or("", |(_, stamp)| stamp.as_str())
-    );
-    let cached: Option<String> = db
-        .query_row(
-            "SELECT data FROM usage_reports WHERE key=?1 AND stamp=?2",
-            params![key, stamp],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut report) = cached
-        .and_then(|s| serde_json::from_str::<Report>(&s).ok())
-        .filter(|report| {
-            report
-                .price_cache
-                .as_ref()
-                .is_some_and(|(deps, stamp)| deps.stamp(&book) == *stamp)
-        })
-    {
-        if let Some((deps, _)) = report.price_cache.take() {
-            deps.check_missing(home);
-        }
-        report.indexed = covered(&db, &query)?;
-        return Ok(report);
+    let account=super::context::account(home)?;
+    let key=serde_json::to_string(&query).map_err(|e|e.to_string())?;
+    let revision:i64=db.query_row("SELECT COALESCE((SELECT revision FROM result_revisions WHERE account=?1),0)",[&account],|r|r.get(0)).map_err(|e|e.to_string())?;
+    let basis=format!("{revision}|{}|{}",covered(&db,&query)?,round_details.as_ref().map(|(_,stamp)|stamp.as_str()).unwrap_or(""));
+    let persistent=query.from.is_some()&&query.search.is_none()&&query.thread_id.is_none()&&matches!(group,"model"|"project");
+    let cached:Option<Report>=if persistent{crate::storage::results::get(home,"cycle-report",&key,&basis)}else{crate::storage::results::cached(home,&format!("{account}|{key}"),&basis)};
+    if let Some(mut cached)=cached.filter(|r|r.price_cache.as_ref().is_some_and(|(deps,stamp)|deps.stamp(&book)==*stamp)) {
+        db.execute_batch("COMMIT").map_err(|e|e.to_string())?;
+        cached.price_cache=None;return Ok(cached);
     }
     let mut statement = db
-        .prepare("SELECT id,title,project_id,project,parent,error FROM usage_threads")
+        .prepare("SELECT id,title,project_id,project,parent,error FROM scoped_usage_threads")
         .map_err(|e| e.to_string())?;
     let mut threads = HashMap::new();
     let mut warnings = vec![];
+    if let Some((_,stamp))=&round_details {if let Some(warning)=stamp.strip_prefix("fallback:"){warnings.push(warning.to_string());}}
     let relevant =
         if (query.from.is_some() || query.to.is_some()) && home.join("state_5.sqlite").is_file() {
             Some(
@@ -992,17 +898,18 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
     let mut trend_model_chats: HashMap<(i64, String), HashSet<String>> = HashMap::new();
     let mut projects = BTreeMap::new();
     let mut models = std::collections::BTreeSet::new();
+    let mut unpriced_models = std::collections::BTreeSet::new();
     let search = query.search.as_deref().unwrap_or("").trim().to_lowercase();
     let bucket = 86400000;
     let shift = i64::from(offset) * 60000;
     let undated = db
         .query_row(
-            "SELECT count(*) FROM usage_requests WHERE at IS NULL",
+            "SELECT count(*) FROM scoped_usage_requests WHERE at IS NULL",
             [],
             |r| r.get::<_, usize>(0),
         )
         .map_err(|e| e.to_string())?;
-    let mut statement=db.prepare("SELECT thread_id,at,data,response_id FROM usage_requests WHERE (?1 IS NULL OR at>=?1) AND (?2 IS NULL OR at<?2) AND (?3=0 OR at IS NULL)").map_err(|e|e.to_string())?;
+    let mut statement=db.prepare("SELECT thread_id,settled_at,model,service_tier,input_tokens,cached_tokens,output_tokens,reasoning_tokens,cache_write_tokens,response_id FROM main.usage_requests WHERE account=(SELECT account FROM current_account) AND (?1 IS NULL OR settled_at>=?1) AND (?2 IS NULL OR settled_at<?2) AND (?3=0 OR settled_at IS NULL)").map_err(|e|e.to_string())?;
     for item in statement
         .query_map(
             params![query.from, query.to, query.undated_only.unwrap_or(false)],
@@ -1010,8 +917,8 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
+                    Entry{model:r.get(2)?,tier:r.get(3)?,input:r.get(4)?,cached:r.get(5)?,output:r.get(6)?,reasoning:r.get(7)?,writes:r.get(8)?},
+                    r.get::<_, String>(9)?,
                 ))
             },
         )
@@ -1032,7 +939,8 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
             }
             root = parent;
         }
-        let entry: Entry = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        super::jobs::check()?;
+        let entry = data;
         let model = entry.model.as_deref().unwrap_or("未知");
         let child = thread.parent.is_some();
         projects.insert(root.project_id.clone(), root.project.clone());
@@ -1142,6 +1050,9 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
             }
         }
         let cost = entry.cost(&book, at, &mut prices);
+        if cost.is_none() {
+            unpriced_models.insert((model.to_string(), entry.tier.clone().unwrap_or_else(|| "standard".into())));
+        }
         add(&mut row.totals, &entry, child, cost);
         add(&mut totals, &entry, child, cost);
         let model_total = model_totals.entry(model.into()).or_default();
@@ -1258,6 +1169,7 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
     let mut report = Report {
         rows,
         totals,
+        unpriced_models: unpriced_models.into_iter().map(|(label, key)| Choice { key, label }).collect(),
         warnings,
         undated_requests: undated,
         price_date: prices.date(&book),
@@ -1285,15 +1197,11 @@ pub fn report(home: &Path, query: Query) -> Result<Report, String> {
         models: models.into_iter().collect(),
     };
     db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
-    db.execute(
-        "INSERT OR REPLACE INTO usage_reports VALUES(?1,?2,?3)",
-        params![
-            key,
-            stamp,
-            serde_json::to_string(&report).map_err(|e| e.to_string())?
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    if persistent {
+        let _=crate::storage::results::put(home,"cycle-report",&key,&basis,&report,&identity);
+    }else{
+        let _=crate::storage::results::cache_put(home,&format!("{account}|{key}"),&basis,&report);
+    }
     report.price_cache = None;
     prices.check_missing(home);
     Ok(report)
@@ -1308,7 +1216,7 @@ fn model_rows(models: BTreeMap<String, Totals>) -> Vec<ModelTotals> {
 
 fn covered(db: &Connection, query: &Query) -> Result<bool, String> {
     let mut statement = db
-        .prepare("SELECT from_at,to_at FROM usage_indexed_ranges")
+        .prepare("SELECT from_at,to_at FROM scoped_usage_indexed_ranges")
         .map_err(|e| e.to_string())?;
     let mut saved = statement
         .query_map([], |r| {
@@ -1325,7 +1233,8 @@ fn covered(db: &Connection, query: &Query) -> Result<bool, String> {
     saved.sort_by_key(|(from, _)| from.unwrap_or(i64::MIN));
     Ok(ranges.iter().all(|(from, to)| {
         let mut cursor = from.unwrap_or(i64::MIN);
-        let end = to.unwrap_or(i64::MAX);
+        // An open period is covered only through its last scan, allowing a few seconds of write lag.
+        let end = to.unwrap_or_else(||super::now().saturating_sub(5_000));
         for (old_from, old_to) in &saved {
             if old_from.unwrap_or(i64::MIN) > cursor {
                 break;
@@ -1344,17 +1253,26 @@ fn save_request(
     id: &str,
     request: &metrics::Request,
     entry: &Entry,
+    turn_id:Option<&str>,
 ) -> Result<(), String> {
-    db.execute("INSERT INTO usage_requests(thread_id,response_id,at,data) VALUES(?1,?2,?3,?4) ON CONFLICT(thread_id,response_id) DO UPDATE SET at=excluded.at,data=excluded.data WHERE usage_requests.at IS NOT excluded.at OR usage_requests.data IS NOT excluded.data",
-        params![id,request.response_id,request.settled_at,serde_json::to_string(entry).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+    db.execute("INSERT INTO main.usage_requests(account,source,thread_id,response_id,turn_id,settled_at,model,service_tier,input_tokens,cached_tokens,output_tokens,reasoning_tokens,cache_write_tokens) VALUES((SELECT account FROM current_account),(SELECT source FROM current_account),?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+      ON CONFLICT(account,thread_id,response_id) DO UPDATE SET source=excluded.source,turn_id=COALESCE(excluded.turn_id,usage_requests.turn_id),settled_at=excluded.settled_at,model=excluded.model,service_tier=excluded.service_tier,input_tokens=excluded.input_tokens,cached_tokens=excluded.cached_tokens,output_tokens=excluded.output_tokens,reasoning_tokens=excluded.reasoning_tokens,cache_write_tokens=excluded.cache_write_tokens",
+        params![id,request.response_id,turn_id,request.settled_at,entry.model,entry.tier,entry.input,entry.cached,entry.output,entry.reasoning,entry.writes]).map_err(|e|e.to_string())?;
     Ok(())
 }
 
 // Partial metrics reads can add settled requests, but cannot certify a whole log as indexed.
+#[cfg(test)]
 pub fn reuse(home: &Path, data: &metrics::ChatMetrics) -> Result<(), String> {
+    let identity=super::context::identity(home)?;
+    reuse_current(home,data,&identity)
+}
+pub fn reuse_current(home: &Path, data: &metrics::ChatMetrics,identity:&str) -> Result<(), String> {
     let mut db = database(home)?;
+    super::context::with_current(home,identity,||{
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    tx.execute("INSERT OR IGNORE INTO usage_threads(id,signature,title,project_id,project,parent) VALUES(?1,'',?2,'','无项目对话',?3)", params![data.thread_id,data.title,data.parent_thread_id]).map_err(|e|e.to_string())?;
+    tx.execute("INSERT OR IGNORE INTO scoped_usage_threads(id,signature,title,project_id,project,parent) VALUES(?1,'',?2,'','无项目对话',?3)", params![data.thread_id,data.title,data.parent_thread_id]).map_err(|e|e.to_string())?;
+    let request_turns:HashMap<_,_>=data.turns.iter().flat_map(|turn|turn.requests.iter().map(move|request|(request.response_id.as_str(),turn.turn_id.as_str()))).collect();
     for (model, tier, requests) in &data.usage_batches {
         for request in requests {
             if matches!(
@@ -1362,7 +1280,7 @@ pub fn reuse(home: &Path, data: &metrics::ChatMetrics) -> Result<(), String> {
                 Some("用量冲突" | "用量字段无效")
             ) {
                 tx.execute(
-                    "DELETE FROM usage_requests WHERE thread_id=?1 AND response_id=?2",
+                    "DELETE FROM scoped_usage_requests WHERE thread_id=?1 AND response_id=?2",
                     params![data.thread_id, request.response_id],
                 )
                 .map_err(|e| e.to_string())?;
@@ -1391,14 +1309,39 @@ pub fn reuse(home: &Path, data: &metrics::ChatMetrics) -> Result<(), String> {
                     reasoning: request.reasoning_tokens,
                     writes: request.cache_write_tokens,
                 },
+                request_turns.get(request.response_id.as_str()).copied(),
             )?;
         }
     }
     tx.commit().map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "explicit isolated 14-day storage migration benchmark"]
+    fn storage_fourteen_day_baseline() {
+        use super::*;
+        let path = std::env::var("PANE_STORAGE_BENCH_HOME").expect("isolated home required");
+        let home = Path::new(&path);
+        assert!(home.join(".storage-benchmark").is_file(), "guard missing");
+        let account: String = super::super::database(home).unwrap().query_row("SELECT account FROM quota_samples ORDER BY id DESC LIMIT 1", [], |r|r.get(0)).unwrap();
+        super::super::context::confirm(home, Some(&account)).unwrap();
+        let to: i64 = std::env::var("PANE_STORAGE_BENCH_TO").unwrap().parse().unwrap();
+        let query=Query { from:Some(to-14*86_400_000),to:Some(to),group:Some("model".into()), ..Default::default() };
+        let mut previous=None;
+        for pass in 1..=2 {
+            let started=std::time::Instant::now();
+            index(home,None,&query,|_,_|{}).unwrap();
+            let index_ms=started.elapsed().as_millis();
+            let value=report(home,query.clone()).unwrap();
+            let body=serde_json::to_value(&value).unwrap();
+            if let Some(old)=&previous {assert_eq!(&body["totals"],old);}
+            previous=Some(body["totals"].clone());
+            println!("STORAGE_BENCH {}",serde_json::json!({"pass":pass,"indexMs":index_ms,"totalMs":started.elapsed().as_millis(),"totals":body["totals"],"models":body["modelTotals"],"warnings":value.warnings.len()}));
+        }
+    }
     #[test]
     #[ignore = "reindexes only two original real samples in the app cache; no Codex writes, stop the old Pane before running"]
     fn live_original_samples_reindex_without_duplicate_usage() {
@@ -1451,7 +1394,7 @@ mod tests {
                 .max()
                 .unwrap();
             let db = database(&home).unwrap();
-            let actual: (i64, i64, i64) = db.query_row("SELECT COUNT(*),COALESCE(SUM(json_extract(data,'$.output')),0),COALESCE(SUM(response_id LIKE 'legacy-%'),0) FROM usage_requests WHERE thread_id=?1 AND at>=?2 AND at<=?3", params![id,from,to], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            let actual: (i64, i64, i64) = db.query_row("SELECT COUNT(*),COALESCE(SUM(json_extract(data,'$.output')),0),COALESCE(SUM(response_id LIKE 'legacy-%'),0) FROM scoped_usage_requests WHERE thread_id=?1 AND at>=?2 AND at<=?3", params![id,from,to], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
             assert_eq!(actual, (expected_count, expected_output, 0));
             crate::rollout_log::read_stats(true);
             index(&home, None, &query, |_, _| {}).unwrap();
@@ -1465,7 +1408,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         super::super::context::confirm(dir.path(), Some("test")).unwrap();
         let db = database(dir.path()).unwrap();
-        db.execute_batch("INSERT INTO usage_threads VALUES('main','','Main','','Project',NULL,NULL); INSERT INTO usage_threads VALUES('child','','Child','','Project','main',NULL);").unwrap();
+        db.execute_batch("INSERT INTO scoped_usage_threads VALUES('main','','Main','','Project',NULL,NULL); INSERT INTO scoped_usage_threads VALUES('child','','Child','','Project','main',NULL);").unwrap();
         for (i, model) in [
             None,
             Some("gpt-reserve"),
@@ -1486,7 +1429,7 @@ mod tests {
                 writes: Some(0),
             };
             db.execute(
-                "INSERT INTO usage_requests VALUES(?1,?2,?3,?4)",
+                "INSERT INTO scoped_usage_requests VALUES(?1,?2,?3,?4)",
                 params![
                     if i % 2 == 0 { "main" } else { "child" },
                     format!("request-{i}"),
@@ -1500,17 +1443,15 @@ mod tests {
         let first = report(dir.path(), query.clone()).unwrap();
         let mut old = serde_json::to_value(&first).unwrap();
         old["totals"]["unpricedRequests"] = serde_json::json!(4);
-        let stamp: String = db
-            .query_row("SELECT stamp FROM usage_reports LIMIT 1", [], |r| r.get(0))
-            .unwrap();
-        db.execute("DELETE FROM usage_reports", []).unwrap();
+        let stamp="obsolete";
+        db.execute("DELETE FROM scoped_usage_reports", []).unwrap();
         let old_key = format!(
             "details-v7|{}|{}",
             pricing::PRICE_DATE,
             serde_json::to_string(&query).unwrap()
         );
         db.execute(
-            "INSERT INTO usage_reports VALUES(?1,?2,?3)",
+            "INSERT INTO scoped_usage_reports VALUES(?1,?2,?3)",
             params![old_key, stamp, old.to_string()],
         )
         .unwrap();
@@ -1523,16 +1464,16 @@ mod tests {
         assert!(priced["totals"]["costUsd"].as_f64().unwrap() > 0.0);
         assert_eq!(priced["totals"]["subagentUsd"], 0.0);
         assert_eq!(
-            db.query_row("SELECT count(*) FROM usage_requests", [], |r| r
+            db.query_row("SELECT count(*) FROM scoped_usage_requests", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
             5
         );
         assert_eq!(
-            db.query_row("SELECT count(*) FROM usage_reports", [], |r| r
+            db.query_row("SELECT count(*) FROM scoped_usage_reports", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            2
+            1
         );
     }
     #[test]
@@ -1541,7 +1482,7 @@ mod tests {
         super::super::context::confirm(dir.path(), Some("test")).unwrap();
         let db = super::database(dir.path()).unwrap();
         db.execute(
-            "INSERT INTO usage_indexed_ranges(from_at,to_at) VALUES(10,20),(20,30)",
+            "INSERT INTO scoped_usage_indexed_ranges(from_at,to_at) VALUES(10,20),(20,30)",
             [],
         )
         .unwrap();
@@ -1552,7 +1493,7 @@ mod tests {
         };
         assert!(super::covered(&db, &query).unwrap());
         db.execute(
-            "UPDATE usage_indexed_ranges SET to_at=19 WHERE from_at=10",
+            "UPDATE scoped_usage_indexed_ranges SET to_at=19 WHERE from_at=10",
             [],
         )
         .unwrap();
@@ -2291,7 +2232,7 @@ mod tests {
             ("other", "Other chat", "q", None),
         ] {
             db.execute(
-                "INSERT INTO usage_threads VALUES(?1,'',?2,?3,?3,?4,NULL)",
+                "INSERT INTO scoped_usage_threads VALUES(?1,'',?2,?3,?3,?4,NULL)",
                 params![id, title, project, parent],
             )
             .unwrap();
@@ -2313,7 +2254,7 @@ mod tests {
                 writes: Some(0),
             };
             db.execute(
-                "INSERT INTO usage_requests VALUES(?1,?2,?3,?4)",
+                "INSERT INTO scoped_usage_requests VALUES(?1,?2,?3,?4)",
                 params![id, response, at, serde_json::to_string(&entry).unwrap()],
             )
             .unwrap();
@@ -2485,12 +2426,12 @@ mod tests {
     }
 
     #[test]
-    fn reports_survive_reopening_and_only_changed_days_expire() {
+    fn requests_survive_reopening_and_reports_recompute_the_selected_day() {
         let dir = tempfile::tempdir().unwrap();
         super::super::context::confirm(dir.path(), Some("test-account")).unwrap();
         let db = database(dir.path()).unwrap();
         db.execute(
-            "INSERT INTO usage_threads VALUES('main','','Main','p','Project',NULL,NULL)",
+            "INSERT INTO scoped_usage_threads VALUES('main','','Main','p','Project',NULL,NULL)",
             [],
         )
         .unwrap();
@@ -2505,7 +2446,7 @@ mod tests {
         })
         .unwrap();
         db.execute(
-            "INSERT INTO usage_requests VALUES('main','one',1000,?1)",
+            "INSERT INTO scoped_usage_requests VALUES('main','one',1000,?1)",
             [&entry],
         )
         .unwrap();
@@ -2516,29 +2457,20 @@ mod tests {
         };
         let first = report(dir.path(), query.clone()).unwrap();
         assert_eq!(first.totals.requests, 1);
-        let mut stored: serde_json::Value = serde_json::from_str(
-            &db.query_row("SELECT data FROM usage_reports", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        stored["rows"][0]["label"] = "persisted report".into();
-        db.execute("UPDATE usage_reports SET data=?1", [stored.to_string()])
-            .unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM sqlite_master WHERE name='usage_reports'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         db.execute(
-            "INSERT INTO usage_requests VALUES('main','tomorrow',86401000,?1)",
+            "INSERT INTO scoped_usage_requests VALUES('main','tomorrow',86401000,?1)",
             [&entry],
         )
         .unwrap();
         drop(db);
         assert_eq!(
-            report(dir.path(), query.clone()).unwrap().rows[0].label,
-            "persisted report"
+            report(dir.path(), query.clone()).unwrap().totals.requests,
+            1
         );
         let db = database(dir.path()).unwrap();
         db.execute(
-            "INSERT INTO usage_requests VALUES('main','two',2000,?1)",
+            "INSERT INTO scoped_usage_requests VALUES('main','two',2000,?1)",
             [&entry],
         )
         .unwrap();
@@ -2563,7 +2495,7 @@ mod tests {
             "Actual chat title"
         );
         let db = database(dir.path()).unwrap();
-        db.execute("INSERT INTO usage_threads VALUES('main','','First user message','p','Project',NULL,NULL)", []).unwrap();
+        db.execute("INSERT INTO scoped_usage_threads VALUES('main','','First user message','p','Project',NULL,NULL)", []).unwrap();
         let entry = Entry {
             model: Some("gpt-5.4".into()),
             tier: None,
@@ -2574,7 +2506,7 @@ mod tests {
             writes: None,
         };
         db.execute(
-            "INSERT INTO usage_requests VALUES('main','one',1000,?1)",
+            "INSERT INTO scoped_usage_requests VALUES('main','one',1000,?1)",
             [serde_json::to_string(&entry).unwrap()],
         )
         .unwrap();
@@ -2617,7 +2549,7 @@ mod tests {
         let db = database(dir.path()).unwrap();
         assert_eq!(
             db.query_row(
-                "SELECT count(*) FROM usage_threads WHERE id='old'",
+                "SELECT count(*) FROM scoped_usage_threads WHERE id='old'",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -2630,7 +2562,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.query_row(
-                "SELECT count(*) FROM usage_threads WHERE id='old'",
+                "SELECT count(*) FROM scoped_usage_threads WHERE id='old'",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -2872,7 +2804,7 @@ mod tests {
             ("child", "Worker title", Some("main")),
         ] {
             db.execute(
-                "INSERT INTO usage_threads VALUES(?1,'',?2,'p','Project',?3,NULL)",
+                "INSERT INTO scoped_usage_threads VALUES(?1,'',?2,'p','Project',?3,NULL)",
                 params![id, title, parent],
             )
             .unwrap();
@@ -2893,7 +2825,7 @@ mod tests {
                 writes: Some(0),
             };
             db.execute(
-                "INSERT INTO usage_requests VALUES(?1,?2,?3,?4)",
+                "INSERT INTO scoped_usage_requests VALUES(?1,?2,?3,?4)",
                 params![id, response, at, serde_json::to_string(&entry).unwrap()],
             )
             .unwrap();
@@ -2910,7 +2842,7 @@ mod tests {
             && r.totals.input == 1500
             && r.totals.subagent_requests == 1));
         assert_eq!(
-            db.query_row("SELECT count(*) FROM usage_round_details", [], |r| r
+            db.query_row("SELECT count(*) FROM sqlite_master WHERE name='usage_round_details'", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
             0,
@@ -2978,18 +2910,11 @@ mod tests {
         );
         assert_eq!(fast.rows[1].round_number, Some(1));
         assert_eq!(fast.totals.input, 200);
-        let (mut saved, _) = rounds::read(dir.path(), "main").unwrap();
-        saved.rounds[0].prompt = "Persisted question".into();
-        db.execute(
-            "UPDATE usage_round_details SET data=?1 WHERE thread_id='main'",
-            [serde_json::to_string(&saved).unwrap()],
-        )
-        .unwrap();
         drop(db);
         assert_eq!(
             rounds::read(dir.path(), "main").unwrap().0.rounds[0].prompt,
-            "Persisted question",
-            "the per-chat boundary cache survives reopening without parsing again"
+            "First question",
+            "question boundaries are reconstructed on demand without a persisted prompt cache"
         );
         records[2]["payload"]["message"] = json!("Changed question after compression");
         write_log(&records);
@@ -3020,7 +2945,7 @@ mod tests {
             ("orphan", "Unknown parent", Some("missing"), "gpt-6.1-sol"),
         ] {
             db.execute(
-                "INSERT INTO usage_threads VALUES(?1,'',?2,'p','Project',?3,NULL)",
+                "INSERT INTO scoped_usage_threads VALUES(?1,'',?2,'p','Project',?3,NULL)",
                 params![id, title, parent],
             )
             .unwrap();
@@ -3034,7 +2959,7 @@ mod tests {
                 writes: Some(0),
             };
             db.execute(
-                "INSERT INTO usage_requests VALUES(?1,'request',1000,?2)",
+                "INSERT INTO scoped_usage_requests VALUES(?1,'request',1000,?2)",
                 params![id, serde_json::to_string(&entry).unwrap()],
             )
             .unwrap();
@@ -3149,7 +3074,7 @@ mod tests {
         assert_eq!(selected.rows[0].label, "Main title");
         assert_eq!(selected.totals.requests, 1);
         assert_eq!(
-            db.query_row("SELECT count(*) FROM usage_round_details", [], |r| r
+            db.query_row("SELECT count(*) FROM sqlite_master WHERE name='usage_round_details'", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
             0,
@@ -3164,7 +3089,7 @@ mod tests {
         let db = database(dir.path()).unwrap();
         for (id, parent) in [("main", None), ("child", Some("main"))] {
             db.execute(
-                "INSERT INTO usage_threads VALUES(?1,'','Chat','p','Project',?2,NULL)",
+                "INSERT INTO scoped_usage_threads VALUES(?1,'','Chat','p','Project',?2,NULL)",
                 params![id, parent],
             )
             .unwrap();
@@ -3178,7 +3103,7 @@ mod tests {
                 writes: Some(0),
             };
             db.execute(
-                "INSERT INTO usage_requests VALUES(?1,'r',0,?2)",
+                "INSERT INTO scoped_usage_requests VALUES(?1,'r',0,?2)",
                 params![id, serde_json::to_string(&entry).unwrap()],
             )
             .unwrap();

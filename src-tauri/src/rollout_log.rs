@@ -39,7 +39,15 @@ impl Read for CountReader {
         Ok(n)
     }
 }
+struct DeadlineReader(Box<dyn Read + Send>);
+impl Read for DeadlineReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        crate::usage::jobs::check().map_err(|e|io::Error::new(io::ErrorKind::TimedOut,e))?;
+        self.0.read(bytes)
+    }
+}
 fn tracked(reader: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
+    let reader:Box<dyn Read + Send>=Box::new(DeadlineReader(reader));
     #[cfg(test)]
     {
         return Box::new(CountReader(reader));

@@ -19,6 +19,15 @@ if(process.argv[2]==='--seed') {
   mkdirSync(join(root,'.codex-chat-pane'));
   const folders=['primary\u001f验证','primary\u001f验证/桌面'];
   writeFileSync(join(root,'.codex-chat-pane','folders.json'),JSON.stringify({recentIncludedChatIds:Object.keys(names),localChatFolders:folders,openChatFolders:folders,chats:{check:{folder:'验证/桌面'}}}));
+  const pane=new DatabaseSync(join(root,'.codex-chat-pane','pane.sqlite'));
+  pane.exec(readFileSync(new URL('../src-tauri/src/storage/schema.sql',import.meta.url),'utf8'));
+  for(const name of ['usage_insert','usage_update','usage_delete','metadata_insert','metadata_update'])pane.exec(`DROP TRIGGER IF EXISTS ${name}`);
+  for(const name of ['usage_log_analysis','usage_log_sources','usage_reports','usage_days','usage_metadata','usage_title_totals','usage_round_details'])pane.exec(`DROP TABLE IF EXISTS ${name}`);
+  pane.exec('PRAGMA user_version=2');
+  pane.prepare("INSERT INTO meta VALUES('folder_layout_extra',?)").run(JSON.stringify({recentIncludedChatIds:Object.keys(names),openChatFolders:folders}));
+  for(const [i,key] of folders.entries())pane.prepare("INSERT INTO local_folders VALUES('chat',?,?)").run(key,i);
+  pane.prepare("INSERT INTO chat_prefs(chat_id,folder) VALUES('check','验证/桌面')").run();
+  pane.close();
   process.exit(0);
 }
 
@@ -55,7 +64,7 @@ const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const html=read('index.html').replace(/<script\b[\s\S]*?<\/script>/gi,'').replace(/<link\b[^>]*>/gi,'');
 const program=['dynamic.js','i18n.js','usage.js','usage-preload.js','codex-radar.js','codex-radar-view.js','chat-navigation.js','request-speed.js','chat-tree.js','app.js']
   .map(file=>read('src/'+file).replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'')).join('\n');
-const allowed=['get_tool_config','get_catalog_snapshot','get_folder_layout','get_chat_tree','change_chat_tree','open_chat_tree_picker'];
+const allowed=['get_tool_config','get_ui_preferences','patch_ui_preferences','get_catalog_snapshot','get_folder_layout','get_chat_tree','change_chat_tree','open_chat_tree_picker'];
 const mount=()=>evaluate(`(()=>{
   window.chatTreeFrame?.remove();
   const frame=document.createElement('iframe');frame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:999999';document.body.append(frame);window.chatTreeFrame=frame;
@@ -132,7 +141,7 @@ if(process.argv[2]==='--archive-restart') {
 const initial=await invoke('get_chat_tree');assert.deepEqual(initial,{revision:0,parents:{}});
 const openStructureChatBranches=['separate','inline'].flatMap(layout=>
   ['discussion','issue','reproduce','later'].map(id=>JSON.stringify([[layout,'primary','normal',''],id])));
-await evaluate(`localStorage.setItem('CodexChatPane.preferences-v1', ${JSON.stringify(JSON.stringify({projectChatLayout:'separate',openStructureChatBranches}))})`);
+await invoke('patch_ui_preferences',{patch:{projectChatLayout:'separate',openStructureChatBranches}});
 await mount();
 await waitFor(inFrame(`Boolean(document.querySelector('.project-chat-structure [data-chat="discussion"]'))`));
 const first=await attach('discussion','issue');
@@ -178,6 +187,7 @@ assert.deepEqual((await attach('later','discussion','issue','discussion')).resul
 await waitFor(inFrame(`document.querySelector('.project-chat-structure [data-chat="check"][data-chat-depth="4"]')&&true`));
 await evaluate(inFrame(`(document.querySelector('.project-layout-toggle').click(), true)`));
 await waitFor(inFrame(`document.querySelector('.inline-project-chats [data-chat="check"][data-chat-depth="4"]')&&true`));
+await waitFor(`__TAURI__.core.invoke('get_ui_preferences').then(p=>p.projectChatLayout==='inline')`);
 await cdp('Page.reload');
 await waitFor(`Boolean(window.__TAURI__?.core && document.body)`);
 await mount();

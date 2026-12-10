@@ -57,7 +57,7 @@ impl Credentials {
         Ok(Self {
             token: token.into(),
             account: account.into(),
-            scope: format!("{}|user:{subject}", context::identity(home)?),
+            scope: format!("{account}|user:{subject}"),
         })
     }
     fn current(&self, home: &Path) -> bool {

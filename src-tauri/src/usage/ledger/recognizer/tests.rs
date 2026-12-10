@@ -23,6 +23,13 @@ fn ended(state: &State) -> Vec<Cycle> {
 }
 
 #[test]
+fn reset_identity_does_not_depend_on_machine_local_sample_numbers(){
+    let a=vec![sample(1,10,80.0,1000),sample(2,20,80.0,1000),sample(3,30,10.0,2000),sample(4,40,12.0,2000)];
+    let mut b=a.clone();for point in &mut b{point.id+=1000;}
+    assert_eq!(ended(&derive(&a))[0].notice_id,ended(&derive(&b))[0].notice_id);
+}
+
+#[test]
 fn weekly_gap_crossing_expiry_is_pending_and_cache_replay_preserves_identity() {
     let start = 1_000_000;
     let expiry = start + 604800;
@@ -242,86 +249,51 @@ fn weekly_early_threshold_is_inclusive_and_a_gap_alone_is_not_natural() {
 
 #[test]
 fn merged_weekly_first_use_survives_a_brief_old_snapshot_overlap() {
-    let first_use = 1_000_000;
-    let width = 604800;
-    let point = |id, offset, used, deadline, source: &str| {
-        let mut row = sample(id, first_use, used, deadline);
-        row.at += offset;
-        row.until = row.at;
-        row.value.primary.as_mut().unwrap().window_minutes = 10080;
-        row.value.observation_source = Some(source.into());
+    let first_use=1_000_000;
+    let width=604800;
+    let point=|id,offset,used,deadline,source:&str| {
+        let mut row=sample(id,first_use,used,deadline);
+        row.at+=offset;
+        row.until=row.at;
+        row.value.primary.as_mut().unwrap().window_minutes=10080;
+        row.value.observation_source=Some(source.into());
         row
     };
-    let live_rows = vec![
-        point(1, -90_000, 94.0, first_use + width - 60_000, "online-mcp"),
-        point(2, -27_000, 95.0, first_use + width - 60_000, "online-mcp"),
-        point(3, 32_000, 0.0, first_use + width, "online-mcp"),
-        point(4, 120_000, 1.0, first_use + width, "online-mcp"),
+    let live_rows=vec![
+        point(1,-90_000,94.0,first_use+width-60_000,"online-mcp"),
+        point(2,-27_000,95.0,first_use+width-60_000,"online-mcp"),
+        point(3,32_000,0.0,first_use+width,"online-mcp"),
+        point(4,120_000,1.0,first_use+width,"online-mcp"),
     ];
-    let dir = tempfile::tempdir().unwrap();
-    let db = crate::usage::database(dir.path()).unwrap();
-    let live = resolve(&db, "test", "overlap-live", &live_rows, None, &[]).unwrap();
-    let current = |state: &State| {
-        state
-            .cycles()
-            .into_iter()
-            .find(|c| c.ended_at.is_none())
-            .unwrap()
-    };
-    assert_eq!(current(&live).started_at, Some(first_use * 1000));
-    let mut rows = live_rows.clone();
+    let dir=tempfile::tempdir().unwrap();
+    let db=crate::usage::database(dir.path()).unwrap();
+    let live=resolve(&db,"test","overlap-live",&live_rows,None,&[]).unwrap();
+    let current=|state:&State|state.cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap();
+    assert_eq!(current(&live).started_at,Some(first_use*1000));
+    let mut rows=live_rows.clone();
     rows.extend([
-        point(-1, 1_424, 96.0, first_use + width - 60_000, "history-log"),
-        point(-2, 13_446, 0.0, first_use + width, "history-log"),
+        point(-1,1_424,96.0,first_use+width-60_000,"history-log"),
+        point(-2,13_446,0.0,first_use+width,"history-log"),
     ]);
-    let merged = resolve(&db, "test", "overlap-history", &rows, Some(&live), &[]).unwrap();
-    assert_eq!(current(&merged).id, current(&live).id);
-    assert_eq!(
-        current(&merged).started_at,
-        Some(first_use * 1000),
-        "a 1.424s old snapshot must not erase the proven first-use time"
-    );
-    let mut legacy = merged.clone();
-    for cycle in legacy
-        .projected
-        .as_mut()
-        .unwrap()
-        .iter_mut()
-        .filter(|c| c.ended_at.is_none())
-    {
-        cycle.started_at = None;
+    let merged=resolve(&db,"test","overlap-history",&rows,Some(&live),&[]).unwrap();
+    assert_eq!(current(&merged).id,current(&live).id);
+    assert_eq!(current(&merged).started_at,Some(first_use*1000),"a 1.424s old snapshot must not erase the proven first-use time");
+    let mut legacy=merged.clone();
+    for cycle in legacy.projected.as_mut().unwrap().iter_mut().filter(|c|c.ended_at.is_none()) {
+        cycle.started_at=None;
     }
-    db.execute(
-        "UPDATE quota_derivations SET state=?1 WHERE account='test' AND scope='overlap-history'",
-        [serde_json::to_string(&legacy).unwrap()],
-    )
-    .unwrap();
+    db.execute("UPDATE quota_derivations SET state=?1 WHERE account='test' AND scope='overlap-history'",[serde_json::to_string(&legacy).unwrap()]).unwrap();
     drop(db);
-    let db = crate::usage::database(dir.path()).unwrap();
-    let replay = resolve(&db, "test", "overlap-history", &rows, Some(&live), &[]).unwrap();
-    assert_eq!(
-        current(&replay).started_at,
-        Some(first_use * 1000),
-        "reopening repairs a cached missing start without inventing a new cycle"
-    );
-    let mut conflicting = live_rows;
+    let db=crate::usage::database(dir.path()).unwrap();
+    let replay=resolve(&db,"test","overlap-history",&rows,Some(&live),&[]).unwrap();
+    assert_eq!(current(&replay).started_at,Some(first_use*1000),"reopening repairs a cached missing start without inventing a new cycle");
+    let mut conflicting=live_rows;
     conflicting.extend([
-        point(-1, 6_000, 96.0, first_use + width - 60_000, "history-log"),
-        point(-2, 13_446, 0.0, first_use + width, "history-log"),
+        point(-1,6_000,96.0,first_use+width-60_000,"history-log"),
+        point(-2,13_446,0.0,first_use+width,"history-log"),
     ]);
-    let unknown = resolve(
-        &db,
-        "test",
-        "overlap-conflict",
-        &conflicting,
-        Some(&live),
-        &[],
-    )
-    .unwrap();
-    assert!(
-        current(&unknown).started_at.is_none(),
-        "a conflict outside the existing 5s tolerance must not borrow the live start"
-    );
+    let unknown=resolve(&db,"test","overlap-conflict",&conflicting,Some(&live),&[]).unwrap();
+    assert!(current(&unknown).started_at.is_none(),"a conflict outside the existing 5s tolerance must not borrow the live start");
 }
 
 #[test]
@@ -382,7 +354,7 @@ fn successive_idle_deadlines_can_settle_before_a_later_real_recovery() {
         "idle deadline movements do not reset, but must not freeze consumption"
     );
     assert_eq!(rows[0].remaining, 60.0);
-    assert_eq!(rows[0].notice_id.as_deref(), Some("6-300"));
+    assert_eq!(rows[0].notice_id.as_deref(), Some("60000-300"));
 }
 
 #[test]
@@ -398,7 +370,7 @@ fn replaying_previously_observed_history_does_not_create_a_new_notification() {
     let mut rebuilt = derive(&values);
     rebuilt.reconcile(&old);
     assert!(rebuilt.events[0].historical);
-    assert_eq!(rebuilt.events[0].id, "3-300");
+    assert_eq!(rebuilt.events[0].id, "30000-300");
 }
 
 #[test]
@@ -514,7 +486,7 @@ fn recovery_is_confirmed_then_uses_the_last_valid_pre_reset_observation() {
     let state = derive(&samples);
     let events = ended(&state);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].notice_id.as_deref(), Some("3-300"));
+    assert_eq!(events[0].notice_id.as_deref(), Some("30000-300"));
     assert_eq!(events[0].ended_at, Some(20_000));
     assert_eq!(events[0].boundary_to, Some(30_000));
     assert_eq!(events[0].remaining, 20.0);
@@ -647,7 +619,7 @@ fn consistent_cli_fallback_can_confirm_an_event_after_an_mcp_window() {
         let state = derive(&samples);
         assert_eq!(ended(&state).len(), 1, "{kind}");
         assert_eq!(ended(&state)[0].reset_type.as_deref(), Some(kind));
-        assert_eq!(ended(&state)[0].notice_id.as_deref(), Some("3-300"));
+        assert_eq!(ended(&state)[0].notice_id.as_deref(), Some(format!("{}-300",samples[2].at).as_str()));
     }
 }
 
@@ -666,13 +638,13 @@ fn candidate_mode_and_event_identity_survive_reopening_and_history_refinement() 
     drop(db);
     let db = crate::usage::database(dir.path()).unwrap();
     let live = resolve(&db, "test", "live", &samples, None, &[]).unwrap();
-    assert_eq!(ended(&live)[0].notice_id.as_deref(), Some("3-300"));
+    assert_eq!(ended(&live)[0].notice_id.as_deref(), Some("30000-300"));
     let mut historical = sample(-25, 25, 0.0, 2000);
     historical.value.observation_source = Some("history-log".into());
     let mut merged = samples.clone();
     merged.push(historical);
     let history = resolve(&db, "test", "history", &merged, Some(&live), &[]).unwrap();
-    assert_eq!(ended(&history)[0].notice_id.as_deref(), Some("3-300"));
+    assert_eq!(ended(&history)[0].notice_id.as_deref(), Some("30000-300"));
     assert_eq!(history.events[0].after.at, 25_000);
     assert!(!history.events[0].historical);
     let again = resolve(&db, "test", "history", &merged, Some(&live), &[]).unwrap();
@@ -731,9 +703,10 @@ fn plan_changes_keep_the_period_but_account_boundaries_remain_separate() {
     let state = derive(&[sample(1, 10, 30.0, 1000), plan, returned]);
     let events = ended(&state);
     assert_eq!(events.len(), 1);
-    assert!(events
-        .iter()
-        .all(|c| matches!(c.reset_type.as_deref(), Some("account_changed"))));
+    assert!(events.iter().all(|c| matches!(
+        c.reset_type.as_deref(),
+        Some("account_changed")
+    )));
     assert_eq!(state.windows[&300].cycle.started_at, Some(30_000));
     assert!(state.windows[&300].cycle.incomplete);
 }
@@ -749,14 +722,14 @@ fn plan_change_replays_legacy_cache_without_losing_known_start_or_new_balance() 
         row
     };
     let mut samples = vec![
-        point(1, start + 60, 40.0, expiry, "plus"),
-        point(2, start + 180, 41.0, expiry, "plus"),
+        point(1,start+60,40.0,expiry,"plus"),
+        point(2,start+180,41.0,expiry,"plus"),
     ];
     let dir = tempfile::tempdir().unwrap();
     let db = crate::usage::database(dir.path()).unwrap();
-    let first = resolve(&db, "test", "plan", &samples, None, &[]).unwrap();
-    assert_eq!(first.cycles()[0].started_at, Some(start * 1000));
-    let changed = point(3, start + 172800, 10.0, expiry, "pro");
+    let first = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(first.cycles()[0].started_at,Some(start*1000));
+    let changed = point(3,start+172800,10.0,expiry,"pro");
     let mut legacy = first.clone();
     let mut window = legacy.windows.remove(&10080).unwrap();
     let before = window.last.clone();
@@ -765,38 +738,34 @@ fn plan_change_replays_legacy_cache_without_losing_known_start_or_new_balance() 
     after.at = changed.at;
     after.used = 10.0;
     after.plan = Some("pro".into());
-    legacy.reset(&mut window, &before, &after, &after, "plan_changed", None);
-    legacy.windows.insert(10080, window);
+    legacy.reset(&mut window,&before,&after,&after,"plan_changed",None);
+    legacy.windows.insert(10080,window);
     samples.push(changed);
     db.execute("UPDATE quota_derivations SET version=5,inputs=?1,fingerprint=?2,state=?3 WHERE account='test' AND scope='plan'",params![samples.len(),fingerprint(&observations(&samples)).unwrap(),serde_json::to_string(&legacy).unwrap()]).unwrap();
-    let replayed = resolve(&db, "test", "plan", &samples, None, &[]).unwrap();
+    let replayed = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
     let cycle = replayed.cycles().pop().unwrap();
-    assert_eq!(replayed.cycles().len(), 1);
-    assert_eq!(cycle.started_at, Some(start * 1000));
-    assert_eq!(cycle.scheduled_reset, Some(expiry * 1000));
-    assert_eq!(cycle.remaining, 90.0);
+    assert_eq!(replayed.cycles().len(),1);
+    assert_eq!(cycle.started_at,Some(start*1000));
+    assert_eq!(cycle.scheduled_reset,Some(expiry*1000));
+    assert_eq!(cycle.remaining,90.0);
     assert!(cycle.ended_at.is_none());
-    let again = resolve(&db, "test", "plan", &samples, None, &[]).unwrap();
-    assert_eq!(again.cycles()[0].started_at, cycle.started_at);
+    let again = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(again.cycles()[0].started_at,cycle.started_at);
     samples.extend([
-        point(4, expiry + 30, 0.0, expiry + 604800, "pro"),
-        point(5, expiry + 150, 1.0, expiry + 604800, "pro"),
+        point(4,expiry+30,0.0,expiry+604800,"pro"),
+        point(5,expiry+150,1.0,expiry+604800,"pro"),
     ]);
-    let next = resolve(&db, "test", "plan", &samples, None, &[]).unwrap();
-    assert_eq!(next.cycles().len(), 2);
+    let next = resolve(&db,"test","plan",&samples,None,&[]).unwrap();
+    assert_eq!(next.cycles().len(),2);
     let closed = ended(&next).pop().unwrap();
-    assert_eq!(closed.started_at, Some(start * 1000));
-    assert_eq!(closed.ended_at, Some(expiry * 1000));
-    let current = next
-        .cycles()
-        .into_iter()
-        .find(|c| c.ended_at.is_none())
-        .unwrap();
-    assert_eq!(current.started_at, Some(expiry * 1000));
-    assert_eq!(current.remaining, 99.0);
-    let unknown = resolve(&db, "test", "observation", &samples[2..3], None, &[]).unwrap();
-    assert_eq!(unknown.cycles()[0].started_at, None);
-    assert_eq!(unknown.cycles()[0].observed_start, samples[2].at);
+    assert_eq!(closed.started_at,Some(start*1000));
+    assert_eq!(closed.ended_at,Some(expiry*1000));
+    let current = next.cycles().into_iter().find(|c|c.ended_at.is_none()).unwrap();
+    assert_eq!(current.started_at,Some(expiry*1000));
+    assert_eq!(current.remaining,99.0);
+    let unknown = resolve(&db,"test","observation",&samples[2..3],None,&[]).unwrap();
+    assert_eq!(unknown.cycles()[0].started_at,None);
+    assert_eq!(unknown.cycles()[0].observed_start,samples[2].at);
 }
 
 #[test]
@@ -864,7 +833,7 @@ fn a_deadline_candidate_must_not_freeze_consumption_and_hide_the_next_real_reset
     ]);
     let rows = ended(&state);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].notice_id.as_deref(), Some("6-300"));
+    assert_eq!(rows[0].notice_id.as_deref(), Some("60000-300"));
     assert_eq!(rows[0].remaining, 0.0);
     assert_eq!(state.windows[&300].cycle.started_at, Some(50_000));
 }

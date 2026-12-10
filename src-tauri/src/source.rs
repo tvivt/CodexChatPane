@@ -1,5 +1,5 @@
-use crate::desktop_logs::{AppServerInstance, AppServerProbe, ProbeFailure};
 use rusqlite::{Connection, OpenFlags};
+use crate::desktop_logs::{AppServerInstance, AppServerProbe, ProbeFailure};
 pub(crate) mod backend_trace;
 pub(crate) mod refresh_trace;
 use serde::{Deserialize, Serialize};
@@ -83,10 +83,7 @@ pub struct SourceSnapshot {
     pub(crate) startup_stamps: HashMap<String, crate::rollout_log::Stamp>,
 }
 
-fn serialize_chat_rows<S: serde::Serializer>(
-    rows: &[Arc<ChatSnapshot>],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+fn serialize_chat_rows<S: serde::Serializer>(rows: &[Arc<ChatSnapshot>], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(rows.iter().map(Arc::as_ref))
 }
 
@@ -113,10 +110,7 @@ pub struct ActivityUpdate {
 impl SourceSnapshot {
     fn backend_recovery_pending(&self) -> bool {
         !self.unverified_runs.is_empty()
-            || self
-                .agent_catalog
-                .iter()
-                .any(speed_agents::Agent::awaiting_backend)
+            || self.agent_catalog.iter().any(speed_agents::Agent::awaiting_backend)
     }
 }
 
@@ -151,6 +145,7 @@ pub struct ChatSnapshot {
     pub service_tier: Option<String>,
     pub project_id: String,
     pub project_membership: Option<String>,
+    pub attached_parent_id: Option<String>,
     pub title: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -198,77 +193,43 @@ struct ThreadActivity {
     questions: questions::Questions,
 }
 impl ThreadActivity {
-    fn last_activity_at(&self) -> i64 {
-        self.date_at
-            .max(self.last_response_at)
-            .max(self.last_user_message_at)
-    }
+    fn last_activity_at(&self) -> i64 { self.date_at.max(self.last_response_at).max(self.last_user_message_at) }
 
     fn finished(&self) -> bool {
-        matches!(
-            self.execution_status.as_deref(),
-            Some("completed" | "failed" | "interrupted")
-        )
+        matches!(self.execution_status.as_deref(), Some("completed" | "failed" | "interrupted"))
     }
 
     fn needs_backend_confirmation(&self, floor: Option<i64>) -> bool {
-        self.unverified_work
-            && !self.working
-            && !self.finished()
-            && self.turn_id.is_some()
-            && self.turn_owner.is_some()
-            && self
-                .turn_started_at
-                .zip(floor)
-                .is_some_and(|(start, floor)| start >= floor)
+        self.unverified_work && !self.working && !self.finished() && self.turn_id.is_some()
+            && self.turn_owner.is_some() && self.turn_started_at.zip(floor).is_some_and(|(start, floor)| start >= floor)
     }
 
     fn from_chat(chat: &ChatSnapshot) -> Self {
         Self {
-            turn_id: chat.turn_id.clone(),
-            turn_owner: chat.turn_owner.clone(),
-            turn_started_at: chat.turn_started_at,
-            turn_ended_at: chat.turn_ended_at,
-            metrics_revision: chat.metrics_revision.clone(),
-            generation: chat.generation.clone(),
-            working: chat.working,
-            questions: chat.questions.clone(),
-            last_user_message_at: chat.last_user_message_at,
-            execution_started_at: chat.execution_started_at,
-            execution_ms: chat.execution_ms,
-            execution_status: chat.execution_status.clone(),
-            activity_at: chat.activity_at,
-            date_at: chat.last_activity_at,
-            diagnostic: chat.diagnostic.clone(),
-            observed: chat.activity_synced,
+            turn_id: chat.turn_id.clone(), turn_owner: chat.turn_owner.clone(),
+            turn_started_at: chat.turn_started_at, turn_ended_at: chat.turn_ended_at,
+            metrics_revision: chat.metrics_revision.clone(), generation: chat.generation.clone(),
+            working: chat.working, questions: chat.questions.clone(), last_user_message_at: chat.last_user_message_at,
+            execution_started_at: chat.execution_started_at, execution_ms: chat.execution_ms,
+            execution_status: chat.execution_status.clone(), activity_at: chat.activity_at,
+            date_at: chat.last_activity_at, diagnostic: chat.diagnostic.clone(), observed: chat.activity_synced,
             ..Default::default()
         }
     }
 
     fn reconcile_working(&mut self, previous: Option<&Self>, cutoff: Option<i64>) {
-        let same_run = previous.filter(|old| {
-            old.working
-                && old.execution_started_at.is_some()
-                && old.turn_id.is_some()
-                && old.turn_id == self.turn_id
-                && old.turn_owner.is_some()
-                && old.turn_owner == self.turn_owner
-                && self.turn_ended_at.is_none()
-                && !self.finished()
-        });
+        let same_run = previous.filter(|old| old.working && old.execution_started_at.is_some()
+            && old.turn_id.is_some() && old.turn_id == self.turn_id
+            && old.turn_owner.is_some() && old.turn_owner == self.turn_owner
+            && self.turn_ended_at.is_none() && !self.finished());
         if let Some(old) = same_run.filter(|_| cutoff.is_none() || self.working) {
             self.working = true;
             self.execution_started_at = old.execution_started_at;
-            self.execution_status = self
-                .execution_status
-                .take()
-                .or_else(|| old.execution_status.clone());
+            self.execution_status = self.execution_status.take().or_else(|| old.execution_status.clone());
             self.execution_ms = None;
         }
-        let keep = cutoff.map_or(same_run.is_some(), |at| {
-            self.execution_started_at
-                .is_some_and(|start| start >= seconds_or_millis(at))
-        });
+        let keep = cutoff.map_or(same_run.is_some(), |at| self.execution_started_at
+            .is_some_and(|start| start >= seconds_or_millis(at)));
         if self.working && !keep {
             self.working = false;
             self.execution_started_at = None;
@@ -338,7 +299,9 @@ impl ThreadActivity {
         if self.waiting_for_tool {
             return;
         }
-        if self.observed && last_progress_at > 0 && now.saturating_sub(last_progress_at) >= 120_000
+        if self.observed
+            && last_progress_at > 0
+            && now.saturating_sub(last_progress_at) >= 120_000
         {
             self.diagnostic = Some(Diagnostic::no_response(last_progress_at));
         } else if self.diagnostic.is_none() {
@@ -366,6 +329,7 @@ struct ThreadRow {
     archived: bool,
     rollout_path: PathBuf,
     project_id: Option<String>,
+    attached_parent_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,7 +428,7 @@ pub fn scan_catalog(previous: Option<&SourceSnapshot>) -> Result<SourceSnapshot,
     Ok(snapshot)
 }
 
-pub(crate) use startup::{recent as read_startup_recent, save as save_startup_checkpoint};
+pub(crate) use startup::{save as save_startup_checkpoint, recent as read_startup_recent};
 
 #[cfg(test)]
 pub(crate) fn scan_catalog_at(home: &Path) -> Result<SourceSnapshot, String> {
@@ -517,25 +481,18 @@ fn scan_path_mode(
     let mut title_sources = HashMap::new();
     let history_summaries = previous
         .map(|snapshot| snapshot.history_summaries.clone())
-        .unwrap_or_else(|| {
-            Arc::new({
-                if catalog_only {
-                    HashMap::new()
-                } else {
-                    read_history_summaries(&home.join("thread_history_1.sqlite"))
-                        .unwrap_or_default()
-                }
-            })
-        });
+        .unwrap_or_else(|| Arc::new({
+            if catalog_only {
+                HashMap::new()
+            } else {
+                read_history_summaries(&home.join("thread_history_1.sqlite")).unwrap_or_default()
+            }
+        }));
     let app_server_started_at = (!catalog_only)
         .then(desktop_app_server_started_at)
         .flatten();
-    let mut activity_dates = previous
-        .map(|s| s.activity_dates.clone())
-        .unwrap_or_default();
-    if !catalog_only {
-        Arc::make_mut(&mut activity_dates).refresh(&home.join("thread_history_1.sqlite"))?;
-    }
+    let mut activity_dates=previous.map(|s|s.activity_dates.clone()).unwrap_or_default();
+    if !catalog_only { Arc::make_mut(&mut activity_dates).refresh(&home.join("thread_history_1.sqlite"))?; }
     let mut thread_activity = if let Some(previous) = previous {
         previous
             .chats
@@ -628,9 +585,7 @@ fn scan_path_mode(
                 let mut activity = activity;
                 if let Some(previous) = thread_activity.get(&thread.id) {
                     activity.questions.merge(&previous.questions);
-                    activity.last_user_message_at = activity
-                        .last_user_message_at
-                        .max(previous.last_user_message_at);
+                    activity.last_user_message_at = activity.last_user_message_at.max(previous.last_user_message_at);
                     if activity.turn_id == previous.turn_id {
                         activity.metrics_revision = previous.metrics_revision.clone();
                         activity.turn_ended_at = activity.turn_ended_at.or(previous.turn_ended_at);
@@ -650,16 +605,8 @@ fn scan_path_mode(
                 continue;
             };
             if let Some(activity) = rollout {
-                let owner =
-                    crate::rollout_log::fragment_id(&thread.rollout_path).unwrap_or(&thread.id);
-                merge_rollout_activity(
-                    &mut thread_activity,
-                    &thread.id,
-                    activity,
-                    history_summaries
-                        .get(owner)
-                        .or_else(|| history_summaries.get(&thread.id)),
-                );
+                let owner = crate::rollout_log::fragment_id(&thread.rollout_path).unwrap_or(&thread.id);
+                merge_rollout_activity(&mut thread_activity, &thread.id, activity, history_summaries.get(owner).or_else(|| history_summaries.get(&thread.id)));
             }
         }
     }
@@ -669,7 +616,7 @@ fn scan_path_mode(
             .filter(|activity| activity.working)
             .filter_map(|activity| activity.turn_id.clone())
             .collect();
-        let retries = diagnostics::read_retries(home, &active_turns, app_server_started_at, None);
+        let retries = diagnostics::read_retries(home,&active_turns,app_server_started_at,None);
         let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
         for activity in thread_activity
             .values_mut()
@@ -694,26 +641,14 @@ fn scan_path_mode(
     } else {
         Vec::new()
     };
-    let agent_catalog = speed_agents::catalog(
-        &connection,
-        previous.map(|s| s.agent_catalog.as_slice()),
-        &mut activity_pending,
-    )?;
-    let speed_agents = speed_agents::visible(&agent_catalog);
-    let speed_agent_ids: HashSet<_> = agent_catalog
-        .iter()
-        .map(|agent| agent.id.as_str())
-        .collect();
+    let agent_catalog=speed_agents::catalog(&connection,previous.map(|s|s.agent_catalog.as_slice()),&mut activity_pending)?;
+    let speed_agents=speed_agents::visible(&agent_catalog);
+    let speed_agent_ids: HashSet<_>=agent_catalog.iter().map(|agent|agent.id.as_str()).collect();
 
     for thread in threads {
-        if speed_agent_ids.contains(thread.id.as_str()) {
-            continue;
-        }
+        if speed_agent_ids.contains(thread.id.as_str()) { continue; }
         let project_membership = explicit_project_membership(
-            &thread,
-            &assignments,
-            &projectless_thread_ids,
-            &known_project_ids,
+            &thread, &assignments, &projectless_thread_ids, &known_project_ids,
         );
         let database_title = thread
             .name
@@ -768,9 +703,7 @@ fn scan_path_mode(
         let codex_unread = unread_thread_ids
             .as_ref()
             .map(|ids| ids.contains(&thread.id));
-        if let Some(activity) = thread_activity.get_mut(&thread.id) {
-            activity.close_finished_questions();
-        }
+        if let Some(activity)=thread_activity.get_mut(&thread.id) {activity.close_finished_questions();}
         let activity = thread_activity.get(&thread.id);
         let activity_synced = if catalog_only {
             previous
@@ -780,32 +713,13 @@ fn scan_path_mode(
             activity.is_some()
         };
 
-        let last_activity_at = activity
-            .map_or(0, ThreadActivity::last_activity_at)
-            .max(activity_dates.get(&thread.id))
-            .max(
-                previous
-                    .and_then(|s| s.chats.iter().find(|c| c.id == thread.id))
-                    .map_or(0, |c| c.last_activity_at),
-            );
-        let owner = crate::rollout_log::fragment_id(&thread.rollout_path).unwrap_or(&thread.id);
-        let last_input_at = activity_dates
-            .input_at(&thread.id)
-            .max(activity_dates.input_at(owner))
-            .max(activity.map_or(0, |a| a.last_user_message_at))
-            .max(
-                previous
-                    .and_then(|s| s.chats.iter().find(|c| c.id == thread.id))
-                    .map_or(0, |c| c.last_input_at),
-            );
-        let service_tier = if catalog_only {
-            old_chat.and_then(|c| c.service_tier.clone())
-        } else {
+        let last_activity_at=activity.map_or(0,ThreadActivity::last_activity_at).max(activity_dates.get(&thread.id)).max(previous.and_then(|s|s.chats.iter().find(|c|c.id==thread.id)).map_or(0,|c|c.last_activity_at));
+        let owner=crate::rollout_log::fragment_id(&thread.rollout_path).unwrap_or(&thread.id);
+        let last_input_at=activity_dates.input_at(&thread.id).max(activity_dates.input_at(owner)).max(activity.map_or(0,|a|a.last_user_message_at)).max(previous.and_then(|s|s.chats.iter().find(|c|c.id==thread.id)).map_or(0,|c|c.last_input_at));
+        let service_tier = if catalog_only { old_chat.and_then(|c| c.service_tier.clone()) } else {
             match service_tiers::read(&thread.rollout_path, &thread.id) {
                 Ok(Some(tier)) => tier,
-                Ok(None) => activity
-                    .and_then(|a| a.generation.as_ref())
-                    .and_then(|g| g.config.service_tier.clone()),
+                Ok(None) => activity.and_then(|a| a.generation.as_ref()).and_then(|g| g.config.service_tier.clone()),
                 Err(_) => old_chat.and_then(|c| c.service_tier.clone()),
             }
         };
@@ -822,6 +736,7 @@ fn scan_path_mode(
             service_tier,
             project_id,
             project_membership,
+            attached_parent_id: thread.attached_parent_id,
             title,
             created_at: seconds_or_millis(thread.created_at),
             updated_at,
@@ -847,6 +762,27 @@ fn scan_path_mode(
             diagnostic: activity.and_then(|activity| activity.diagnostic.clone()),
             activity_synced,
         }));
+    }
+
+    let attached_projects: HashMap<_, _> = {
+        let indexed: HashMap<_, _> = chats.iter().map(|chat| (chat.id.as_str(), chat)).collect();
+        chats.iter().filter_map(|chat| {
+            let mut parent = chat.attached_parent_id.as_deref()?;
+            let mut seen = HashSet::from([chat.id.as_str()]);
+            while seen.insert(parent) {
+                let row = indexed.get(parent)?;
+                match row.attached_parent_id.as_deref() {
+                    Some(next) => parent = next,
+                    None => return Some((chat.id.clone(), row.project_id.clone())),
+                }
+            }
+            None
+        }).collect()
+    };
+    for chat in &mut chats {
+        if let Some(project) = attached_projects.get(&chat.id).filter(|project| *project != &chat.project_id) {
+            Arc::make_mut(chat).project_id.clone_from(project);
+        }
     }
 
     if chats
@@ -917,27 +853,22 @@ fn scan_path_mode(
         error: None,
         projects,
         chats,
-        speed_agent_ids: agent_catalog.iter().map(|agent| agent.id.clone()).collect(),
+        speed_agent_ids: agent_catalog.iter().map(|agent|agent.id.clone()).collect(),
         speed_agents,
         agent_catalog,
-        speed_agents_initialized: previous.is_some_and(|s| s.speed_agents_initialized),
+        speed_agents_initialized: previous.is_some_and(|s|s.speed_agents_initialized),
         history_summaries,
         history_loaded: !catalog_only || previous.is_some_and(|p| p.history_loaded),
         activity_pending,
         source_identity: Some(identity),
         backend: previous.and_then(|snapshot| snapshot.backend),
         backend_observation: None,
-        checkpoint_repair_pending: previous
-            .is_some_and(|snapshot| snapshot.checkpoint_repair_pending),
+        checkpoint_repair_pending: previous.is_some_and(|snapshot| snapshot.checkpoint_repair_pending),
         refresh_reads: Default::default(),
-        unverified_runs: previous
-            .map(|snapshot| snapshot.unverified_runs.clone())
-            .unwrap_or_default(),
+        unverified_runs: previous.map(|snapshot| snapshot.unverified_runs.clone()).unwrap_or_default(),
         title_sources: Arc::new(title_sources),
         activity_dates,
-        startup_stamps: previous
-            .map(|snapshot| snapshot.startup_stamps.clone())
-            .unwrap_or_default(),
+        startup_stamps: previous.map(|snapshot| snapshot.startup_stamps.clone()).unwrap_or_default(),
     })
 }
 
@@ -970,7 +901,7 @@ fn read_history_summaries(database: &Path) -> Result<HashMap<String, HistorySumm
     let rows = statement
         .query_map([], |row| {
             use std::hash::{Hash, Hasher};
-            let error_digest = row.get::<_, Option<String>>(6)?.map(|error| {
+            let error_digest = row.get::<_,Option<String>>(6)?.map(|error| {
                 let mut digest = std::hash::DefaultHasher::new();
                 error.hash(&mut digest);
                 digest.finish()
@@ -994,10 +925,8 @@ fn read_history_summaries(database: &Path) -> Result<HashMap<String, HistorySumm
 
 fn activity_is_current(candidate: &ThreadActivity, current: &ThreadActivity) -> bool {
     // Catalog metadata can be newer than the first verified event of the actual turn.
-    if current.turn_id.is_none()
-        && !current.finished()
-        && candidate.turn_id.is_some()
-        && candidate.turn_started_at.is_some()
+    if current.turn_id.is_none() && !current.finished()
+        && candidate.turn_id.is_some() && candidate.turn_started_at.is_some()
     {
         return true;
     }
@@ -1005,12 +934,8 @@ fn activity_is_current(candidate: &ThreadActivity, current: &ThreadActivity) -> 
         if candidate.finished() != current.finished() {
             return candidate.finished();
         }
-        if candidate.working
-            && !current.working
-            && !current.finished()
-            && current.turn_ended_at.is_none()
-            && candidate.turn_owner.is_some()
-            && candidate.turn_owner == current.turn_owner
+        if candidate.working && !current.working && !current.finished() && current.turn_ended_at.is_none()
+            && candidate.turn_owner.is_some() && candidate.turn_owner == current.turn_owner
         {
             return true;
         }
@@ -1018,12 +943,8 @@ fn activity_is_current(candidate: &ThreadActivity, current: &ThreadActivity) -> 
     if current.working && current.turn_id.is_some() && candidate.turn_id.is_none() {
         return false;
     }
-    if candidate.turn_id != current.turn_id
-        && (candidate.turn_owner == current.turn_owner || candidate.working || current.working)
-    {
-        if let Some((candidate_start, current_start)) =
-            candidate.turn_started_at.zip(current.turn_started_at)
-        {
+    if candidate.turn_id != current.turn_id && (candidate.turn_owner == current.turn_owner || candidate.working || current.working) {
+        if let Some((candidate_start, current_start)) = candidate.turn_started_at.zip(current.turn_started_at) {
             if candidate_start != current_start {
                 return candidate_start > current_start;
             }
@@ -1031,22 +952,14 @@ fn activity_is_current(candidate: &ThreadActivity, current: &ThreadActivity) -> 
                 return false; // A different turn with the same coarse start time cannot end this run.
             }
         }
-    } else if candidate.working
-        && matches!(
-            current.execution_status.as_deref(),
-            Some("completed" | "failed" | "interrupted")
-        )
-    {
+    } else if candidate.working && matches!(current.execution_status.as_deref(), Some("completed" | "failed" | "interrupted")) {
         return false;
     }
     candidate.activity_at >= current.activity_at
 }
 
 fn summary_starts_in(summary: &HistorySummary, interval: &std::ops::Range<i64>) -> bool {
-    summary.1 == "inProgress"
-        && summary
-            .2
-            .is_some_and(|start| interval.contains(&seconds_or_millis(start)))
+    summary.1 == "inProgress" && summary.2.is_some_and(|start| interval.contains(&seconds_or_millis(start)))
 }
 
 fn merge_rollout_activity(
@@ -1058,9 +971,7 @@ fn merge_rollout_activity(
     if let Some(current) = activities.get_mut(id) {
         current.questions.merge(&activity.questions);
         activity.questions.merge(&current.questions);
-        activity.last_user_message_at = activity
-            .last_user_message_at
-            .max(current.last_user_message_at);
+        activity.last_user_message_at = activity.last_user_message_at.max(current.last_user_message_at);
         if current.turn_id.is_some() && current.turn_id == activity.turn_id {
             activity.metrics_revision = activity
                 .metrics_revision
@@ -1089,9 +1000,7 @@ fn merge_rollout_activity(
     }
     if let Some(current) = activities.get_mut(id) {
         // Old rollout durations must not revive elapsed time or activity without a start boundary.
-        if let Some(summary) = history
-            .filter(|summary| summary.2.is_none() && current.turn_id.as_ref() == Some(&summary.0))
-        {
+        if let Some(summary) = history.filter(|summary| summary.2.is_none() && current.turn_id.as_ref() == Some(&summary.0)) {
             current.execution_status = (summary.1 != "inProgress").then(|| summary.1.clone());
             current.working = false;
             current.execution_started_at = None;
@@ -1106,15 +1015,9 @@ pub fn refresh_activities(
     history_ids: &[String],
     history_changed: bool,
 ) -> Result<ActivityUpdate, String> {
-    let observation =
-        backend_trace::Observation::capture("refresh", snapshot.backend, probe_backend, || {
-            snapshot
-                .chats
-                .iter()
-                .filter(|chat| chat.working)
-                .filter_map(|chat| chat.execution_started_at)
-                .max()
-        });
+    let observation = backend_trace::Observation::capture("refresh", snapshot.backend, probe_backend, || {
+        snapshot.chats.iter().filter(|chat| chat.working).filter_map(|chat| chat.execution_started_at).max()
+    });
     let cutoff = observation.apply(snapshot);
     refresh_activities_at(
         snapshot,
@@ -1126,77 +1029,46 @@ pub fn refresh_activities(
     )
 }
 
-fn probe_backend(
-    previous: Option<(AppServerInstance, i64)>,
-) -> Result<AppServerProbe, ProbeFailure> {
+fn probe_backend(previous: Option<(AppServerInstance, i64)>) -> Result<AppServerProbe, ProbeFailure> {
     #[cfg(windows)]
     return crate::desktop_logs::app_server_for(previous.map(|(instance, _)| instance))
         .map(|(probe, _)| probe);
     #[cfg(not(windows))]
-    {
-        let _ = previous;
-        Err(ProbeFailure::at("platform_unsupported"))
-    }
+    { let _ = previous; Err(ProbeFailure::at("platform_unsupported")) }
 }
 
 #[cfg(test)]
 fn observe_backend(snapshot: &mut SourceSnapshot, probe: Option<AppServerProbe>) -> Option<i64> {
-    backend_trace::Observation::capture(
-        "refresh",
-        snapshot.backend,
-        |_| probe.ok_or(ProbeFailure::at("fixture_unknown")),
-        || {
-            snapshot
-                .chats
-                .iter()
-                .filter(|chat| chat.working)
-                .filter_map(|chat| chat.execution_started_at)
-                .max()
-        },
-    )
-    .apply(snapshot)
+    backend_trace::Observation::capture("refresh", snapshot.backend, |_| probe.ok_or(ProbeFailure::at("fixture_unknown")), || {
+        snapshot.chats.iter().filter(|chat| chat.working).filter_map(|chat| chat.execution_started_at).max()
+    }).apply(snapshot)
 }
 
-fn backend_boundary(
-    previous: Option<(AppServerInstance, i64)>,
-    probe: AppServerProbe,
-    last_run: impl FnOnce() -> Option<i64>,
-) -> Result<i64, ProbeFailure> {
+fn backend_boundary(previous: Option<(AppServerInstance, i64)>, probe: AppServerProbe, last_run: impl FnOnce() -> Option<i64>) -> Result<i64, ProbeFailure> {
     let backend = probe.instance;
     let started = backend.start_second_ms();
-    let Some((old, floor)) = previous else {
-        return Ok(started);
-    };
+    let Some((old, floor)) = previous else { return Ok(started); };
     let switched_desktop = old.desktop.is_some() && old.desktop != backend.desktop;
     if switched_desktop && (probe.exited_desktop != old.desktop || backend.desktop.is_none()) {
         return Err(ProbeFailure::at("foreign_desktop_unconfirmed"));
     }
     if !switched_desktop {
-        if old.same_process(backend) {
-            return Ok(floor.max(started));
-        }
+        if old.same_process(backend) { return Ok(floor.max(started)); }
         if started < old.start_second_ms() {
             // The old selector could persist a short-lived candidate as the backend.
-            if !old.has_precise_start() && backend.has_precise_start() {
-                return Ok(started);
-            }
+            if !old.has_precise_start() && backend.has_precise_start() { return Ok(started); }
             return Err(ProbeFailure::at("backend_older_than_bound"));
         }
     }
     // A replacement can overlap the old backend's last confirmed run.
-    Ok(started
-        .max(floor)
-        .max(last_run().map_or(0, |at| at.saturating_add(1))))
+    Ok(started.max(floor).max(last_run().map_or(0, |at| at.saturating_add(1))))
 }
 
 #[cfg(test)]
 fn read_chat_service_tier(chat: &ChatSnapshot) -> Option<String> {
     match service_tiers::read(&chat.rollout_path, &chat.id) {
         Ok(Some(tier)) => tier,
-        _ => chat
-            .generation
-            .as_ref()
-            .and_then(|generation| generation.config.service_tier.clone()),
+        _ => chat.generation.as_ref().and_then(|generation| generation.config.service_tier.clone()),
     }
 }
 
@@ -1204,109 +1076,48 @@ pub(crate) fn report_desktop_log_coverage(logger: &crate::diagnostics::Logger) {
     diagnostics::report_desktop_coverage(logger);
 }
 
-pub(crate) type ChatTurnConfigReply = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<crate::metrics::SpeedConfig>,
-);
+pub(crate) type ChatTurnConfigReply = (String, Option<String>, Option<String>, Option<crate::metrics::SpeedConfig>);
 
-pub(crate) fn read_chat_turn_tiers(
-    home: &Path,
-    chats: &[ChatSnapshot],
-    include_details: bool,
-    include_tier: bool,
-) -> Vec<ChatTurnConfigReply> {
-    let db = Connection::open_with_flags(
-        home.join("thread_history_1.sqlite"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok();
-    let mut starts = db.as_ref().and_then(|db| {
-        db.prepare("SELECT rollout_byte_offset FROM thread_turns WHERE thread_id=?1 AND turn_id=?2")
-            .ok()
-    });
+pub(crate) fn read_chat_turn_tiers(home: &Path, chats: &[ChatSnapshot], include_details: bool, include_tier: bool) -> Vec<ChatTurnConfigReply> {
+    let db = Connection::open_with_flags(home.join("thread_history_1.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+    let mut starts = db.as_ref().and_then(|db| db.prepare("SELECT rollout_byte_offset FROM thread_turns WHERE thread_id=?1 AND turn_id=?2").ok());
     let mut latest = chats.iter().any(|chat| chat.turn_id.is_none() && !chat.working).then(|| db.as_ref()?.prepare(&format!(
         "SELECT turns.turn_id FROM thread_turns AS turns WHERE turns.thread_id=?1 AND {OBSERVED_TURN} ORDER BY turns.rollout_ordinal DESC LIMIT 1"
     )).ok()).flatten();
-    let catalog = std::fs::File::open(home.join("models_cache.json"))
-        .ok()
-        .and_then(|file| {
-            serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file)).ok()
-        })
+    let catalog = std::fs::File::open(home.join("models_cache.json")).ok()
+        .and_then(|file| serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file)).ok())
         .unwrap_or_default();
-    chats
-        .iter()
-        .map(|chat| {
-            let owner = crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(&chat.id);
-            let turn = chat.turn_id.clone().or_else(|| {
-                if chat.working {
-                    return None;
+    chats.iter().map(|chat| {
+        let owner = crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(&chat.id);
+        let turn = chat.turn_id.clone().or_else(|| {
+            if chat.working { return None; }
+            latest.as_mut()?.query_row([owner], |r| r.get(0)).ok()
+        });
+        let offset = turn.as_deref().and_then(|turn| starts.as_mut()?.query_row([owner, turn], |r| r.get::<_, Option<u64>>(0)).ok().flatten());
+        let tier = include_tier.then(|| service_tiers::for_turn(&chat.rollout_path, owner, turn.as_deref()?, offset?, &catalog)).flatten();
+        let config = include_details.then(|| {
+            let turn = turn.as_deref()?;
+            let mut config = chat.generation.as_ref()
+                .filter(|generation| generation.turn_id == turn)
+                .map(|generation| generation.config.clone())
+                .unwrap_or_default();
+            if config.model.is_none() || config.effort.is_none() {
+                if let Some(opening) = offset.and_then(|offset| service_tiers::context_for_turn(&chat.rollout_path, owner, turn, offset)) {
+                    if config.effort.is_none() && (config.model.is_none() || opening.model.is_none() || config.model == opening.model) {
+                        config.effort = opening.effort;
+                    }
+                    config.model = config.model.or(opening.model);
                 }
-                latest.as_mut()?.query_row([owner], |r| r.get(0)).ok()
-            });
-            let offset = turn.as_deref().and_then(|turn| {
-                starts
-                    .as_mut()?
-                    .query_row([owner, turn], |r| r.get::<_, Option<u64>>(0))
-                    .ok()
-                    .flatten()
-            });
-            let tier = include_tier
-                .then(|| {
-                    service_tiers::for_turn(
-                        &chat.rollout_path,
-                        owner,
-                        turn.as_deref()?,
-                        offset?,
-                        &catalog,
-                    )
-                })
-                .flatten();
-            let config = include_details
-                .then(|| {
-                    let turn = turn.as_deref()?;
-                    let mut config = chat
-                        .generation
-                        .as_ref()
-                        .filter(|generation| generation.turn_id == turn)
-                        .map(|generation| generation.config.clone())
-                        .unwrap_or_default();
-                    if config.model.is_none() || config.effort.is_none() {
-                        if let Some(opening) = offset.and_then(|offset| {
-                            service_tiers::context_for_turn(&chat.rollout_path, owner, turn, offset)
-                        }) {
-                            if config.effort.is_none()
-                                && (config.model.is_none()
-                                    || opening.model.is_none()
-                                    || config.model == opening.model)
-                            {
-                                config.effort = opening.effort;
-                            }
-                            config.model = config.model.or(opening.model);
-                        }
-                    }
-                    config.service_tier = tier.clone();
-                    if let Some(display) = config
-                        .model
-                        .as_deref()
-                        .and_then(|model| {
-                            catalog["models"]
-                                .as_array()?
-                                .iter()
-                                .find(|item| item["slug"] == model)?["display_name"]
-                                .as_str()
-                        })
-                        .filter(|text| !text.trim().is_empty())
-                    {
-                        config.model = Some(display.to_owned());
-                    }
-                    Some(config)
-                })
-                .flatten();
-            (chat.id.clone(), turn, tier, config)
-        })
-        .collect()
+            }
+            config.service_tier = tier.clone();
+            if let Some(display) = config.model.as_deref().and_then(|model| catalog["models"].as_array()?.iter()
+                .find(|item| item["slug"] == model)?["display_name"].as_str()).filter(|text| !text.trim().is_empty()) {
+                config.model = Some(display.to_owned());
+            }
+            Some(config)
+        }).flatten();
+        (chat.id.clone(), turn, tier, config)
+    }).collect()
 }
 
 fn refresh_activities_at(
@@ -1317,15 +1128,9 @@ fn refresh_activities_at(
     home: &Path,
     cutoff: Option<i64>,
 ) -> Result<ActivityUpdate, String> {
-    refresh_activities_at_clock(
-        snapshot,
-        ids,
-        history_ids,
-        history_changed,
-        home,
-        cutoff,
-        || (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64,
-    )
+    refresh_activities_at_clock(snapshot, ids, history_ids, history_changed, home, cutoff, || {
+        (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+    })
 }
 
 fn refresh_activities_at_clock(
@@ -1337,18 +1142,10 @@ fn refresh_activities_at_clock(
     cutoff: Option<i64>,
     clock: impl FnOnce() -> i64,
 ) -> Result<ActivityUpdate, String> {
-    let mut metadata_changed = HashSet::new();
-    let history_changes = history_changed
-        .then(|| {
-            snapshot
-                .activity_dates
-                .changes(&home.join("thread_history_1.sqlite"))
-        })
-        .flatten()
-        .map(|rows| rows.into_iter().collect::<HashSet<_>>());
+    let mut metadata_changed=HashSet::new();
+    let history_changes = history_changed.then(|| snapshot.activity_dates.changes(&home.join("thread_history_1.sqlite"))).flatten().map(|rows|rows.into_iter().collect::<HashSet<_>>());
     if history_changed {
-        let invalidated = Arc::make_mut(&mut snapshot.activity_dates)
-            .refresh(&home.join("thread_history_1.sqlite"))?;
+        let invalidated = Arc::make_mut(&mut snapshot.activity_dates).refresh(&home.join("thread_history_1.sqlite"))?;
         if invalidated {
             snapshot.history_loaded = false;
             snapshot.history_summaries = Arc::default();
@@ -1359,23 +1156,16 @@ fn refresh_activities_at_clock(
                 let chat = Arc::make_mut(chat);
                 chat.last_input_at = 0;
                 chat.generation = None;
-                startup::apply(chat, ThreadActivity::default());
+                startup::apply(chat,ThreadActivity::default());
                 metadata_changed.insert(chat.id.clone());
             }
-            let owner = crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(&chat.id);
-            let at = snapshot
-                .activity_dates
-                .get(&chat.id)
-                .max(snapshot.activity_dates.get(owner));
-            let input = snapshot
-                .activity_dates
-                .input_at(&chat.id)
-                .max(snapshot.activity_dates.input_at(owner))
-                .max(chat.last_user_message_at);
-            if at > chat.last_activity_at || input > chat.last_input_at {
+            let owner=crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(&chat.id);
+            let at=snapshot.activity_dates.get(&chat.id).max(snapshot.activity_dates.get(owner));
+            let input=snapshot.activity_dates.input_at(&chat.id).max(snapshot.activity_dates.input_at(owner)).max(chat.last_user_message_at);
+            if at>chat.last_activity_at || input>chat.last_input_at {
                 let chat = Arc::make_mut(chat);
-                chat.last_activity_at = chat.last_activity_at.max(at);
-                chat.last_input_at = chat.last_input_at.max(input);
+                chat.last_activity_at=chat.last_activity_at.max(at);
+                chat.last_input_at=chat.last_input_at.max(input);
                 metadata_changed.insert(chat.id.clone());
             }
         }
@@ -1402,9 +1192,7 @@ fn refresh_activities_at_clock(
     let mut ids: HashSet<String> = ids.iter().cloned().collect();
     let mut history_ids: HashSet<String> = history_ids.iter().cloned().collect();
     if let Some(cutoff) = cutoff.map(seconds_or_millis) {
-        for chat in snapshot.chats.iter().filter(|chat| {
-            chat.working && chat.execution_started_at.is_none_or(|start| start < cutoff)
-        }) {
+        for chat in snapshot.chats.iter().filter(|chat| chat.working && chat.execution_started_at.is_none_or(|start| start < cutoff)) {
             ids.insert(chat.id.clone());
             history_ids.insert(chat.id.clone());
         }
@@ -1426,14 +1214,9 @@ fn refresh_activities_at_clock(
     }
     if history_changed {
         // Async answers can arrive after turn completion without changing its status.
-        for chat in snapshot.chats.iter().filter(|chat| {
-            chat.waiting_for_input
-                && history_changes.as_ref().is_none_or(|changed| {
-                    changed.contains(&chat.id)
-                        || crate::rollout_log::fragment_id(&chat.rollout_path)
-                            .is_some_and(|owner| changed.contains(owner))
-                })
-        }) {
+        for chat in snapshot.chats.iter().filter(|chat| chat.waiting_for_input && history_changes.as_ref().is_none_or(|changed| {
+            changed.contains(&chat.id) || crate::rollout_log::fragment_id(&chat.rollout_path).is_some_and(|owner|changed.contains(owner))
+        })) {
             if ids.insert(chat.id.clone()) {
                 questions_only.insert(chat.id.clone());
             }
@@ -1475,24 +1258,14 @@ fn refresh_activities_at_clock(
     } else {
         None
     };
-    if let Some(interval) = snapshot
-        .backend_observation
-        .as_ref()
-        .and_then(backend_trace::Observation::recheck_starts)
-    {
+    if let Some(interval) = snapshot.backend_observation.as_ref().and_then(backend_trace::Observation::recheck_starts) {
         let known = summaries.as_ref().unwrap_or(&snapshot.history_summaries);
         for chat in &snapshot.chats {
             let owner = crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(&chat.id);
             let projected = known.get(owner).or_else(|| known.get(&chat.id));
             if projected.is_some_and(|row| summary_starts_in(row, &interval))
-                || chat
-                    .turn_started_at
-                    .is_some_and(|start| interval.contains(&start))
-                    && chat.turn_ended_at.is_none()
-                    && !matches!(
-                        chat.execution_status.as_deref(),
-                        Some("completed" | "failed" | "interrupted")
-                    )
+                || chat.turn_started_at.is_some_and(|start| interval.contains(&start))
+                    && chat.turn_ended_at.is_none() && !matches!(chat.execution_status.as_deref(), Some("completed" | "failed" | "interrupted"))
             {
                 ids.insert(chat.id.clone());
                 history_ids.insert(chat.id.clone());
@@ -1500,15 +1273,8 @@ fn refresh_activities_at_clock(
             }
         }
     }
-    let seed_agents = history_changed && (initial || !snapshot.speed_agents_initialized);
-    if speed_agents::refresh(
-        snapshot,
-        cutoff,
-        &requested,
-        summaries.as_ref(),
-        history_changes.as_ref(),
-        seed_agents,
-    ) {
+    let seed_agents=history_changed && (initial || !snapshot.speed_agents_initialized);
+    if speed_agents::refresh(snapshot, cutoff, &requested, summaries.as_ref(), history_changes.as_ref(), seed_agents) {
         snapshot.speed_agents = speed_agents::visible(&snapshot.agent_catalog);
     }
     snapshot.speed_agents_initialized |= history_changed;
@@ -1520,12 +1286,7 @@ fn refresh_activities_at_clock(
         snapshot.history_loaded |= initial;
         let projects = validate_project_paths(snapshot);
         return Ok(ActivityUpdate {
-            chats: snapshot
-                .chats
-                .iter()
-                .filter(|c| metadata_changed.contains(&c.id))
-                .map(|chat| chat.as_ref().clone())
-                .collect(),
+            chats: snapshot.chats.iter().filter(|c|metadata_changed.contains(&c.id)).map(|chat|chat.as_ref().clone()).collect(),
             projects,
             startup_more: false,
             backend_recovery_pending: snapshot.backend_recovery_pending(),
@@ -1572,16 +1333,12 @@ fn refresh_activities_at_clock(
                 {
                     let mut activity = activity;
                     activity.questions.merge(&chat.questions);
-                    activity.last_user_message_at =
-                        activity.last_user_message_at.max(chat.last_user_message_at);
+                    activity.last_user_message_at = activity.last_user_message_at.max(chat.last_user_message_at);
                     if activity.turn_id == chat.turn_id {
                         activity.metrics_revision = chat.metrics_revision.clone();
                         activity.turn_ended_at = activity.turn_ended_at.or(chat.turn_ended_at);
                     }
-                    if activities
-                        .get(id)
-                        .is_none_or(|current| activity_is_current(&activity, current))
-                    {
+                    if activities.get(id).is_none_or(|current| activity_is_current(&activity, current)) {
                         activities.insert(id.clone(), activity);
                     }
                 }
@@ -1590,22 +1347,13 @@ fn refresh_activities_at_clock(
         // An answer-only history notification must not decode unrelated compressed archives.
         if !questions_only.contains(id) {
             let stamp = startup::stamp(&chat.rollout_path);
-            let read = rollout::read_rollout_for_refresh(
-                &chat.rollout_path,
-                cutoff,
-                id,
-                &mut snapshot.refresh_reads,
-            );
+            let read = rollout::read_rollout_for_refresh(&chat.rollout_path, cutoff, id, &mut snapshot.refresh_reads);
             if let Ok(activity) = read {
                 if let Some(stamp) = stamp {
                     if snapshot.startup_stamps.get(id).is_some_and(|old| {
-                        old.path != stamp.path
-                            || old.created != stamp.created
-                            || stamp.len < old.len
+                        old.path != stamp.path || old.created != stamp.created || stamp.len < old.len
                             || (stamp.len == old.len && stamp.modified != old.modified)
-                    }) {
-                        Arc::make_mut(chat).usage_source_revision += 1;
-                    }
+                    }) { Arc::make_mut(chat).usage_source_revision += 1; }
                     snapshot.startup_stamps.insert(id.clone(), stamp);
                 } else if snapshot.startup_stamps.remove(id).is_some() {
                     Arc::make_mut(chat).usage_source_revision += 1;
@@ -1613,12 +1361,7 @@ fn refresh_activities_at_clock(
                 if let Some(activity) = activity {
                     let owner = crate::rollout_log::fragment_id(&chat.rollout_path).unwrap_or(id);
                     let summaries = summaries.as_ref().unwrap_or(&snapshot.history_summaries);
-                    merge_rollout_activity(
-                        &mut activities,
-                        id,
-                        activity,
-                        summaries.get(owner).or_else(|| summaries.get(id)),
-                    );
+                    merge_rollout_activity(&mut activities, id, activity, summaries.get(owner).or_else(|| summaries.get(id)));
                 }
             }
         }
@@ -1635,12 +1378,7 @@ fn refresh_activities_at_clock(
                 .filter_map(|activity| activity.turn_id.clone()),
         )
         .collect();
-    let retries = diagnostics::read_retries(
-        home,
-        &active_turns,
-        cutoff,
-        snapshot.backend.and_then(|(instance, _)| instance.desktop),
-    );
+    let retries = diagnostics::read_retries(home,&active_turns,cutoff,snapshot.backend.and_then(|(instance,_)|instance.desktop));
     let now = clock();
     let mut changed = Vec::new();
     for chat in &mut snapshot.chats {
@@ -1649,18 +1387,12 @@ fn refresh_activities_at_clock(
         }
         if let Some(mut activity) = activities.remove(&chat.id) {
             let chat = Arc::make_mut(chat);
-            chat.last_activity_at = chat.last_activity_at.max(activity.last_activity_at());
+            chat.last_activity_at=chat.last_activity_at.max(activity.last_activity_at());
             let previous = chat.working.then(|| ThreadActivity::from_chat(chat));
             activity.reconcile_working(previous.as_ref(), cutoff);
-            if cutoff.is_none()
-                && activity.needs_backend_confirmation(snapshot.backend.map(|(_, floor)| floor))
-            {
+            if cutoff.is_none() && activity.needs_backend_confirmation(snapshot.backend.map(|(_, floor)| floor)) {
                 snapshot.unverified_runs.insert(chat.id.clone());
-            } else if cutoff.is_some()
-                || activity.working
-                || activity.finished()
-                || chat.turn_id != activity.turn_id
-            {
+            } else if cutoff.is_some() || activity.working || activity.finished() || chat.turn_id != activity.turn_id {
                 snapshot.unverified_runs.remove(&chat.id);
             }
             activity.update_diagnostic(
@@ -1678,7 +1410,7 @@ fn refresh_activities_at_clock(
             chat.waiting_for_input_at = activity.questions.pending_since();
             chat.questions = activity.questions;
             chat.last_user_message_at = activity.last_user_message_at;
-            chat.last_input_at = chat.last_input_at.max(chat.last_user_message_at);
+            chat.last_input_at=chat.last_input_at.max(chat.last_user_message_at);
             chat.execution_started_at = activity.execution_started_at;
             chat.execution_ms = activity.execution_ms;
             chat.execution_status = activity.execution_status;
@@ -1689,13 +1421,7 @@ fn refresh_activities_at_clock(
         }
         changed.push(chat.as_ref().clone());
     }
-    changed.extend(
-        snapshot
-            .chats
-            .iter()
-            .filter(|chat| metadata_changed.contains(&chat.id) && !ids.contains(&chat.id))
-            .map(|chat| chat.as_ref().clone()),
-    );
+    changed.extend(snapshot.chats.iter().filter(|chat|metadata_changed.contains(&chat.id)&&!ids.contains(&chat.id)).map(|chat|chat.as_ref().clone()));
     for chat in &changed {
         if let Some(project) = snapshot
             .projects
@@ -1761,7 +1487,7 @@ fn read_thread_activity_for(
         .map_err(|error| error.to_string())?;
     for owner in std::iter::once(fragment).chain((fragment != id).then_some(id)) {
         let mut rows = statement
-            .query(rusqlite::params![owner, id])
+            .query(rusqlite::params![owner,id])
             .map_err(|error| error.to_string())?;
         let activity = rows
             .next()
@@ -1854,19 +1580,13 @@ fn activity_from_row(
         .filter(|value| !value.is_null())
         .map(|value| Diagnostic::from_error(&value, activity_at, "thread-history"));
     let working = status == "inProgress"
-        && started_at
-            .zip(app_server_started_at)
-            .is_some_and(|(start, cutoff)| {
-                start > 0 && seconds_or_millis(start) >= seconds_or_millis(cutoff)
-            });
+        && started_at.zip(app_server_started_at).is_some_and(|(start, cutoff)| start > 0 && seconds_or_millis(start) >= seconds_or_millis(cutoff));
     Ok((
         thread_id.clone(),
         ThreadActivity {
             turn_id: row.get(6)?,
             turn_started_at: started_at.filter(|start| *start > 0).map(seconds_or_millis),
-            turn_ended_at: completed_at
-                .filter(|end| *end > 0 && status != "inProgress")
-                .map(seconds_or_millis),
+            turn_ended_at: completed_at.filter(|end| *end > 0 && status != "inProgress").map(seconds_or_millis),
             turn_owner: Some(thread_id),
             working,
             unverified_work: status == "inProgress" && app_server_started_at.is_none(),
@@ -1908,48 +1628,29 @@ fn explicit_project_membership(
     if projectless.contains(&thread.id) {
         return Some("synthetic:uncategorized".into());
     }
-    assignments
-        .get(&thread.id)
-        .or(thread.project_id.as_ref())
-        .filter(|id| known.contains(*id))
-        .cloned()
+    assignments.get(&thread.id).or(thread.project_id.as_ref()).filter(|id| known.contains(*id)).cloned()
 }
 
 pub(crate) type ChatTreeMemberships = (HashMap<String, String>, HashSet<String>);
 
-pub(crate) fn chat_project_memberships(
-    home: &Path,
-    ids: &HashSet<String>,
-) -> Result<ChatTreeMemberships, String> {
+pub(crate) fn chat_project_memberships(home: &Path, ids: &HashSet<String>) -> Result<ChatTreeMemberships, String> {
     let database = home.join("state_5.sqlite");
     let identity = snapshot_identity_at(&database, home)?;
     let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| error.to_string())?;
-    let (projects, assignments, projectless, _, _, _) =
-        read_global_state(&home.join(".codex-global-state.json"))?;
+    let (projects, assignments, projectless, _, _, _) = read_global_state(&home.join(".codex-global-state.json"))?;
     let known = projects.into_iter().map(|project| project.id).collect();
     let agents: HashSet<_> = speed_agents::catalog(&connection, None, &mut Vec::new())?
-        .into_iter()
-        .map(|agent| agent.id)
-        .collect();
+        .into_iter().map(|agent| agent.id).collect();
     let mut memberships = HashMap::new();
     let mut archived = HashSet::new();
-    for thread in read_threads(&connection)?
-        .into_iter()
-        .filter(|thread| ids.contains(&thread.id) && !agents.contains(&thread.id))
-    {
-        if let Some(project) =
-            explicit_project_membership(&thread, &assignments, &projectless, &known)
-        {
-            if thread.archived {
-                archived.insert(thread.id.clone());
-            }
+    for thread in read_threads(&connection)?.into_iter().filter(|thread| ids.contains(&thread.id) && thread.attached_parent_id.is_none() && !agents.contains(&thread.id)) {
+        if let Some(project) = explicit_project_membership(&thread, &assignments, &projectless, &known) {
+            if thread.archived { archived.insert(thread.id.clone()); }
             memberships.insert(thread.id, project);
         }
     }
-    if identity != snapshot_identity_at(&database, home)? {
-        return Err("Codex source changed; retry.".into());
-    }
+    if identity != snapshot_identity_at(&database, home)? { return Err("Codex source changed; retry.".into()); }
     Ok((memberships, archived))
 }
 
@@ -1966,18 +1667,12 @@ pub(crate) fn check_unread_version(home: &Path, captured: &UnreadVersion) -> Res
     let Some(expected_turn) = captured.turn_id.as_deref() else {
         return Err("菜单打开时没有可确认的轮次".into());
     };
-    let open = |path| {
-        Connection::open_with_flags(home.join(path), OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("无法核对对话轮次：{error}"))
-    };
+    let open = |path| Connection::open_with_flags(home.join(path), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("无法核对对话轮次：{error}"));
     let catalog = open("state_5.sqlite")?;
-    let path: String = catalog
-        .query_row(
-            "SELECT rollout_path FROM threads WHERE id=?1 AND archived=0",
-            [id],
-            |row| row.get(0),
-        )
-        .map_err(|_| "对话已归档、移除或无法读取".to_owned())?;
+    let path: String = catalog.query_row(
+        "SELECT rollout_path FROM threads WHERE id=?1 AND archived=0", [id], |row| row.get(0),
+    ).map_err(|_| "对话已归档、移除或无法读取".to_owned())?;
     let path = Path::new(&path);
     let mut activities = HashMap::new();
     if home.join("thread_history_1.sqlite").is_file() {
@@ -1995,16 +1690,11 @@ pub(crate) fn check_unread_version(home: &Path, captured: &UnreadVersion) -> Res
         }
     }
     let latest = activities.remove(id).ok_or("没有最新轮次记录，已跳过")?;
-    let ended_at_matches =
-        captured.turn_ended_at.is_none() || latest.turn_ended_at == captured.turn_ended_at;
-    if latest.turn_id.as_deref() != Some(expected_turn)
-        || !latest.finished()
-        || !ended_at_matches
+    let ended_at_matches = captured.turn_ended_at.is_none()
+        || latest.turn_ended_at == captured.turn_ended_at;
+    if latest.turn_id.as_deref() != Some(expected_turn) || !latest.finished() || !ended_at_matches
         || latest.execution_status.as_deref() == Some("failed")
-        || latest
-            .diagnostic
-            .as_ref()
-            .is_some_and(|issue| issue.severity != "warning")
+        || latest.diagnostic.as_ref().is_some_and(|issue| issue.severity != "warning")
     {
         return Err("对话轮次或状态已变化，已跳过".into());
     }
@@ -2171,10 +1861,25 @@ pub(crate) fn thread_title_expression(connection: &Connection) -> Result<&'stati
 }
 
 fn read_threads(connection: &Connection) -> Result<Vec<ThreadRow>, String> {
-    let mut statement = connection
-        .prepare(
-            "SELECT id, title, name, created_at, updated_at, archived, rollout_path, project_id\n             FROM threads\n             WHERE COALESCE(thread_source, '') NOT IN ('guardian_review', 'subagent')\n             ORDER BY updated_at DESC, id",
+    let has_attached_parent: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name = 'attached_thread_parent_id')",
+            [],
+            |row| row.get(0),
         )
+        .map_err(|error| format!("无法读取 Codex Thread schema：{error}"))?;
+    let attached_parent = if has_attached_parent {
+        "NULLIF(trim(attached_thread_parent_id), '')"
+    } else {
+        "NULL"
+    };
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT id, title, name, created_at, updated_at, archived, rollout_path, project_id, {attached_parent}
+             FROM threads
+             WHERE COALESCE(thread_source, '') NOT IN ('guardian_review', 'subagent')
+             ORDER BY updated_at DESC, id"
+        ))
         .map_err(|error| format!("无法读取 Codex Thread schema：{error}"))?;
     let rows = statement
         .query_map([], |row| {
@@ -2187,6 +1892,7 @@ fn read_threads(connection: &Connection) -> Result<Vec<ThreadRow>, String> {
                 archived: row.get::<_, i64>(5)? != 0,
                 rollout_path: PathBuf::from(row.get::<_, String>(6)?),
                 project_id: row.get(7)?,
+                attached_parent_id: row.get(8)?,
             })
         })
         .map_err(|error| format!("无法查询 Codex Chat：{error}"))?;
@@ -2267,291 +1973,132 @@ mod tests {
             "{\"timestamp\":\"2026-12-06T04:02:28Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"18640\"}}\n",
             "{\"timestamp\":\"2026-12-06T04:02:28Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn-c\",\"started_at\":1796529748}}\n",
         )).unwrap();
-        catalog
-            .execute(
-                "UPDATE threads SET rollout_path=?1 WHERE id='18640'",
-                [rollout.to_str().unwrap()],
-            )
-            .unwrap();
+        catalog.execute("UPDATE threads SET rollout_path=?1 WHERE id='18640'", [rollout.to_str().unwrap()]).unwrap();
         let ids = ["fbfbb".into(), "47d33".into(), "18640".into()];
-        let desktop = DesktopInstance {
-            pid: 5040,
-            started_ms: 1796447930641,
-        };
+        let desktop = DesktopInstance { pid: 5040, started_ms: 1796447930641 };
         let a = 1796447935292_i64;
         let b = 1796529772450_i64;
         let mut table = HashMap::from([
-            (5040, (0, "ChatGPT.exe".to_owned())),
-            (12804, (5040, "ChatGPT.exe".to_owned())),
+            (5040, (0, "ChatGPT.exe".to_owned())), (12804, (5040, "ChatGPT.exe".to_owned())),
             (9540, (12804, "codex.exe".to_owned())),
         ]);
-        let read = |pid| {
-            Ok(match pid {
-                9540 => Some((a, None)),
-                51868 => Some((b, None)),
-                _ => None,
-            })
-        };
-        let lookup = |table: &HashMap<_, _>, prev| {
-            select_app_server(table, desktop, prev, |_| Ok(true), read).map(|(instance, _)| {
-                AppServerProbe {
-                    instance,
-                    exited_desktop: None,
-                }
-            })
-        };
+        let read = |pid| Ok(match pid { 9540 => Some((a,None)), 51868 => Some((b,None)), _ => None });
+        let lookup = |table: &HashMap<_,_>, prev| select_app_server(table, desktop, prev, |_| Ok(true), read)
+            .map(|(instance,_)| AppServerProbe { instance, exited_desktop: None });
         let replay_clock = std::cell::Cell::new(1796529772000);
-        let step = |snap: &mut SourceSnapshot, table: &HashMap<_, _>, ids: &[String], changed| {
-            let check = backend_trace::Observation::capture(
-                "refresh",
-                snap.backend,
-                |prev| lookup(table, prev.map(|(server, _)| server)),
-                || {
-                    snap.chats
-                        .iter()
-                        .filter(|chat| chat.working)
-                        .filter_map(|chat| chat.execution_started_at)
-                        .max()
-                },
-            );
+        let step = |snap: &mut SourceSnapshot, table: &HashMap<_,_>, ids: &[String], changed| {
+            let check = backend_trace::Observation::capture("refresh", snap.backend, |prev| lookup(table,prev.map(|(server,_)|server)), || {
+                snap.chats.iter().filter(|chat| chat.working).filter_map(|chat| chat.execution_started_at).max()
+            });
             let cutoff = check.apply(snap);
-            refresh_activities_at_clock(snap, ids, ids, changed, home, cutoff, || {
-                replay_clock.get()
-            })
-            .unwrap()
+            refresh_activities_at_clock(snap,ids,ids,changed,home,cutoff,||replay_clock.get()).unwrap()
         };
-        let working = |snapshot: &SourceSnapshot| {
-            snapshot
-                .chats
-                .iter()
-                .filter(|chat| chat.working)
-                .map(|chat| (chat.id.clone(), chat.execution_started_at.unwrap()))
-                .collect::<HashMap<_, _>>()
-        };
+        let working = |snapshot: &SourceSnapshot| snapshot.chats.iter().filter(|chat|chat.working)
+            .map(|chat|(chat.id.clone(),chat.execution_started_at.unwrap())).collect::<HashMap<_,_>>();
         let mut snapshot = scan_catalog_at(home).unwrap();
         let initial_rows = snapshot.chats.clone();
-        let mut frames = vec![step(&mut snapshot, &table, &ids, true)];
-        assert_eq!(snapshot.backend.unwrap().0.pid, 9540);
+        let mut frames = vec![step(&mut snapshot,&table,&ids,true)];
+        assert_eq!(snapshot.backend.unwrap().0.pid,9540);
         let started = working(&snapshot);
-        assert_eq!(
-            started,
-            HashMap::from([
-                ("fbfbb".into(), 1796529497000),
-                ("47d33".into(), 1796529565000),
-                ("18640".into(), 1796529748000)
-            ])
-        );
-        table.insert(51868, (12804, "codex.exe".into()));
-        assert_eq!(
-            lookup(&table, None).unwrap_err().step,
-            "app_server_ambiguous"
-        );
+        assert_eq!(started, HashMap::from([("fbfbb".into(),1796529497000),("47d33".into(),1796529565000),("18640".into(),1796529748000)]));
+        table.insert(51868,(12804,"codex.exe".into()));
+        assert_eq!(lookup(&table,None).unwrap_err().step,"app_server_ambiguous");
         let mut unbound = scan_catalog_at(home).unwrap();
-        step(&mut unbound, &table, &ids, true);
+        step(&mut unbound,&table,&ids,true);
         assert!(working(&unbound).is_empty());
         let unavailable = ProbeFailure::at("app_server_started");
-        assert_eq!(
-            select_app_server(
-                &table,
-                desktop,
-                snapshot.backend.map(|(server, _)| server),
-                |_| Ok(true),
-                |pid| if pid == 9540 {
-                    Err(unavailable)
-                } else {
-                    read(pid)
-                }
-            )
-            .unwrap_err(),
-            unavailable
-        );
-        frames.push(step(&mut snapshot, &table, &ids, true));
-        assert_eq!(working(&snapshot), started);
+        assert_eq!(select_app_server(&table,desktop,snapshot.backend.map(|(server,_)|server), |_| Ok(true),
+            |pid| if pid==9540 { Err(unavailable) } else { read(pid) }).unwrap_err(), unavailable);
+        frames.push(step(&mut snapshot,&table,&ids,true));
+        assert_eq!(working(&snapshot),started);
         table.remove(&51868);
-        step(&mut unbound, &table, &[], false);
-        assert_eq!(
-            working(&unbound),
-            started,
-            "cold ambiguity resolves against unchanged evidence once a backend is verified"
-        );
-        frames.push(step(&mut snapshot, &table, &ids, true));
-        assert_eq!(working(&snapshot), started);
+        step(&mut unbound,&table,&[],false);
+        assert_eq!(working(&unbound),started,"cold ambiguity resolves against unchanged evidence once a backend is verified");
+        frames.push(step(&mut snapshot,&table,&ids,true));
+        assert_eq!(working(&snapshot),started);
 
-        let legacy = AppServerInstance {
-            pid: 51868,
-            started_at: b / 1000,
-            desktop: Some(desktop),
-        };
+        let legacy = AppServerInstance {pid:51868,started_at:b/1000,desktop:Some(desktop)};
         let mut poisoned = snapshot.clone();
-        poisoned.backend = Some((legacy, legacy.start_second_ms()));
+        poisoned.backend = Some((legacy,legacy.start_second_ms()));
         poisoned.backend_observation = None;
-        refresh_activities_at(
-            &mut poisoned,
-            &ids,
-            &ids,
-            true,
-            home,
-            Some(legacy.start_second_ms()),
-        )
-        .unwrap();
+        refresh_activities_at(&mut poisoned,&ids,&ids,true,home,Some(legacy.start_second_ms())).unwrap();
         assert!(working(&poisoned).is_empty());
-        startup::save(&poisoned, home).unwrap();
+        startup::save(&poisoned,home).unwrap();
         let mut warm = scan_catalog_at(home).unwrap();
-        startup::seed_using(
-            &mut warm,
-            home,
-            home,
-            |previous| lookup(&table, previous.map(|(server, _)| server)),
-            None,
-        );
+        startup::seed_using(&mut warm,home,home,|previous| lookup(&table,previous.map(|(server,_)|server)),None);
         assert_eq!(warm.refresh_reads.checkpoint, Some(Ok(())));
         assert_eq!(warm.backend, snapshot.backend);
-        assert_eq!(warm.activity_pending.len(), 3);
+        assert_eq!(warm.activity_pending.len(),3);
         let pending = warm.activity_pending.clone();
-        step(&mut warm, &table, &pending, false);
-        assert_eq!(
-            working(&warm),
-            started,
-            "warm startup confirms the SQL and rollout-only turns again"
-        );
+        step(&mut warm,&table,&pending,false);
+        assert_eq!(working(&warm),started,"warm startup confirms the SQL and rollout-only turns again");
         assert!(startup::save(&warm,home).unwrap(),"a freshly written poisoned checkpoint can be replaced as soon as repaired rows are verified");
-        step(&mut poisoned, &table, &[], false);
-        assert_eq!(
-            working(&poisoned),
-            started,
-            "a running Pane repairs without another write to any turn"
-        );
-        assert!(startup::save(&poisoned, &home.join("repaired")).unwrap());
+        step(&mut poisoned,&table,&[],false);
+        assert_eq!(working(&poisoned),started,"a running Pane repairs without another write to any turn");
+        assert!(startup::save(&poisoned,&home.join("repaired")).unwrap());
         let mut restarted = scan_catalog_at(home).unwrap();
-        startup::seed_using(
-            &mut restarted,
-            home,
-            &home.join("repaired"),
-            |previous| lookup(&table, previous.map(|(server, _)| server)),
-            None,
-        );
-        assert_eq!(restarted.backend, snapshot.backend);
-        assert_eq!(working(&restarted), started);
+        startup::seed_using(&mut restarted,home,&home.join("repaired"),|previous| lookup(&table,previous.map(|(server,_)|server)),None);
+        assert_eq!(restarted.backend,snapshot.backend);
+        assert_eq!(working(&restarted),started);
 
         history.execute_batch("UPDATE thread_turns SET status='completed',completed_at=1796529800 WHERE turn_id='turn-a'").unwrap();
-        frames.push(step(&mut snapshot, &table, &ids, true));
+        frames.push(step(&mut snapshot,&table,&ids,true));
         let remaining = working(&snapshot);
-        assert_eq!(
-            remaining,
-            HashMap::from([
-                ("47d33".into(), 1796529565000),
-                ("18640".into(), 1796529748000)
-            ])
-        );
+        assert_eq!(remaining,HashMap::from([("47d33".into(),1796529565000),("18640".into(),1796529748000)]));
         history.execute_batch("UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE turn_id='turn-a'").unwrap();
-        step(&mut snapshot, &table, &ids, true);
-        assert_eq!(
-            working(&snapshot),
-            remaining,
-            "a late open projection cannot revive a completed turn"
-        );
+        step(&mut snapshot,&table,&ids,true);
+        assert_eq!(working(&snapshot),remaining,"a late open projection cannot revive a completed turn");
         let verified = snapshot.backend.unwrap().0;
-        let reuse = AppServerInstance {
-            started_at: a + 1,
-            ..verified
-        };
-        assert!(
-            !verified.same_process(reuse),
-            "same-second PID reuse has a different creation time"
-        );
-        let in_use = select_app_server(
-            &table,
-            desktop,
-            Some(verified),
-            |_| Ok(true),
-            |_| Ok(Some((a + 1, None))),
-        )
-        .unwrap()
-        .0;
-        assert_eq!(in_use, reuse);
+        let reuse = AppServerInstance { started_at:a+1, ..verified };
+        assert!(!verified.same_process(reuse),"same-second PID reuse has a different creation time");
+        let in_use = select_app_server(&table,desktop,Some(verified),|_|Ok(true), |_|Ok(Some((a+1,None)))).unwrap().0;
+        assert_eq!(in_use,reuse);
         table.remove(&9540);
-        table.insert(51868, (12804, "codex.exe".into()));
-        step(&mut snapshot, &table, &[], false);
-        assert_eq!(
-            snapshot.backend.unwrap().0.pid,
-            51868,
-            "a real exited backend permits a new trusted server"
-        );
-        assert!(
-            working(&snapshot).is_empty(),
-            "a verified replacement retires older work"
-        );
+        table.insert(51868,(12804,"codex.exe".into()));
+        step(&mut snapshot,&table,&[],false);
+        assert_eq!(snapshot.backend.unwrap().0.pid,51868,"a real exited backend permits a new trusted server");
+        assert!(working(&snapshot).is_empty(),"a verified replacement retires older work");
 
         table.remove(&51868);
-        table.insert(9540, (12804, "codex.exe".into()));
+        table.insert(9540,(12804,"codex.exe".into()));
         history.execute_batch("UPDATE thread_turns SET status='completed',completed_at=1796529800 WHERE turn_id='turn-a';
             INSERT INTO thread_turns VALUES('18640','turn-c',1,'completed',1796529748,1796529800,52000,NULL);").unwrap();
         let check_log = home.join("check.jsonl");
         const CHECK: &str = "01a2498d-d974-7ae0-8737-300f978945be";
-        catalog
-            .execute(
-                "UPDATE threads SET rollout_path=?1 WHERE id='47d33'",
-                [check_log.to_str().unwrap()],
-            )
-            .unwrap();
+        catalog.execute("UPDATE threads SET rollout_path=?1 WHERE id='47d33'",[check_log.to_str().unwrap()]).unwrap();
         let mut waiting = scan_catalog_at(home).unwrap();
         let pending_catalog = waiting.chats.clone();
-        waiting.backend = Some((legacy, legacy.start_second_ms()));
+        waiting.backend = Some((legacy,legacy.start_second_ms()));
         let opening = format!(
             "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"47d33\"}}}}\n{{\"timestamp\":\"2026-12-06T04:12:42.794Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"{CHECK}\",\"started_at\":1796530362}}}}\n"
         );
-        fs::write(&check_log, &opening).unwrap();
+        fs::write(&check_log,&opening).unwrap();
         history.execute("INSERT INTO thread_turns VALUES('47d33',?1,2,'inProgress',1796530362,NULL,NULL,'new')",[CHECK]).unwrap();
-        backend_trace::Observation::capture(
-            "refresh",
-            waiting.backend,
-            |_| Err(ProbeFailure::at("backend_older_than_bound")),
-            || None,
-        )
-        .apply(&mut waiting);
-        let opened =
-            refresh_activities_at_clock(&mut waiting, &ids, &ids, true, home, None, || {
-                1796530365000
-            })
-            .unwrap();
+        backend_trace::Observation::capture("refresh",waiting.backend,|_|Err(ProbeFailure::at("backend_older_than_bound")),||None).apply(&mut waiting);
+        let opened = refresh_activities_at_clock(&mut waiting,&ids,&ids,true,home,None,||1796530365000).unwrap();
         assert!(working(&waiting).is_empty() && waiting.unverified_runs.contains("47d33"));
         assert!(opened.backend_recovery_pending);
         let mut was_already_done = waiting.clone();
         let last_progress=format!("{{\"timestamp\":\"2026-12-06T04:20:42.485Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"item_completed\",\"turn_id\":\"{CHECK}\",\"item\":{{\"type\":\"Reasoning\",\"id\":\"replay-progress\"}}}}}}\n");
         // This progress already exists when the backend becomes available again.
-        fs::write(&check_log, format!("{opening}{last_progress}")).unwrap();
+        fs::write(&check_log,format!("{opening}{last_progress}")).unwrap();
         replay_clock.set(1796530846000);
-        let recovered = step(&mut waiting, &table, &[], false);
+        let recovered = step(&mut waiting,&table,&[],false);
         assert!(!recovered.backend_recovery_pending);
-        assert_eq!(
-            working(&waiting),
-            HashMap::from([("47d33".into(), 1796530362000)])
-        );
+        assert_eq!(working(&waiting),HashMap::from([("47d33".into(),1796530362000)]));
         let start = fs::read_to_string(&check_log).unwrap();
         fs::write(&check_log,format!("{start}{{\"timestamp\":\"2026-12-06T04:21:41.866Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"{CHECK}\",\"started_at\":1796530362,\"completed_at\":1796530901,\"duration_ms\":539073}}}}\n")).unwrap();
         history.execute("UPDATE thread_turns SET status='completed',completed_at=1796530901,duration_ms=539073 WHERE turn_id=?1",[CHECK]).unwrap();
         replay_clock.set(1796530901000);
-        let done = step(&mut waiting, &table, &ids, true);
+        let done = step(&mut waiting,&table,&ids,true);
         assert!(working(&waiting).is_empty());
-        step(&mut was_already_done, &table, &[], false);
+        step(&mut was_already_done,&table,&[],false);
         assert!(working(&was_already_done).is_empty());
-        assert_eq!(
-            was_already_done
-                .chats
-                .iter()
-                .find(|chat| chat.id == "47d33")
-                .unwrap()
-                .execution_status
-                .as_deref(),
-            Some("completed")
-        );
+        assert_eq!(was_already_done.chats.iter().find(|chat|chat.id=="47d33").unwrap().execution_status.as_deref(),Some("completed"));
         history.execute("UPDATE thread_turns SET status='inProgress',completed_at=NULL,duration_ms=NULL WHERE turn_id=?1",[CHECK]).unwrap();
-        fs::write(&check_log, &start).unwrap();
-        step(&mut was_already_done, &table, &ids, true);
-        assert!(
-            working(&was_already_done).is_empty(),
-            "a stale reopen cannot undo a terminal turn already read during recovery"
-        );
+        fs::write(&check_log,&start).unwrap();
+        step(&mut was_already_done,&table,&ids,true);
+        assert!(working(&was_already_done).is_empty(),"a stale reopen cannot undo a terminal turn already read during recovery");
         if let Some(path) = env::var_os("PANE_BACKEND_REPLAY") {
             fs::write(path,serde_json::to_vec(&serde_json::json!({
                 "projects":snapshot.projects,"catalog":initial_rows.iter().map(Arc::as_ref).collect::<Vec<_>>(),"frames":frames,
@@ -2567,176 +2114,79 @@ mod tests {
         let home = dir.path();
         let catalog = Connection::open(home.join("state_5.sqlite")).unwrap();
         catalog.execute_batch("CREATE TABLE threads(id TEXT,title TEXT,name TEXT,created_at INTEGER,updated_at INTEGER,archived INTEGER,rollout_path TEXT,project_id TEXT,thread_source TEXT,source TEXT); INSERT INTO threads VALUES('front','Front',NULL,1,2,0,'','', 'agent_created_thread','vscode'),('back','Back',NULL,1,2,0,'','', 'agent_created_thread','vscode'),('stale','Stale',NULL,1,2,0,'','', 'agent_created_thread','vscode');").unwrap();
-        let log = home.join("front.jsonl");
-        catalog
-            .execute(
-                "UPDATE threads SET rollout_path=?1 WHERE id='front'",
-                [log.to_str().unwrap()],
-            )
-            .unwrap();
+        let log=home.join("front.jsonl");
+        catalog.execute("UPDATE threads SET rollout_path=?1 WHERE id='front'",[log.to_str().unwrap()]).unwrap();
         let opening=concat!(
             "{\"timestamp\":\"2026-11-30T12:33:31Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"front\"}}\n",
             "{\"timestamp\":\"2026-11-30T12:33:32Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"new\",\"started_at\":1796042012}}\n"
         );
-        fs::write(&log, opening).unwrap();
+        fs::write(&log,opening).unwrap();
         fs::write(home.join(".codex-global-state.json"), "{}").unwrap();
         let db = Connection::open(home.join("thread_history_1.sqlite")).unwrap();
         db.execute_batch("CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,status TEXT,started_at INTEGER,completed_at INTEGER,duration_ms INTEGER,first_user_item_id TEXT); CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_type TEXT,created_at_ms INTEGER);
             INSERT INTO thread_turns VALUES('front','old',1,'interrupted',1796041978,1796042011,NULL,NULL),('front','new',29,'inProgress',1796042012,NULL,NULL,NULL),('back','run',1,'inProgress',1796041966,NULL,NULL,NULL),('stale','old',1,'inProgress',1796040000,NULL,NULL,NULL);").unwrap();
         let mut snapshot = scan_catalog_at(home).unwrap();
         use crate::desktop_logs::{AppServerProbe, DesktopInstance};
-        let desktop = DesktopInstance {
-            pid: 10,
-            started_ms: 1796040900000,
-        };
-        let server = AppServerInstance {
-            pid: 40,
-            started_at: 1796041000,
-            desktop: Some(desktop),
-        };
-        let probe = |instance| AppServerProbe {
-            instance,
-            exited_desktop: None,
-        };
+        let desktop = DesktopInstance { pid: 10, started_ms: 1796040900000 };
+        let server = AppServerInstance { pid: 40, started_at: 1796041000, desktop: Some(desktop) };
+        let probe = |instance| AppServerProbe { instance, exited_desktop: None };
         let cutoff = observe_backend(&mut snapshot, Some(probe(server)));
         let boot = refresh_activities_at(&mut snapshot, &[], &[], true, home, cutoff).unwrap();
-        let active = boot.chats.iter().filter(|c| c.working).collect::<Vec<_>>();
+        let active = boot.chats.iter().filter(|c|c.working).collect::<Vec<_>>();
         assert_eq!(active.len(), 2);
-        assert!(active
-            .iter()
-            .all(|chat| chat.last_user_message_at == 0 && chat.last_input_at == 0));
-        assert!(active
-            .iter()
-            .any(|chat| chat.id == "front" && chat.turn_id.as_deref() == Some("new")));
+        assert!(active.iter().all(|chat|chat.last_user_message_at == 0 && chat.last_input_at == 0));
+        assert!(active.iter().any(|chat|chat.id == "front" && chat.turn_id.as_deref() == Some("new")));
         let ids = ["front".into(), "back".into(), "stale".into()];
-        let confirmed: HashMap<_, _> = active
-            .iter()
-            .map(|chat| (chat.id.clone(), chat.execution_started_at))
-            .collect();
-        let older_server = AppServerInstance {
-            pid: 41,
-            started_at: server.started_at - 1,
-            ..server
-        };
-        let other_desktop = DesktopInstance {
-            pid: 30,
-            started_ms: 1796041800000,
-        };
-        let other_server = AppServerInstance {
-            pid: 61,
-            started_at: 1796041900,
-            desktop: Some(other_desktop),
-        };
-        for candidate in [
-            None,
-            None,
-            Some(older_server),
-            Some(other_server),
-            Some(server),
-        ] {
+        let confirmed: HashMap<_, _> = active.iter().map(|chat| (chat.id.clone(), chat.execution_started_at)).collect();
+        let older_server = AppServerInstance { pid: 41, started_at: server.started_at - 1, ..server };
+        let other_desktop = DesktopInstance { pid: 30, started_ms: 1796041800000 };
+        let other_server = AppServerInstance { pid: 61, started_at: 1796041900, desktop: Some(other_desktop) };
+        for candidate in [None, None, Some(older_server), Some(other_server), Some(server)] {
             let boundary = observe_backend(&mut snapshot, candidate.map(probe));
-            assert_eq!(
-                boundary,
-                candidate.filter(|seen| *seen == server).and(cutoff)
-            );
+            assert_eq!(boundary, candidate.filter(|seen| *seen==server).and(cutoff));
             assert_eq!(snapshot.backend.unwrap().0, server);
-            let missed =
-                refresh_activities_at(&mut snapshot, &ids, &ids, true, home, boundary).unwrap();
-            let working: HashMap<_, _> = missed
-                .chats
-                .iter()
-                .filter(|chat| chat.working)
-                .map(|chat| (chat.id.clone(), chat.execution_started_at))
-                .collect();
+            let missed = refresh_activities_at(&mut snapshot, &ids, &ids, true, home, boundary).unwrap();
+            let working: HashMap<_, _> = missed.chats.iter().filter(|chat|chat.working).map(|chat|(chat.id.clone(),chat.execution_started_at)).collect();
             assert_eq!(working, confirmed, "a missing backend probe must keep only the confirmed runs and their original clocks");
         }
         db.execute_batch("UPDATE thread_turns SET completed_at=1796042300 WHERE thread_id='front' AND turn_id='old'; UPDATE thread_turns SET status='completed', completed_at=1796042382 WHERE thread_id='back';").unwrap();
         let done = refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
-        assert_eq!(
-            done.chats.len(),
-            1,
-            "the old front turn changed after the newer one but is still not the latest"
-        );
-        assert_eq!(done.chats[0].execution_status.as_deref(), Some("completed"));
+        assert_eq!(done.chats.len(),1,"the old front turn changed after the newer one but is still not the latest");
+        assert_eq!(done.chats[0].execution_status.as_deref(),Some("completed"));
         assert!(!done.chats[0].working);
-        assert!(snapshot
-            .chats
-            .iter()
-            .any(|c| c.id == "front" && c.execution_started_at == confirmed["front"] && c.working));
+        assert!(snapshot.chats.iter().any(|c|c.id=="front" && c.execution_started_at==confirmed["front"] && c.working));
         db.execute_batch("UPDATE thread_turns SET status='inProgress', completed_at=NULL WHERE thread_id='back';").unwrap();
         let stale = refresh_activities_at(&mut snapshot, &[], &[], true, home, cutoff).unwrap();
-        assert_eq!(
-            stale.chats[0].execution_status.as_deref(),
-            Some("completed"),
-            "a stale open projection cannot revive a terminal turn"
-        );
+        assert_eq!(stale.chats[0].execution_status.as_deref(), Some("completed"), "a stale open projection cannot revive a terminal turn");
         db.execute_batch("UPDATE thread_turns SET status='completed', completed_at=1796042382 WHERE thread_id='back';").unwrap();
         let aborted_record="{\"timestamp\":\"2026-11-30T12:41:20Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"turn_id\":\"new\"}}\n";
-        fs::write(&log, format!("{opening}{aborted_record}")).unwrap();
-        let aborted =
-            refresh_activities_at(&mut snapshot, &["front".into()], &[], true, home, None).unwrap();
-        let front = aborted
-            .chats
-            .iter()
-            .find(|chat| chat.id == "front")
-            .unwrap();
-        assert_eq!(front.turn_id.as_deref(), Some("new"));
-        assert_eq!(front.execution_status.as_deref(), Some("interrupted"));
+        fs::write(&log,format!("{opening}{aborted_record}")).unwrap();
+        let aborted = refresh_activities_at(&mut snapshot, &["front".into()], &[], true, home, None).unwrap();
+        let front=aborted.chats.iter().find(|chat|chat.id=="front").unwrap();
+        assert_eq!(front.turn_id.as_deref(),Some("new"));
+        assert_eq!(front.execution_status.as_deref(),Some("interrupted"));
         assert!(!front.working);
 
         db.execute_batch("INSERT INTO thread_turns VALUES('front','restart-old',30,'inProgress',1796042500,NULL,NULL,NULL);").unwrap();
-        assert!(
-            refresh_activities_at(&mut snapshot, &[], &[], true, home, cutoff)
-                .unwrap()
-                .chats[0]
-                .working
-        );
+        assert!(refresh_activities_at(&mut snapshot, &[], &[], true, home, cutoff).unwrap().chats[0].working);
         // A hardware clock with second resolution can report two different processes in the same second.
-        let restarted = observe_backend(
-            &mut snapshot,
-            Some(probe(AppServerInstance {
-                pid: 42,
-                started_at: 1796042500,
-                ..server
-            })),
-        );
-        let retired =
-            refresh_activities_at(&mut snapshot, &[], &[], false, home, restarted).unwrap();
-        assert_eq!(
-            retired.chats.len(),
-            1,
-            "a known replacement revalidates previously active rows even without targeted IDs"
-        );
+        let restarted = observe_backend(&mut snapshot, Some(probe(AppServerInstance { pid: 42, started_at: 1796042500, ..server })));
+        let retired = refresh_activities_at(&mut snapshot, &[], &[], false, home, restarted).unwrap();
+        assert_eq!(retired.chats.len(), 1, "a known replacement revalidates previously active rows even without targeted IDs");
         assert!(!retired.chats[0].working);
         db.execute_batch("INSERT INTO thread_turns VALUES('front','restart-new',31,'inProgress',1796042501,NULL,NULL,NULL); UPDATE thread_turns SET status='failed', completed_at=1796042510 WHERE turn_id='restart-old';").unwrap();
         let new = refresh_activities_at(&mut snapshot, &[], &[], true, home, restarted).unwrap();
-        assert!(new.chats[0].working && new.chats[0].turn_id.as_deref() == Some("restart-new"));
+        assert!(new.chats[0].working && new.chats[0].turn_id.as_deref()==Some("restart-new"));
         db.execute_batch("UPDATE thread_turns SET status='failed', completed_at=1796042520 WHERE turn_id='restart-new';").unwrap();
         let failed = refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
-        assert!(
-            !failed.chats[0].working
-                && failed.chats[0].execution_status.as_deref() == Some("failed")
-        );
+        assert!(!failed.chats[0].working && failed.chats[0].execution_status.as_deref()==Some("failed"));
 
         db.execute_batch("INSERT INTO thread_turns VALUES('stale','opened-during-gap',2,'inProgress',1796042530,NULL,NULL,NULL);").unwrap();
         let missed = refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
-        assert!(
-            !missed
-                .chats
-                .iter()
-                .find(|chat| chat.id == "stale")
-                .unwrap()
-                .working
-        );
+        assert!(!missed.chats.iter().find(|chat| chat.id=="stale").unwrap().working);
         assert!(snapshot.unverified_runs.contains("stale"));
-        let verified =
-            refresh_activities_at(&mut snapshot, &["front".into()], &[], true, home, restarted)
-                .unwrap();
-        let late = verified
-            .chats
-            .iter()
-            .find(|chat| chat.id == "stale")
-            .unwrap();
+        let verified = refresh_activities_at(&mut snapshot, &["front".into()], &[], true, home, restarted).unwrap();
+        let late = verified.chats.iter().find(|chat| chat.id=="stale").unwrap();
         assert!(late.working);
         assert_eq!(late.execution_started_at, Some(1796042530000));
         assert!(snapshot.unverified_runs.is_empty());
@@ -2748,27 +2198,15 @@ mod tests {
         refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
         assert!(!snapshot.unverified_runs.contains("back"));
 
-        let switched = observe_backend(
-            &mut snapshot,
-            Some(AppServerProbe {
-                instance: other_server,
-                exited_desktop: Some(desktop),
-            }),
-        );
+        let switched = observe_backend(&mut snapshot, Some(AppServerProbe {
+            instance: other_server, exited_desktop: Some(desktop),
+        }));
         assert_eq!(snapshot.backend.unwrap().0, other_server);
-        let retired =
-            refresh_activities_at(&mut snapshot, &[], &[], false, home, switched).unwrap();
-        assert!(
-            !retired
-                .chats
-                .iter()
-                .find(|chat| chat.id == "stale")
-                .unwrap()
-                .working
-        );
-        let mut cold = scan_catalog_at(home).unwrap();
-        let unknown = refresh_activities_at(&mut cold, &ids, &ids, true, home, None).unwrap();
-        assert!(unknown.chats.iter().all(|chat| !chat.working));
+        let retired = refresh_activities_at(&mut snapshot, &[], &[], false, home, switched).unwrap();
+        assert!(!retired.chats.iter().find(|chat| chat.id=="stale").unwrap().working);
+        let mut cold=scan_catalog_at(home).unwrap();
+        let unknown=refresh_activities_at(&mut cold, &ids, &ids, true, home, None).unwrap();
+        assert!(unknown.chats.iter().all(|chat|!chat.working));
     }
 
     #[test]
@@ -2776,32 +2214,14 @@ mod tests {
     fn live_delegated_turns_and_startup_cost() {
         use std::io::{BufRead, Write};
         let home = codex_home().unwrap();
-        let db = Connection::open_with_flags(
-            home.join("state_5.sqlite"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let db = Connection::open_with_flags(home.join("state_5.sqlite"),OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let boundary = diagnostics::timestamp("2026-11-30T12:36:00Z").unwrap();
         let cutoff = Some(1796041000);
         for (id, expected, earlier) in [
-            (
-                "01a22c71-aeb8-7151-a158-8de95dcd442c",
-                "01a22c72-3669-77c2-817c-a6712d282302",
-                true,
-            ),
-            (
-                "01a22c71-813c-7cb1-8928-79852676a17b",
-                "01a22c71-83a1-74b2-99e5-92fcace3aa96",
-                false,
-            ),
+            ("01a22c71-aeb8-7151-a158-8de95dcd442c","01a22c72-3669-77c2-817c-a6712d282302",true),
+            ("01a22c71-813c-7cb1-8928-79852676a17b","01a22c71-83a1-74b2-99e5-92fcace3aa96",false),
         ] {
-            let path: String = db
-                .query_row(
-                    "SELECT rollout_path FROM threads WHERE id=?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let path:String = db.query_row("SELECT rollout_path FROM threads WHERE id=?1", [id], |row|row.get(0)).unwrap();
             let dir = tempdir().unwrap();
             let cold_path = dir.path().join("cold.jsonl");
             let incremental_path = dir.path().join("incremental.jsonl");
@@ -2809,122 +2229,46 @@ mod tests {
             let mut incremental = fs::File::create(&incremental_path).unwrap();
             let mut after_seed = Vec::new();
             let mut terminal = None;
-            for line in std::io::BufReader::new(
-                crate::rollout_log::open(Path::new(&path))
-                    .unwrap()
-                    .reader_at(0)
-                    .unwrap(),
-            )
-            .lines()
-            {
+            for line in std::io::BufReader::new(crate::rollout_log::open(Path::new(&path)).unwrap().reader_at(0).unwrap()).lines() {
                 let line = line.unwrap();
-                if ![
-                    "session_meta",
-                    "task_started",
-                    "task_complete",
-                    "turn_aborted",
-                    "user_message",
-                ]
-                .iter()
-                .any(|kind| line.contains(kind))
-                {
-                    continue;
-                }
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
+                if !["session_meta","task_started","task_complete","turn_aborted","user_message"].iter().any(|kind|line.contains(kind)) {continue;}
+                let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue; };
                 let kind = event["payload"]["type"].as_str().unwrap_or_default();
-                if event["type"] != "session_meta"
-                    && (event["type"] != "event_msg"
-                        || !matches!(
-                            kind,
-                            "task_started" | "task_complete" | "turn_aborted" | "user_message"
-                        ))
-                {
+                if event["type"] != "session_meta" && (event["type"] != "event_msg" || !matches!(kind,"task_started"|"task_complete"|"turn_aborted"|"user_message")) {continue;}
+                if event["timestamp"].as_str().and_then(diagnostics::timestamp).is_some_and(|at|at>boundary) {
+                    if matches!(kind,"task_complete"|"turn_aborted") && event["payload"]["turn_id"] == expected {terminal=Some(line);break;}
                     continue;
                 }
-                if event["timestamp"]
-                    .as_str()
-                    .and_then(diagnostics::timestamp)
-                    .is_some_and(|at| at > boundary)
-                {
-                    if matches!(kind, "task_complete" | "turn_aborted")
-                        && event["payload"]["turn_id"] == expected
-                    {
-                        terminal = Some(line);
-                        break;
-                    }
-                    continue;
-                }
-                writeln!(cold, "{line}").unwrap();
-                if event["payload"]["turn_id"] == expected {
-                    after_seed.push(line);
-                } else {
-                    writeln!(incremental, "{line}").unwrap();
-                }
+                writeln!(cold,"{line}").unwrap();
+                if event["payload"]["turn_id"] == expected {after_seed.push(line);} else {writeln!(incremental,"{line}").unwrap();}
             }
-            let boot = read_rollout_snapshot(&cold_path, cutoff, id)
-                .unwrap()
-                .unwrap();
+            let boot = read_rollout_snapshot(&cold_path,cutoff,id).unwrap().unwrap();
             assert!(boot.working && boot.last_user_message_at == 0);
-            assert_eq!(boot.turn_id.as_deref(), Some(expected));
-            assert_eq!(
-                read_rollout_snapshot(&incremental_path, cutoff, id)
-                    .unwrap()
-                    .is_some(),
-                earlier
-            );
-            for line in after_seed {
-                writeln!(incremental, "{line}").unwrap();
-            }
-            let active = read_rollout_snapshot(&incremental_path, cutoff, id)
-                .unwrap()
-                .unwrap();
+            assert_eq!(boot.turn_id.as_deref(),Some(expected));
+            assert_eq!(read_rollout_snapshot(&incremental_path,cutoff,id).unwrap().is_some(),earlier);
+            for line in after_seed {writeln!(incremental,"{line}").unwrap();}
+            let active = read_rollout_snapshot(&incremental_path,cutoff,id).unwrap().unwrap();
             assert!(active.working && active.last_user_message_at == 0);
-            assert_eq!(active.turn_id.as_deref(), Some(expected));
+            assert_eq!(active.turn_id.as_deref(),Some(expected));
             let captured = terminal.is_some();
             let terminal = terminal.unwrap_or_else(||serde_json::json!({"type":"event_msg","timestamp":"2026-11-30T12:40:00Z","payload":{"type":"turn_aborted","turn_id":expected,"completed_at":1796042400}}).to_string());
-            writeln!(incremental, "{terminal}").unwrap();
-            let done = read_rollout_snapshot(&incremental_path, cutoff, id)
-                .unwrap()
-                .unwrap();
-            assert_eq!(done.turn_id.as_deref(), Some(expected));
+            writeln!(incremental,"{terminal}").unwrap();
+            let done = read_rollout_snapshot(&incremental_path,cutoff,id).unwrap().unwrap();
+            assert_eq!(done.turn_id.as_deref(),Some(expected));
             assert!(!done.working);
-            println!(
-                "{id}: startup + append {expected}, ending {:?}, captured={captured}",
-                done.execution_status
-            );
+            println!("{id}: startup + append {expected}, ending {:?}, captured={captured}",done.execution_status);
         }
-        let now =
-            time::OffsetDateTime::now_utc().to_offset(time::UtcOffset::from_hms(8, 0, 0).unwrap());
-        let cutoff = (now
-            .date()
-            .midnight()
-            .assume_offset(now.offset())
-            .unix_timestamp()
-            - 2 * 86400)
-            * 1000;
+        let now = time::OffsetDateTime::now_utc().to_offset(time::UtcOffset::from_hms(8,0,0).unwrap());
+        let cutoff = (now.date().midnight().assume_offset(now.offset()).unix_timestamp()-2*86400)*1000;
         let start = std::time::Instant::now();
-        let mut snapshot = scan_catalog(None).unwrap();
+        let mut snapshot=scan_catalog(None).unwrap();
         let catalog = start.elapsed();
         let start = std::time::Instant::now();
-        refresh_activities(&mut snapshot, &[], &[], true).unwrap();
+        refresh_activities(&mut snapshot,&[],&[],true).unwrap();
         let activity = start.elapsed();
         let start = std::time::Instant::now();
-        let dynamic = snapshot
-            .chats
-            .iter()
-            .filter(|chat| !chat.archived && chat.last_activity_at >= cutoff)
-            .collect::<Vec<_>>();
-        let marked = dynamic
-            .iter()
-            .filter(|chat| {
-                matches!(
-                    read_chat_service_tier(chat).as_deref(),
-                    Some("priority" | "fast" | "ultrafast")
-                )
-            })
-            .count();
+        let dynamic = snapshot.chats.iter().filter(|chat|!chat.archived && chat.last_activity_at>=cutoff).collect::<Vec<_>>();
+        let marked = dynamic.iter().filter(|chat|matches!(read_chat_service_tier(chat).as_deref(),Some("priority"|"fast"|"ultrafast"))).count();
         println!("native read-only: catalog {} chats {:?}; startup activity {:?}; dynamic 3D tier {} chats {:?}, {marked} marks",snapshot.chats.len(),catalog,activity,dynamic.len(),start.elapsed());
     }
 
@@ -3052,29 +2396,18 @@ mod tests {
     fn live_post_update_catalog_sample() {
         let id = std::env::var("CODEX_PANE_CHECK_SAMPLE_THREAD").unwrap();
         let home = codex_home().unwrap();
-        let db = Connection::open_with_flags(
-            home.join("state_5.sqlite"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
+        let db = Connection::open_with_flags(home.join("state_5.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let (rollout_path, archived): (String, bool) = db
-            .query_row(
-                "SELECT rollout_path, archived FROM threads WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row("SELECT rollout_path, archived FROM threads WHERE id = ?1", [&id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .unwrap();
         let mut snapshot = scan_catalog(None).unwrap();
-        let chat = snapshot
-            .chats
-            .iter()
-            .find(|chat| chat.id == id)
-            .expect("real sample missing from Pane catalog");
+        let chat = snapshot.chats.iter().find(|chat| chat.id == id).expect("real sample missing from Pane catalog");
         assert_eq!(chat.rollout_path, PathBuf::from(rollout_path));
         assert_eq!(chat.archived, archived);
         assert!(!chat.title.trim().is_empty());
-        refresh_activities(&mut snapshot, &[id], &[], true)
-            .expect("could not refresh real history and activity");
+        refresh_activities(&mut snapshot, &[id], &[], true).expect("could not refresh real history and activity");
     }
 
     #[test]
@@ -3123,75 +2456,28 @@ mod tests {
 
     #[test]
     fn incoming_receipt_refreshes_only_activity_date_without_starting_a_turn() {
-        let dir = tempdir().unwrap();
-        let home = dir.path();
-        let db = Connection::open(home.join("state_5.sqlite")).unwrap();
+        let dir=tempdir().unwrap();let home=dir.path();
+        let db=Connection::open(home.join("state_5.sqlite")).unwrap();
         db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT,name TEXT,created_at INTEGER,updated_at INTEGER,archived INTEGER,rollout_path TEXT,source TEXT,thread_source TEXT,cwd TEXT,project_id TEXT);
         INSERT INTO threads VALUES('receiver','receiver',NULL,1,999999,0,'','vscode','user','',NULL);
         INSERT INTO threads VALUES('sender','sender',NULL,1,999999,0,'','vscode','user','',NULL);").unwrap();
         db.execute_batch("INSERT INTO threads VALUES('unknown','unknown',NULL,1,999999,0,'','vscode','user','',NULL);").unwrap();
-        let history = Connection::open(home.join("thread_history_1.sqlite")).unwrap();
+        let history=Connection::open(home.join("thread_history_1.sqlite")).unwrap();
         history.execute_batch("CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,status TEXT,started_at INTEGER,completed_at INTEGER,duration_ms INTEGER,first_user_item_id TEXT);
         CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_id TEXT,item_type TEXT,rollout_ordinal INTEGER,updated_at_ordinal INTEGER,created_at_ms INTEGER,completed_at_ms INTEGER,item_json TEXT);
         CREATE TABLE thread_history_projection_state(thread_id TEXT,next_rollout_ordinal INTEGER);
         INSERT INTO thread_history_projection_state VALUES('sender',2);").unwrap();
-        let receipt = serde_json::json!({"server":"codex_app","tool":"send_message_to_thread","status":"completed","arguments":{"threadId":"receiver"},"result":{"content":[{"text":"{\"threadId\":\"receiver\"}"}]}});
+        let receipt=serde_json::json!({"server":"codex_app","tool":"send_message_to_thread","status":"completed","arguments":{"threadId":"receiver"},"result":{"content":[{"text":"{\"threadId\":\"receiver\"}"}]}});
         history.execute("INSERT INTO thread_items VALUES('sender','turn','call','mcpToolCall',1,1,200,400,?1)",[receipt.to_string()]).unwrap();
-        let cold = scan_path(&home.join("state_5.sqlite"), home).unwrap();
-        assert_eq!(
-            cold.chats
-                .iter()
-                .find(|c| c.id == "receiver")
-                .unwrap()
-                .last_input_at,
-            400,
-            "cold history scan recognizes receipt-only input without a turn"
-        );
-        let mut snapshot = scan_catalog_at(home).unwrap();
-        assert!(snapshot
-            .chats
-            .iter()
-            .all(|c| c.last_activity_at == 0 && c.last_input_at == 0));
-        snapshot.history_loaded = true;
-        let update = refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
-        let receiver = update.chats.iter().find(|c| c.id == "receiver").unwrap();
-        assert_eq!(receiver.last_activity_at, 400);
-        assert_eq!(receiver.last_input_at, 400);
-        assert_eq!(receiver.last_user_message_at, 0);
-        assert!(!receiver.working);
-        assert!(receiver.turn_id.is_none());
-        assert!(
-            refresh_activities_at(&mut snapshot, &[], &[], true, home, None)
-                .unwrap()
-                .chats
-                .is_empty(),
-            "repeated synchronization cannot advance the date"
-        );
-        Arc::make_mut(
-            snapshot
-                .chats
-                .iter_mut()
-                .find(|c| c.id == "receiver")
-                .unwrap(),
-        )
-        .last_activity_at = 900;
+        let cold=scan_path(&home.join("state_5.sqlite"),home).unwrap();assert_eq!(cold.chats.iter().find(|c|c.id=="receiver").unwrap().last_input_at,400,"cold history scan recognizes receipt-only input without a turn");
+        let mut snapshot=scan_catalog_at(home).unwrap();assert!(snapshot.chats.iter().all(|c|c.last_activity_at==0&&c.last_input_at==0));snapshot.history_loaded=true;
+        let update=refresh_activities_at(&mut snapshot,&[],&[],true,home,None).unwrap();
+        let receiver=update.chats.iter().find(|c|c.id=="receiver").unwrap();assert_eq!(receiver.last_activity_at,400);assert_eq!(receiver.last_input_at,400);assert_eq!(receiver.last_user_message_at,0);assert!(!receiver.working);assert!(receiver.turn_id.is_none());
+        assert!(refresh_activities_at(&mut snapshot,&[],&[],true,home,None).unwrap().chats.is_empty(),"repeated synchronization cannot advance the date");
+        Arc::make_mut(snapshot.chats.iter_mut().find(|c|c.id=="receiver").unwrap()).last_activity_at=900;
         history.execute_batch("UPDATE thread_items SET completed_at_ms=501,updated_at_ordinal=2 WHERE item_id='call';UPDATE thread_history_projection_state SET next_rollout_ordinal=3 WHERE thread_id='sender';").unwrap();
-        let incoming = refresh_activities_at(&mut snapshot, &[], &[], true, home, None).unwrap();
-        let receiver = incoming.chats.iter().find(|c| c.id == "receiver").unwrap();
-        assert_eq!(receiver.last_input_at, 501);
-        assert_eq!(
-            receiver.last_activity_at, 900,
-            "receipt can reorder input without changing a newer activity date"
-        );
-        assert_eq!(receiver.last_user_message_at, 0);
-        assert!(receiver.turn_id.is_none());
-        let unknown =
-            refresh_activities_at(&mut snapshot, &["unknown".into()], &[], false, home, None)
-                .unwrap();
-        assert_eq!(
-            unknown.chats[0].last_activity_at, 0,
-            "requested refresh cannot promote a catalog update timestamp to activity"
-        );
+        let incoming=refresh_activities_at(&mut snapshot,&[],&[],true,home,None).unwrap();let receiver=incoming.chats.iter().find(|c|c.id=="receiver").unwrap();assert_eq!(receiver.last_input_at,501);assert_eq!(receiver.last_activity_at,900,"receipt can reorder input without changing a newer activity date");assert_eq!(receiver.last_user_message_at,0);assert!(receiver.turn_id.is_none());
+        let unknown=refresh_activities_at(&mut snapshot,&["unknown".into()],&[],false,home,None).unwrap();assert_eq!(unknown.chats[0].last_activity_at,0,"requested refresh cannot promote a catalog update timestamp to activity");
     }
 
     #[test]
@@ -3234,10 +2520,7 @@ mod tests {
             "cold catalog must not open any rollout"
         );
         assert!(!cold.history_loaded);
-        assert!(
-            cold.chats.iter().all(|c| c.last_user_message_at == 0),
-            "catalog update timestamps are not user-send evidence"
-        );
+        assert!(cold.chats.iter().all(|c| c.last_user_message_at==0), "catalog update timestamps are not user-send evidence");
         assert!(cold.chats.iter().all(|c| !c.activity_synced));
         assert_eq!(
             cold.chats.iter().find(|c| c.id == "t1").unwrap().title,
@@ -3323,14 +2606,12 @@ mod tests {
             .all(|chat| chat.codex_unread.is_none()));
 
         let mut previous = snapshot;
-        Arc::make_mut(
-            previous
-                .chats
-                .iter_mut()
-                .find(|chat| chat.id == "t1")
-                .unwrap(),
-        )
-        .working = true;
+        Arc::make_mut(previous
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == "t1")
+            .unwrap())
+            .working = true;
         let connection = Connection::open(&database).unwrap();
         connection
             .execute(
@@ -3471,13 +2752,11 @@ mod tests {
             Some("failed"),
             "status ticks use cached history without querying the database"
         );
-        let chat = Arc::make_mut(
-            snapshot
-                .chats
-                .iter_mut()
-                .find(|chat| chat.id == "late")
-                .unwrap(),
-        );
+        let chat = Arc::make_mut(snapshot
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == "late")
+            .unwrap());
         chat.working = true;
         chat.execution_started_at = Some(100000);
         chat.rollout_path = home.join("missing.jsonl");
@@ -3491,14 +2770,12 @@ mod tests {
         let path = home.join("rollout-late_fragment.jsonl");
         fs::write(&path, "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"fragment-turn\",\"started_at\":30,\"completed_at\":40,\"duration_ms\":10000}}\n").unwrap();
         crate::rollout_log::compress_fixture(&path);
-        Arc::make_mut(
-            snapshot
-                .chats
-                .iter_mut()
-                .find(|chat| chat.id == "late")
-                .unwrap(),
-        )
-        .rollout_path = path.clone();
+        Arc::make_mut(snapshot
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == "late")
+            .unwrap())
+            .rollout_path = path.clone();
         let changed =
             refresh_activities_at(&mut snapshot, &[], &[], true, home, Some(100)).unwrap();
         assert_eq!(changed.chats.len(), 1);
@@ -3521,14 +2798,12 @@ mod tests {
                 .execution_ms,
             Some(30000)
         );
-        Arc::make_mut(
-            snapshot
-                .chats
-                .iter_mut()
-                .find(|chat| chat.id == "late")
-                .unwrap(),
-        )
-        .rollout_path = home.join("rollout-late_unprojected.jsonl");
+        Arc::make_mut(snapshot
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == "late")
+            .unwrap())
+            .rollout_path = home.join("rollout-late_unprojected.jsonl");
         history.execute_batch("UPDATE thread_turns SET status='completed',error_json=NULL,completed_at=95,duration_ms=85000 WHERE thread_id='late';").unwrap();
         let changed =
             refresh_activities_at(&mut snapshot, &[], &[], true, home, Some(100)).unwrap();
@@ -3611,24 +2886,15 @@ mod tests {
         let activity = read_thread_activity(&database, Some(100)).unwrap();
         assert!(activity["active"].working);
         assert_eq!(activity["active"].last_user_message_at, 121000);
-        assert_eq!(
-            activity["legacy"].last_user_message_at, 0,
-            "completion, assistant output and start time are not user messages"
-        );
+        assert_eq!(activity["legacy"].last_user_message_at, 0, "completion, assistant output and start time are not user messages");
         assert_eq!(activity["idle"].execution_ms, Some(3456));
         assert!(!activity["stale"].working);
         assert_eq!(activity["stale"].execution_status, None);
         assert_eq!(activity["stopped"].execution_ms, None);
         assert_eq!(activity["legacy"].turn_id.as_deref(), Some("latest"));
-        assert_eq!(
-            activity["legacy"].execution_status.as_deref(),
-            Some("completed")
-        );
+        assert_eq!(activity["legacy"].execution_status.as_deref(), Some("completed"));
         assert_eq!(activity["legacy"].activity_at, 1784005403000);
-        assert_eq!(
-            activity["legacy-stopped"].execution_status.as_deref(),
-            Some("interrupted")
-        );
+        assert_eq!(activity["legacy-stopped"].execution_status.as_deref(), Some("interrupted"));
         for id in ["legacy", "legacy-stopped", "legacy-running"] {
             assert!(!activity[id].working);
             assert_eq!(activity[id].execution_started_at, None);
@@ -3640,15 +2906,7 @@ mod tests {
         assert_eq!(summaries["legacy"].2, None);
         assert_eq!(summaries["legacy-stopped"].1, "interrupted");
         let connection = Connection::open(&database).unwrap();
-        for id in [
-            "active",
-            "idle",
-            "stale",
-            "stopped",
-            "legacy",
-            "legacy-stopped",
-            "legacy-running",
-        ] {
+        for id in ["active", "idle", "stale", "stopped", "legacy", "legacy-stopped", "legacy-running"] {
             let targeted =
                 read_thread_activity_for(&connection, id, Path::new(""), Some(100), false)
                     .unwrap()
@@ -3662,14 +2920,8 @@ mod tests {
             );
         }
         connection.execute_batch("UPDATE thread_turns SET status='interrupted' WHERE thread_id='legacy' AND turn_id='latest';").unwrap();
-        assert_eq!(
-            read_history_summaries(&database).unwrap()["legacy"].1,
-            "interrupted"
-        );
-        let changed =
-            read_thread_activity_for(&connection, "legacy", Path::new(""), Some(100), false)
-                .unwrap()
-                .unwrap();
+        assert_eq!(read_history_summaries(&database).unwrap()["legacy"].1, "interrupted");
+        let changed = read_thread_activity_for(&connection, "legacy", Path::new(""), Some(100), false).unwrap().unwrap();
         assert_eq!(changed.execution_status.as_deref(), Some("interrupted"));
         assert_eq!(changed.execution_ms, None);
         connection.execute_batch("INSERT INTO thread_turns VALUES('fragment', 'newest', 10, 'completed', 200, 240, 40000, 'u5');").unwrap();
@@ -3684,10 +2936,7 @@ mod tests {
         .unwrap();
         assert_eq!(newest.turn_id.as_deref(), Some("newest"));
         assert_eq!(newest.execution_ms, Some(40000));
-        assert_eq!(
-            newest.last_user_message_at, 131000,
-            "a new fragment retains the owning thread's actual user-send time, not its start time"
-        );
+        assert_eq!(newest.last_user_message_at, 131000, "a new fragment retains the owning thread's actual user-send time, not its start time");
     }
 
     #[test]
@@ -3758,32 +3007,19 @@ mod tests {
         connection.execute("INSERT INTO threads VALUES('legacy','legacy',NULL,1,2,0,?1,'vscode','user','',NULL)", [home.join("missing.jsonl").to_str().unwrap()]).unwrap();
         fs::write(home.join("missing.jsonl"), "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"legacy-turn\",\"completed_at\":1784005403,\"duration_ms\":18974}}\n").unwrap();
         history.execute_batch("INSERT INTO thread_turns VALUES('legacy','legacy-turn',1,'completed',NULL,1784005403,18974,'u2',NULL);").unwrap();
-        for mut snapshot in [
-            scan_path(&database, home).unwrap(),
-            scan_catalog_at(home).unwrap(),
-        ] {
+        for mut snapshot in [scan_path(&database, home).unwrap(), scan_catalog_at(home).unwrap()] {
             if !snapshot.history_loaded {
                 refresh_activities_at(&mut snapshot, &[], &[], true, home, Some(100)).unwrap();
             }
-            let chat = snapshot
-                .chats
-                .iter()
-                .find(|chat| chat.id == "legacy")
-                .unwrap();
+            let chat = snapshot.chats.iter().find(|chat| chat.id == "legacy").unwrap();
             assert_eq!(chat.execution_status.as_deref(), Some("completed"));
             assert_eq!(chat.execution_ms, None);
             assert_eq!(chat.execution_started_at, None);
         }
         let mut snapshot = scan_path(&database, home).unwrap();
-        history
-            .execute_batch("UPDATE thread_turns SET status='interrupted' WHERE thread_id='legacy';")
-            .unwrap();
+        history.execute_batch("UPDATE thread_turns SET status='interrupted' WHERE thread_id='legacy';").unwrap();
         let update = refresh_activities_at(&mut snapshot, &[], &[], true, home, Some(100)).unwrap();
-        let chat = update
-            .chats
-            .iter()
-            .find(|chat| chat.id == "legacy")
-            .unwrap();
+        let chat = update.chats.iter().find(|chat| chat.id == "legacy").unwrap();
         assert_eq!(chat.execution_status.as_deref(), Some("interrupted"));
         assert_eq!(chat.execution_ms, None);
     }
@@ -3794,8 +3030,7 @@ mod tests {
         let home = codex_home().unwrap();
         let database = home.join("thread_history_1.sqlite");
         let activity = read_thread_activity(&database, desktop_app_server_started_at()).unwrap();
-        let connection =
-            Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let mut snapshot = scan().unwrap();
         for (id, expected) in [
             ("019f59b5-caae-7fd0-9198-5820b2392d57", "completed"),
@@ -3805,15 +3040,7 @@ mod tests {
             ("019f617e-406a-7900-aee2-09c5126ce2a6", "interrupted"),
             ("019f6189-8692-73e2-96c3-d7cad58d975f", "interrupted"),
         ] {
-            let targeted = read_thread_activity_for(
-                &connection,
-                id,
-                Path::new(""),
-                desktop_app_server_started_at(),
-                true,
-            )
-            .unwrap()
-            .unwrap();
+            let targeted = read_thread_activity_for(&connection, id, Path::new(""), desktop_app_server_started_at(), true).unwrap().unwrap();
             for value in [&activity[id], &targeted] {
                 assert_eq!(value.execution_status.as_deref(), Some(expected));
                 assert!(!value.working);
@@ -3825,15 +3052,7 @@ mod tests {
                 assert_eq!(chat.execution_status.as_deref(), Some(expected));
                 assert_eq!(chat.execution_ms, None);
                 let ids = vec![id.to_string()];
-                let update = refresh_activities_at(
-                    &mut snapshot,
-                    &ids,
-                    &ids,
-                    false,
-                    &home,
-                    desktop_app_server_started_at(),
-                )
-                .unwrap();
+                let update = refresh_activities_at(&mut snapshot, &ids, &ids, false, &home, desktop_app_server_started_at()).unwrap();
                 assert_eq!(update.chats[0].execution_status.as_deref(), Some(expected));
                 assert_eq!(update.chats[0].execution_ms, None);
             }
@@ -3970,10 +3189,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(activity.working);
-        assert_eq!(
-            activity.last_user_message_at, 0,
-            "turn lifecycle records do not establish user-send time"
-        );
+        assert_eq!(activity.last_user_message_at, 0, "turn lifecycle records do not establish user-send time");
         assert_eq!(activity.execution_started_at, Some(140000));
         assert_eq!(activity.activity_at, 140000);
     }
@@ -4025,11 +3241,8 @@ mod tests {
             )
             .unwrap();
         let update = refresh_activities_at(&mut snapshot, &[], &[], true, home, Some(100)).unwrap();
-        assert!(update.chats.iter().all(|chat| !chat.waiting_for_input));
-        assert_eq!(
-            snapshot.chats[0].execution_status.as_deref(),
-            Some("completed")
-        );
+        assert!(update.chats.iter().all(|chat|!chat.waiting_for_input));
+        assert_eq!(snapshot.chats[0].execution_status.as_deref(),Some("completed"));
         assert!(!scan_path(&database, home).unwrap().chats[0].waiting_for_input);
         let next = serde_json::json!({"type":"agentMessage","id":"next-question","questions":[{"title":"Continue?"}]}).to_string();
         history
@@ -4047,12 +3260,8 @@ mod tests {
         );
         history.execute_batch("INSERT INTO thread_turns VALUES('fragment','next',14,'inProgress',140,NULL,NULL,'new-input');").unwrap();
         history.execute("INSERT INTO thread_items VALUES('fragment','next','agentMessage',141000,15,?1)",[serde_json::json!({"type":"agentMessage","id":"still-open","questions":[{"title":"Answer later?"}]}).to_string()]).unwrap();
-        let waiting =
-            refresh_activities_at(&mut snapshot, &ids, &ids, true, home, Some(100)).unwrap();
-        assert!(
-            waiting.chats[0].working && waiting.chats[0].waiting_for_input,
-            "an actual running turn keeps its question"
-        );
+        let waiting=refresh_activities_at(&mut snapshot,&ids,&ids,true,home,Some(100)).unwrap();
+        assert!(waiting.chats[0].working&&waiting.chats[0].waiting_for_input,"an actual running turn keeps its question");
         let ordinary = serde_json::json!({"type":"userMessage","content":[{"type":"text","text":"先这样吧，明天我再试登录"}]}).to_string();
         history
             .execute(

@@ -455,6 +455,11 @@ mod windows {
         tauri::async_runtime::spawn_blocking(move || {
             let _physical = PhysicalDpi::enter().ok_or(FAILED)?;
             let pane = window.hwnd().map_err(|_| FAILED)?;
+            if unsafe {
+                !IsWindowVisible(pane).as_bool() || IsIconic(pane).as_bool() || IsZoomed(pane).as_bool()
+            } {
+                return Err(MOVED.into());
+            }
             let before = bounds(pane).map_err(|_| FAILED)?;
             let previous_owner = owner(pane).0 as usize;
             let source = Source::current().map_err(|_| MISSING)?;
@@ -492,6 +497,11 @@ mod windows {
                     let pane = HWND(pane as *mut _);
                     let codex = HWND(codex as *mut _);
                     let result = if mode.follows_codex()
+                        && unsafe {
+                            IsWindowVisible(pane).as_bool()
+                                && IsWindowVisible(codex).as_bool()
+                                && !IsIconic(codex).as_bool()
+                        }
                         && bounds(codex).ok() == Some(frame)
                         && pid(codex) == source.pid()
                         && owner(pane).0 as usize == previous_owner

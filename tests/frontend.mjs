@@ -3,6 +3,123 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './usage.mjs';
 import './usage-preload.mjs';
+import { chatForest } from '../src/chat-tree.js';
+import { createDesktopFollowGate } from '../src/chat-navigation.js';
+
+{
+  const app=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
+  const source=app.slice(app.indexOf('const padWorkDate ='),app.indexOf('function chatLeadShowsDuration'));
+  let now=new Date(2026,11,8,18,0).getTime();
+  class Clock extends Date {constructor(...args){super(...(args.length?args:[now]));} static now(){return now;}}
+  const context=vm.createContext({Date:Clock,localDayNumber:at=>{const d=new Date(at);return Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000;}});
+  vm.runInContext(source,context);
+  const label=(y,m,d,h=12)=>context.workCellDateLabel(new Date(y,m-1,d,h).getTime());
+  assert.equal(label(2026,12,8,9),'09:00');assert.equal(label(2026,12,7),'1D');
+  assert.equal(label(2026,11,9),'29D');assert.equal(label(2026,11,8),'1mo');
+  assert.equal(label(2025,12,9),'11mo');assert.equal(label(2025,12,8),'1yr');
+  now=new Date(2027,1,28,12).getTime();assert.equal(label(2027,1,31),'1mo');
+}
+
+{
+  const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const start = app.indexOf('function locateFollowedChat(');
+  const follow = app.slice(start, app.indexOf("\ndocument.addEventListener('visibilitychange'", start));
+  const chat = (id,projectId) => ({id,projectId,projectMembership:projectId});
+  const chats = [chat('a','one')], scrolled = [], calls = [];
+  const key = (view,id) => JSON.stringify([view,id]);
+  const parents = new Map([['b','middle'],['middle','root']]);
+  const folds = new Set([key('recent','root'),key('recent','middle'),key('recent','unrelated')]);
+  const state = {selectedChatIds:new Set(),selectedProjectIds:new Set(),recentKeywordRules:['keep'],
+    recentProjectMode:'groups',chatParents:parents,collapsedChatBranches:folds};
+  const recentCollapsedProjects = new Set(['two','unrelated']);
+  const projects = new Map([['a','one']]);
+  let target = ['event-1','a'], next;
+  let pinned = [], structured = '', structureAvailable = false;
+  const document = {
+    hidden:false,
+    addEventListener(){},
+    querySelector:area=>area==='.recent-regular-list'||area==='.recent-pinned-list'||
+      area==='.project-structure .scroll'&&structureAvailable ? {clientHeight:120} : null,
+    querySelectorAll(selector) {
+      const [,area,id] = selector.match(/^([^ ]+) .+data-chat="([^"]+)"/);
+      const project = projects.get(id);
+      const ancestorsOpen = id!=='b'||!folds.has(key('recent','root'))&&!folds.has(key('recent','middle'));
+      const shown = area==='.recent-regular-list'&&project&&!recentCollapsedProjects.has(project)&&ancestorsOpen ||
+        area==='.recent-pinned-items'&&!ctx.recentPinnedCollapsed&&pinned.some(item=>item.id===id) ||
+        area==='.project-chat-list'&&structured===id;
+      if (!shown) return [];
+      const viewport={clientHeight:120,clientTop:1,getBoundingClientRect:()=>({top:100}),
+        get scrollTop(){return 40;},set scrollTop(value){scrolled.push([area,id,Math.max(0,Math.min(300,value))]);}};
+      return [{getClientRects:()=>[{}],closest:()=>viewport,getBoundingClientRect:()=>({top:id==='edge'?450:216,height:30})}];
+    }
+  };
+  let clock=200, notifyLog;
+  const desktopFollow=createDesktopFollowGate(()=>clock);
+  const ctx = {
+    nativeInvoke:async command=>{ calls.push(command);return target; }, document, chats, state, Date:{now:()=>clock},
+    window:{__TAURI__:{event:{listen:async(_event,listener)=>{notifyLog=listener;}}}},
+    recentSelectedId:()=>state.selectedChatId, CSS:{escape:id=>id}, sourceRefreshBlocked:()=>false,
+    desktopFollow, chatNavigation:{invalidate(){}}, recentReadHolds:new Map(), pendingLinkedFocus:[], linkedFocusGeneration:0,
+    recentStatusView:{projects}, recentCollapsedProjects, recentPinnedCollapsed:true, chatTreeRevision:1,
+    chatForest, chatBranchKey:key, pinnedRecentChats:()=>pinned, effectiveReasons:()=>[],
+    byProject:id=>({id}),filteredProjectFolderProjects:()=>[{id:'two'}],
+    revealProjectInStructure:(_project,follow)=>assert.equal(follow,true),
+    expandChatPath:item=>{ structured=item.id; },
+    render(){}, refreshSelectedChatMetrics(){}, clearTimeout(){}, setTimeout:callback=>{ next=callback; }
+  };
+  vm.runInNewContext(follow+`\nfollowCodexSelection();`,ctx);
+  await new Promise(setImmediate);
+  assert.deepEqual([state.projectId,state.selectedChatId], ['one','a']);
+  target=['event-2','b'];await next();
+  assert.equal(state.selectedChatId,'a','a target missing from the catalog leaves selection intact');
+  chats.push(chat('b','two'),chat('middle','two'),chat('root','two'));
+  await next();
+  assert.equal(state.selectedChatId,'b');
+  assert.ok(recentCollapsedProjects.has('two'),'a filtered target does not expand the project');
+  for(const id of ['b','middle','root']) projects.set(id,'two');
+  pinned=[{...chat('b','two'),codexPinned:true}];
+  await next();await next();
+  assert.deepEqual([state.projectId,state.selectedChatId],['two','b']);
+  assert.deepEqual([...recentCollapsedProjects],['unrelated']);
+  assert.deepEqual([...folds],[key('recent','unrelated')]);
+  assert.equal(ctx.recentPinnedCollapsed,true,'the regular path takes priority over a pinned duplicate');
+  target=null;await next();
+  assert.equal(state.selectedChatId,'b','an ambiguous or unavailable source keeps the existing selection');
+  target=['event-3','a'];await next();
+  target=['duplicate-a','a'];await next();
+  assert.deepEqual(scrolled,[['.recent-regular-list','a',110],['.recent-regular-list','b',110],['.recent-regular-list','a',110]],'initial adoption and genuine changes scroll once, while repeated desktop IDs never scroll again');
+  const edge={...chat('edge','three'),codexPinned:true};chats.push(edge);pinned.push(edge);
+  target=['event-4','edge'];await next();
+  assert.deepEqual(scrolled.at(-1),['.recent-pinned-items','edge',300],'pinned-only target expands its section and clamps at the bottom');
+  const lower=chat('lower','two');chats.push(lower);structureAvailable=true;
+  Object.assign(state,{projectRecentLinked:true,projectChatLayout:'inline',projectQuery:'keep'});
+  target=['event-5','lower'];await next();
+  assert.deepEqual(scrolled.at(-1),['.project-chat-list','lower',110],'a linked structural path can reveal a filtered dynamic target');
+  assert.equal(state.projectQuery,'keep');
+  assert.deepEqual(state.recentKeywordRules,['keep']);
+  const scrollCount=scrolled.length;
+  desktopFollow.request('b');state.selectedChatId='b';
+  target=['7:199000000','lower'];await next();
+  assert.equal(state.selectedChatId,'b','an older desktop observation cannot undo a pending Pane selection');
+  clock=201;desktopFollow.request('a');state.selectedChatId='a';
+  target=['7:202000000','b'];await next();
+  assert.equal(state.selectedChatId,'a','a late acknowledgement for the first Pane click preserves the second');
+  target=['7:203000000','a'];await next();
+  assert.equal(scrolled.length,scrollCount,'matching Pane acknowledgements never scroll');
+  desktopFollow.request('b');state.selectedChatId='b';
+  target=['7:204000000','edge'];await next();
+  assert.equal(state.selectedChatId,'edge','an unrelated new desktop selection still follows during a pending request');
+  target=['7:205000000','b'];await next();
+  assert.equal(state.selectedChatId,'edge','that request’s delayed acknowledgement does not undo the desktop selection');
+  assert.deepEqual([...new Set(calls)],['get_codex_chat_selection'],'a followed selection never opens Codex');
+  const count=calls.length;document.hidden=true;await next();
+  assert.equal(calls.length,count,'hidden Pane does not query the desktop');
+  document.hidden=false;clock+=200;notifyLog();
+  assert.equal(calls.length,count+1,'the first file notification after a quiet period queries immediately');
+  notifyLog();notifyLog();
+  assert.equal(calls.length,count+1,'notifications during a read coalesce');
+  await new Promise(setImmediate);
+}
 
 const tauriConf = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 const appVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -61,14 +178,13 @@ assert.ok(html.includes('.settings-workspace') && html.includes('id="i-settings"
 assert.ok(html.includes('.folder-row.drop-before::before') && html.includes('.folder-row.drop-after::after'), 'folder reorder uses an edge insertion line');
 assert.match(html, /\.tree-row\.project-row \{ grid-template-columns: 13px minmax/, 'separate project rows reserve only the compact project icon');
 assert.ok(html.includes('.chat-work-cell { box-sizing:content-box; width:var(--chat-lead,var(--row-status));') && html.includes('padding:0 2px; display:grid; grid-template-rows:15px 15px;'), 'chat indent uses a fixed lead column with compact padding');
-assert.ok(html.includes('.chat-work-day { width:var(--chat-lead,var(--row-status)); overflow:hidden; text-overflow:ellipsis; text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }') && html.includes('.chat-work-time { width:var(--chat-lead,var(--row-status)); font:var(--font-row-weight,600) 9px/15px var(--font-mono); text-align:center; color:color-mix(in srgb, var(--text) 80%, var(--muted)); }'), 'left time status retains monospace text and soft gray-white color at the configured weight');
+assert.ok(html.includes('text-align:center; color:var(--text); font-family:var(--font-mono);') && html.includes('.chat-work-time { width:var(--chat-lead,var(--row-status)); font:600 9px/15px var(--font-mono);'), 'dates use the same readable font and elapsed time is bold');
 assert.match(html, /\.tree-row\.project-row\.with-disclosure\.has-check \{ grid-template-columns: 13px 13px 13px/, 'tree multi-select reserves compact checkbox, disclosure and icon');
 assert.match(html, /\.project-recent-panel\s*\{[^}]*--recent-tree-slot:max\(14px,calc\(var\(--font-row\)/);
-assert.match(html, /\.project-recent-list \.global-chat-row\.without-type\s*\{[^}]*var\(--recent-work-width/);
-assert.match(html, /\.recent-branch-work\s*\{[^}]*width:var\(--recent-work-width/);
+assert.match(html, /\.chat-title-line > \.recent-work-lead\s*\{[^}]*flex:0 0 max\(calc\(6ch \+ 5px\)[^}]*font:600 8\.8px\/10px var\(--font-mono\)/);
 assert.ok(!html.includes('.project-recent-column-resizer.time-column') && html.includes('.project-recent-column-resizer.project-column'), 'only the project column has a vertical resize handle in the dynamic pane');
 assert.ok(html.includes('.project-recent-column-resizer::before { content:""; position:absolute; inset:0 3px; background:transparent; opacity:0; }'), '3 Days column lines stay hidden until hovered');
-assert.ok(html.includes('.project-recent-panel.project-column-hidden .recent-regular-list .global-chat-row.without-type {') && html.includes('.project-recent-panel.project-column-hidden .project-recent-column-resizer.project-column { display:none; }'), 'P reclaims the project column in the regular area');
+assert.ok(html.includes('.project-recent-list .global-chat-row.recent-tree-row.without-type { grid-template-columns:minmax(0,1fr); }') && html.includes('.project-recent-panel.project-column-hidden .project-recent-column-resizer.project-column { display:none; }'), 'visible P modes use one conversation column');
 assert.ok(html.includes('.chat-column-resizer.time-column') && html.includes('.chat-column-resizer.project-column'), 'Chats columns have vertical resize handles');
 assert.match(html, /:root\[data-theme="light"\]\s*\{[^}]*--drawer: #ffffff;[^}]*--text: #1f2937;[^}]*--selected: #e8f1ff;/, 'the light palette uses a white list, dark text, and the approved blue selection');
 assert.ok(html.includes('.folder-view-label {') && html.includes('background:var(--section-bar);') && !html.includes('color-mix(in srgb,var(--popup) 82%,#000); font-size:var(--font-pane)'), 'section bars use theme-aware --section-bar instead of mixing light backgrounds with black');
@@ -85,7 +201,7 @@ assert.match(html,/\.preview-question-title \{[^}]*white-space:pre-wrap/,'the fu
 assert.ok(script.includes("nativeInvoke('set_always_on_top',{enabled})"),'pin controls the preview window itself');
 assert.ok(!script.includes('setInterval(() => { void loadNativeSnapshot(); }, 1000);'), 'active polling does not reload the full catalog');
 const fixtures = readFileSync(new URL('./fixtures.js', import.meta.url), 'utf8');
-const app = { innerHTML: '' };
+const app = { innerHTML: '',dataset:{} };
 const toast = { className:'', title:'', innerHTML:'', classList:{add(){},remove(){}} };
 const handlers = new Map();
 const intervals = [];
@@ -162,6 +278,7 @@ const standaloneContext = vm.createContext({
   window:{location:{search:'?metrics=standalone'},__TAURI__:{
     core:{invoke:async (command,args) => {
       metricsCommands.push(command);
+      if (command === 'get_ui_preferences') return {recentProjectMode:'groups'};
       if (command === 'get_tool_config') return {language:'zh',theme:'dark',windowMode:'codex',codexMcpEnabled:false};
       if (command === 'get_chat_metrics') return {threadId:args.threadId,title:args.threadId,turns:[],tools:[],subagents:[],warnings:[],summary:{},complete:true};
       throw new Error('unexpected standalone command: '+command);
@@ -176,9 +293,9 @@ await new Promise(setImmediate);
 assert.equal(vm.runInContext('metricsView.threadId',standaloneContext),'standalone');
 assert.equal(vm.runInContext('metricsView.scope',standaloneContext),'');
 assert.ok(standaloneDialog.innerHTML.includes('data-window-drag') && standaloneDialog.innerHTML.includes('data-window-action="minimize"') && standaloneDialog.innerHTML.includes('data-window-action="toggleMaximize"'), 'details keeps draggable header and window controls');
-assert.deepEqual(metricsCommands,['get_tool_config','get_chat_metrics'],'standalone startup reads config and requested thread only');
+assert.deepEqual(metricsCommands,['get_ui_preferences','get_tool_config','get_chat_metrics'],'standalone startup reads preferences, config and requested thread only');
 metricsEvents.get('visibilitychange')();
-assert.equal(metricsCommands.length,2,'details visibility does not poll catalog, quota or metrics');
+assert.equal(metricsCommands.length,3,'details visibility does not poll catalog, quota or metrics');
 metricsEvents.get('chat-metrics-open')({payload:'another-thread'});
 await new Promise(setImmediate);
 assert.equal(vm.runInContext('metricsView.threadId',standaloneContext),'another-thread','reused window switches to the requested conversation');
@@ -236,10 +353,10 @@ for (const preferences of [
   vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
   assert.equal(vm.runInContext('state.projectChatLayout',reloaded),preferences.projectChatLayout ?? 'inline','first run puts chats inside Projects; saved layouts survive restart');
   assert.equal(vm.runInContext('state.projectsCollapsed',reloaded),preferences.projectsCollapsed ?? false,'Projects is open by default and honors the saved preference');
-  assert.equal(vm.runInContext('state.projectRecentLinked',reloaded),preferences.projectRecentLinked ?? true,'link is on by default and honors an explicit off');
+  assert.equal(vm.runInContext('state.projectRecentLinked',reloaded),true,'link is always on, including saved preferences from the old toggle');
   assert.equal(vm.runInContext('state.recentChatSort',reloaded),preferences.recentChatSort ?? 'custom','dynamic C defaults to manual');
-  assert.equal(vm.runInContext('state.recentProjectMode',reloaded),preferences.recentProjectMode ?? 'groups','dynamic P defaults to collapsible project headings');
-  assert.equal(vm.runInContext('state.recentProjectColumnVisible',reloaded),['flat','blocks'].includes(preferences.recentProjectMode),'the project column follows the effective P mode');
+  assert.equal(vm.runInContext('state.recentProjectMode',reloaded),preferences.recentProjectMode==='hidden'?'hidden':'groups','dynamic P restores a supported mode and defaults to project headings');
+  assert.equal(vm.runInContext('state.recentProjectColumnVisible',reloaded),false,'neither visible P mode uses a separate project column');
   assert.equal(vm.runInContext('state.showRecentPinned',reloaded),preferences.showRecentPinned===true,'new/missing preferences default Pin area off; explicit on/off survives restart');
   assert.equal(vm.runInContext('pinnedRecentDays()',reloaded),preferences.pinnedChatDays ?? (preferences.chatDays ?? 3),'Pin days follow global by default; a saved 0 remains unlimited');
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.recentKeywordRules)',reloaded)),preferences.recentKeywordRules?.slice(0,2)||[],'valid keyword rules survive restart and invalid or blank entries are ignored');
@@ -252,10 +369,10 @@ for (const preferences of [
 }
 {
   const key='CodexChatPane.preferences-v1',values=new Map();
-  const initialization=script.slice(0,script.indexOf('if (!isAuxiliaryWindow && !Array.isArray(savedPreferences.recentExcludedProjectIds)'));
+  const initialization=script.slice(0,script.indexOf('if (!nativeInvoke && !isAuxiliaryWindow && !Array.isArray(savedPreferences.recentExcludedProjectIds)'));
   const storage={getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)};
   const controls=vm.createContext({...context,localStorage:storage});vm.runInContext(initialization,controls);
-  assert.equal(vm.runInContext('state.allChatsControls.recentChatSort',controls),'status-asc');assert.equal(vm.runInContext('state.allChatsControls.recentProjectMode',controls),'flat','missing all-chats preferences default to status sort and project column only');
+  assert.equal(vm.runInContext('state.allChatsControls.recentChatSort',controls),'status-asc');assert.equal(vm.runInContext('state.allChatsControls.recentProjectMode',controls),'hidden','missing all-chats preferences default to status sort and flat layout');
   const normal={recentStatus:'waiting',recentStarOnly:true,recentExcludedProjectIds:['normal-excluded'],recentProjectMode:'groups',recentChatSort:'custom',recentProjectSort:'custom',showRecentPinned:false};
   const all={recentStatus:'working',recentStarOnly:false,recentExcludedProjectIds:['all-excluded'],recentProjectMode:'hidden',recentChatSort:'status-asc',recentProjectSort:'off',showRecentPinned:true};
   vm.runInContext(`Object.assign(state,${JSON.stringify(normal)});state.recentProjectColumnVisible=false;savePreferences();allChatsReturn={values:{...recentControls(state),recentProjectColumnVisible:false}};Object.assign(state,${JSON.stringify(all)});state.allChatsOpen=true;savePreferences();`,controls);
@@ -285,8 +402,8 @@ vm.runInContext("state.chatDays = 3; state.localProjectFolders.clear(); dynamic.
 assert.ok(!app.innerHTML.includes('StockTool'), 'production starts without demo data');
 for (const [preferences,mode,sort] of [
   [{recentProjectColumnVisible:false,recentChatSort:'name-desc',recentChatOrder:['kept']},'groups','status-asc'],
-  [{recentProjectColumnVisible:true,recentChatSort:'custom',recentChatOrder:['kept']},'flat','custom'],
-  ...['groups','blocks','flat','hidden'].map(mode=>[{recentProjectMode:mode,recentProjectColumnVisible:mode==='groups',recentChatSort:'custom',recentChatOrder:['kept']},mode,'custom'])
+  [{recentProjectColumnVisible:true,recentChatSort:'custom',recentChatOrder:['kept']},'groups','custom'],
+  ...['groups','blocks','flat','hidden'].map(mode=>[{recentProjectMode:mode,recentProjectColumnVisible:mode==='groups',recentChatSort:'custom',recentChatOrder:['kept']},mode==='hidden'?'hidden':'groups','custom'])
 ]) {
   const reloaded=vm.createContext({...context,localStorage:{getItem:key=>key==='CodexChatPane.preferences-v1'?JSON.stringify(preferences):null,setItem(){}}});
   vm.runInContext(script.slice(0,script.indexOf('const preferenceValue =')),reloaded);
@@ -394,11 +511,11 @@ vm.runInContext(`
   assert.ok(archivedRow.includes('data-codexaction="archive"') && archivedRow.includes('#i-restore'), 'archived chats retain a restore button');
   assert.ok(archivedRow.indexOf('codex-action-archive') < archivedRow.indexOf('class="chat-title"'), 'restore stays before the chat title');
   assert.ok(!chatRow(chat).match(/chat-actions[\s\S]*codex-action-archive/));
-  assert.ok(chatRow(chat).includes('chat-status-slot')&&chatRow(chat).includes('chat-status-bar'),'structural rows restore the configured stripe after the status slot');
+  assert.ok(chatRow(chat).includes('structure-work-status')&&chatRow(chat).includes('chat-status-bar'),'structural rows render stripe and plain trailing status');
   state.showDateBars=false;
   assert.ok(!chatRow(chat).includes('chat-status-bar')&&!globalChatRow(chat).includes('chat-status-bar'),'disabled date bars remove their main-panel DOM');
   state.showDateBars=true;
-  assert.ok(chatRow(chat).includes('chat-status-slot') && !chatRow(chat).includes('chat-work-time'),'structural rows omit duration');
+  assert.ok(chatRow(chat).includes('structure-work-status') && chatRow(chat).includes('chat-work-time'),'structural rows show duration');
   assert.ok(!chatRow(chat).includes('chat-preview-icon') && !chatRow(chat).includes('with-preview'), 'disabled preview removes both the icon and its grid column');
   state.previewEnabled = true;
   assert.ok(chatRow(chat).includes('with-preview') && chatRow(chat).lastIndexOf('chat-preview-icon') > chatRow(chat).lastIndexOf('chat-actions'));
@@ -430,6 +547,9 @@ vm.runInContext(`
   const example = chats.find(c => c.projectId === project.id && !c.error);
   const healthyProjectIcon = projectStateIcon({...project, path:'C:\\Projects\\Skill', pathValid:true, error:''});
   assert.ok(healthyProjectIcon.includes('project-icon-tip') && healthyProjectIcon.includes('C:\\Projects\\Skill'), 'project icon tip shows the folder path');
+  const projectRowTip=projectRow({...project,path:'C:\\Projects\\Skill',pathValid:true},0);
+  assert.ok(projectRowTip.includes('class="project-icon-tip" title="" aria-hidden="true"')&&!projectRowTip.includes('data-tip='),'P project icon has no tooltip');
+  assert.ok(projectRowTip.includes('class="row-name" title="C:\\Projects\\Skill"'),'P project name shows its filesystem path');
   const brokenProjectIcon = projectStateIcon({...project, path:'C:\\Missing', pathValid:false, error:'无法访问项目路径：C:\\Missing（拒绝访问）'});
   assert.ok(brokenProjectIcon.includes('#i-alert') && brokenProjectIcon.includes('拒绝访问'), 'project icon tip shows the actual error');
   const otherProjectError = projectStateIcon({...project, path:'C:\\Projects\\Skill', pathValid:true, error:'项目配置读取失败'});
@@ -454,7 +574,7 @@ vm.runInContext(`
   assert.ok(!globalChatRow({...finishedTimer,executionMs:null},true).includes('chat-work-time'),'unknown duration has no time label');
   const unreadDone = {...example, working:false, executionStatus:'completed', executionMs:5000, codexUnread:true, attentionAt:Date.now(), lastUserMessageAt:Date.now()};
   assert.ok(globalChatRow(unreadDone).includes('chat-work-time">5s</span>'), 'dynamic completed chats keep execution time in the lead');
-  assert.ok(!chatRow(unreadDone).includes('chat-work-time'),'structural completed chats omit execution time');
+  assert.ok(chatRow(unreadDone).includes('chat-work-time">5s</span>'),'structural completed chats share the completion duration');
   const readNow = {...example, working:false, executionStatus:'completed', executionMs:5000, codexUnread:false, attentionAt:0, lastUserMessageAt:Date.now(),timelineAt:Date.now()};
   const daysAgoAt = n => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 15, 4).getTime(); };
   const dated = (at) => ({...readNow, lastUserMessageAt:at, completedAt:at, activityAt:at, timelineAt:at});
@@ -466,27 +586,18 @@ vm.runInContext(`
   assert.ok(statusLocalTime(nowLocal.getTime()).startsWith('今天 '));
   nowLocal.setDate(nowLocal.getDate()-1);
   assert.ok(statusLocalTime(nowLocal.getTime()).startsWith('昨天 '));
-  assert.ok(globalChatRow(readNow).includes('chat-work-day">今天</span>'), 'clicked chats show 今天 in Chinese');
+  assert.ok(globalChatRow(readNow).includes('chat-work-day">'+new Date(readNow.timelineAt).toTimeString().slice(0,5)+'</span>'), 'today uses local time');
+  assert.ok(chatRow(readNow).includes('chat-work-day">'+new Date(readNow.timelineAt).toTimeString().slice(0,5)+'</span>'),'structural rows use the same date source');
   assert.ok(globalChatRow(readNow).includes('chat-work-cell date-cell'));
+  const pausedAt=new Date();pausedAt.setHours(11,56,0,0);
+  const paused={...readNow,executionStatus:'interrupted',turnStartedAt:pausedAt.getTime(),turnEndedAt:pausedAt.getTime()+120000};
+  assert.ok(chatWorkCell(paused,true).includes('>11:56</span>'),'a paused turn shows its own start time');
+  assert.ok(chatWorkCell({...paused,turnStartedAt:daysAgoAt(1)},true).includes('>1D</span>'),'an older paused turn keeps its original day');
   assert.ok(!chatWorkCell(readNow,true).includes('chat-work-time'), 'dynamic read rows display a date without the available final duration');
   assert.ok(!globalChatRow(readNow).includes('chat-work-time">5s</span>'), 'clicked chats do not keep execution time in the lead');
-  assert.ok(globalChatRow(dated(daysAgoAt(1))).includes('chat-work-day">昨天</span>'), 'clicked chats from yesterday show 昨天');
-  assert.ok(globalChatRow(dated(daysAgoAt(2))).includes('chat-work-day">前天</span>'), 'clicked chats from two days ago show 前天');
-  assert.ok(globalChatRow(dated(daysAgoAt(4))).includes('chat-work-day">4天前</span>'), 'days 3-7 use N天前 in Chinese');
-  assert.ok(globalChatRow(dated(daysAgoAt(7))).includes('chat-work-day">7天前</span>'), 'the 7th day stays relative');
-  const padDate = n => String(n).padStart(2, '0');
-  const olderDate = new Date(daysAgoAt(20));
-  const lastYear = new Date(new Date().getFullYear() - 1, 7, 12, 15, 4);
-  const olderStamp = 'chat-work-day">' + padDate(olderDate.getMonth() + 1) + '-' + padDate(olderDate.getDate()) + '</span>';
-  assert.ok(globalChatRow(dated(olderDate.getTime())).includes(olderStamp), 'this year omits the year');
-  assert.ok(!globalChatRow(dated(olderDate.getTime())).includes('chat-work-day">' + olderDate.getFullYear() + '-'), 'this year does not prefix YYYY');
-  assert.ok(globalChatRow(dated(lastYear.getTime())).includes('chat-work-day">08-12</span>'), 'Chinese other years use the compact month-day label');
+  for(const days of [1,2,4,7,20])assert.ok(globalChatRow(dated(daysAgoAt(days))).includes('chat-work-day">'+days+'D</span>'),'status uses local day difference within a month');
   setLanguage('en');
-  assert.ok(globalChatRow(readNow).includes('chat-work-day">Today</span>'), 'English lead uses Today');
-  assert.ok(globalChatRow(dated(daysAgoAt(1))).includes('chat-work-day">Yesterday</span>'), 'English lead uses Yesterday');
-  assert.ok(globalChatRow(dated(daysAgoAt(2))).includes('chat-work-day">2 Days</span>'), 'English lead uses 2 Days');
-  assert.ok(globalChatRow(dated(daysAgoAt(5))).includes('chat-work-day">5 Days</span>'), 'days 3-7 use N Days in English');
-  assert.ok(globalChatRow(dated(olderDate.getTime())).includes(olderStamp), 'English this year also omits the year');
+  for(const days of [1,2,20])assert.ok(globalChatRow(dated(daysAgoAt(days))).includes('chat-work-day">'+days+'D</span>'),'language changes do not affect the status label');
   assert.equal(displayWidth('今天'), 4);
   assert.equal(displayWidth('2 Days'), 6);
   applyChatLeadWidth();
@@ -513,7 +624,9 @@ vm.runInContext(`
   assert.ok(!chatMenu.includes('在 Codex 打开') && !chatMenu.includes('data-menu-action="toggle-chat-star"') && !chatMenu.includes('复制 ID'), 'conversation menus only keep shared actions');
   const projectMenu = itemMenu(null, project, '');
   assert.ok(projectMenu.includes('data-menu-action="new"') && projectMenu.includes('项目文件夹') && projectMenu.includes('打开路径') && projectMenu.includes('data-menu-action="directory"'), 'project menu keeps folder actions separate');
-  assert.ok(projectMenu.includes('data-menu-action="toggle-project-star"') && projectMenu.includes('data-menu-action="codex-project-pin"'), 'project menu retains Star and Pin after row controls are simplified');
+  assert.ok(!projectMenu.includes('#i-folder-open'),'P project open path has no icon');
+  assert.ok(!projectMenu.includes('data-menu-action="toggle-project-star"') && projectMenu.indexOf('data-menu-action="codex-project-pin"')<projectMenu.indexOf('data-menu-action="new"'), 'project menu starts with Pin and New chat');
+  assert.ok(itemMenu(null,{...project,codexPinned:true},'').includes('取消置顶'),'pinned project offers unpin');
   assert.ok(!chatMenu.includes('打开文件夹')&&!chatMenu.includes('data-menu-action="directory"')&&!chatMenu.includes('所属项目'),'chat context menu omits project locator and directory');
   assert.ok(chatMenu.indexOf('新建对话文件夹')<chatMenu.indexOf('移动到对话文件夹')&&chatMenu.indexOf('移动到对话文件夹')<chatMenu.indexOf('动态区'),'chat menu begins with new folder, move folder, activity');
   assert.ok(!itemMenu(null, {...project,synthetic:true,pathValid:false}, '').includes('打开文件夹'));
@@ -563,13 +676,14 @@ vm.runInContext(`
   const projectChatsPaneMarkup = renderProjectPane();
   assert.ok(projectChatsPaneMarkup.includes('data-action="toggle-project-archive"') && !projectChatsPaneMarkup.includes('data-search-scope="project-chat"'), 'project archive control is on the project row; search is unified');
   state.allChatsOpen=true;
-  assert.ok(!renderChatPane().includes('recent-archive-button')&&!renderChatPane().includes('data-action="new-chat"'),'all-chats header omits only archive and new-chat actions');
+  const allChatsToolbar=projectRecentPanel().split('class="scroll project-recent-list"')[0];
+  assert.ok(!allChatsToolbar.includes('recent-archive-button')&&!allChatsToolbar.includes('data-action="new-chat"'),'all-chats toolbar omits archive and new-chat actions');
   assert.ok(renderProjectPane().includes('title="显示归档对话 (')&&renderProjectPane().includes('archive-chat-count'), 'project archive toggle includes the count in its explicit label');
   state.tab = 'timeline';
   state.chatsLowerPanel = 'timeline';
   assert.ok(!renderChatPane().includes('timeline-view-block'));
   state.allChatsOpen=true;
-  assert.ok(renderChatPane().includes('project-recent-panel')&&!renderChatPane().includes('global-dynamic')&&!renderChatPane().includes('data-day-scope="global"'));
+  assert.ok(renderChatPane().includes('project-recent-panel')&&!renderChatPane().includes('global-dynamic')&&renderChatPane().includes('data-day-scope="global"'));
   state.allChatsOpen=false;
   state.allChatsOpen=false;
   assert.ok(!renderTitlebar().includes('data-tab="timeline"'));
@@ -595,11 +709,14 @@ vm.runInContext(`
   assert.ok(!renderTitlebar().includes('toggle-codex-mcp') && !renderTitlebar().includes('toggle-language'));
   const settings = renderSettingsPane();
   assert.ok(settings.includes('data-action="set-language"') && settings.includes('data-action="set-theme"') && settings.includes('data-theme="system"') && !settings.includes('data-input="theme-family"'));
+  assert.match(settings,/<input[^>]*min="1"[^>]*max="10"[^>]*data-input="quota-refresh-minutes"[^>]*value="3"/,'quota polling defaults to three minutes and allows one to ten');
+  assert.ok(renderStatusbar().includes('data-action="refresh-quota"'),'status bar exposes a separate manual quota refresh button');
   assert.ok(settings.includes('data-theme="light"') && settings.includes('data-theme="dark"'),'both appearance modes stay available');
   assert.ok(settings.includes('data-action="nudge-font"') && settings.includes('data-action="toggle-codex-mcp"'));
   assert.ok(renderTitlebar().includes('data-window-action="minimize"'), 'titlebar keeps only the tray minimize control');
   assert.ok(settings.includes('data-action="toggle-conversation-preview"') && toolConfig().previewEnabled === true, 'settings persist the preview switch');
-  for(const action of ['toggle-font-row-bold','toggle-date-bars','toggle-chat-models','toggle-conversation-preview','toggle-codex-mcp'])assert.equal((settings.match(new RegExp('data-action="'+action+'"','g'))||[]).length,1,'each boolean setting has one toggle');
+  for(const action of ['toggle-font-row-bold','toggle-conversation-preview','toggle-codex-mcp'])assert.equal((settings.match(new RegExp('data-action="'+action+'"','g'))||[]).length,1,'each visible boolean setting has one toggle');
+  for(const action of ['toggle-date-bars','toggle-chat-models'])assert.ok(!settings.includes('data-action="'+action+'"'),'row display choices stay in their display menu');
   assert.ok(!settings.includes('toggle-recent-pinned')&&!settings.includes('导入将覆盖工具分组、排序和布局；不会修改 Codex 数据。'),'settings remove only the obsolete Pin-area control and import note');
   assert.ok(settings.includes('data-action="set-log-level"') && settings.includes('data-log-level="debug"'), 'settings expose diagnostic log levels');
   assert.ok(!settings.includes('data-action="set-close-pref"') && settings.includes('关闭窗口会最小化到托盘') && settings.includes('data-action="export-config"') && settings.includes('data-action="import-config"'));
@@ -765,6 +882,7 @@ await vm.runInContext(`(async () => {
   assert.equal(toolConfig().windowWidth, state.singlePaneWidth);
   assert.equal(toolConfig().logLevel, 'info');
   assert.equal(toolConfig().remoteDebuggingPort, 0, 'remote debugging is disabled by default');
+  assert.equal(toolConfig().quotaRefreshMinutes,3,'the default quota update interval is three minutes');
   assert.ok(renderSettingsPane().includes('data-input="remote-debugging-port"'));
   state.singlePaneWidth = 252;
   assert.equal(toolConfig().windowWidth, 320, 'narrow window width is clamped before save');
@@ -861,14 +979,19 @@ vm.runInContext(`
   const quotaReset = new Date(2026, 8, 1, 13, 23).getTime();
   const quotaWeek = {used_percent:17, window_minutes:10080, resets_at:quotaReset / 1000};
   state.rateLimits = {primary:{used_percent:9,window_minutes:300,resets_at:quotaReset / 1000},secondary:quotaWeek,observed_at:quotaNow};
-  assert.ok(quotaMarkup(quotaNow).includes('>5h<'));
+  state.resetCards = [];
+  assert.ok(quotaMarkup(quotaNow).includes('aria-label="5h: 91%"'));
   assert.ok(quotaMarkup(quotaNow).includes('>91%<'));
-  assert.ok(quotaMarkup(quotaNow).includes('>W<'));
-  assert.ok(quotaMarkup(quotaNow).includes('>83%<'));
+  assert.ok(quotaMarkup(quotaNow).includes('quota-rings dual')&&quotaMarkup(quotaNow).includes('>83%<'),'both quota windows remain visible as two rings');
+  state.rateLimits.secondary={...quotaWeek,used_percent:80};
+  assert.ok(quotaMarkup(quotaNow).includes('quota-percent medium')&&quotaMarkup(quotaNow).includes('W:  20%'),'each percentage uses its own ring color');
+  state.rateLimits.secondary={...quotaWeek,used_percent:79.9};
+  assert.ok(quotaMarkup(quotaNow).includes('>20%<'),'weekly quota is not hidden above the old threshold');
+  state.rateLimits.secondary=quotaWeek;
   assert.ok(quotaMarkup(quotaNow).includes('2026-09-01 13:23 (-1d1h)'), 'exact reset and day/hour countdown are both in tips');
+  assert.ok(quotaMarkup(quotaNow).includes(String.fromCharCode(10,10))&&!quotaMarkup(quotaNow).includes('点击查看额度与消耗'),'quota tooltip separates reset-card details without the footer');
   assert.equal((quotaMarkup(quotaNow).match(/title="/g) || []).length,1,'all quota windows and cards share one tooltip');
-  assert.equal((quotaMarkup(quotaNow).match(/class="quota-reset-time"/g) || []).length,1, 'only the 5h window shows a reset time');
-  assert.ok(quotaMarkup(quotaNow).includes('class="quota-reset-time">13:23<'));
+  assert.ok(!quotaMarkup(quotaNow).includes('quota-reset-time'), 'the 5h reset time is available in the tooltip');
   assert.equal(quotaCountdown(quotaNow+342*60000,quotaNow),'5h42m');
   assert.equal(quotaCountdown(quotaNow+24*3600000,quotaNow),'24h0m');
   assert.equal(quotaCountdown(quotaNow+24*3600000+1,quotaNow),'1d0h');
@@ -884,41 +1007,44 @@ vm.runInContext(`
   const quotaDay = 86400000;
   const visibleQuota = markup => markup.replace(/<[^>]*>/g,'');
   for (const [days,extra,marker] of [[8,0,''],[7,1,''],[7,0,'⚠'],[3,1,'⚠'],[3,0,'❗'],[1,0,'❗']]) {
-    state.rateLimits.reset_credits = {availableCount:2,credits:[{status:'available',expiresAt:(quotaNow+days*quotaDay+extra)/1000}]};
+    state.resetCards = [
+      {id:'near',status:'available',expiresAt:quotaNow+days*quotaDay+extra},
+      {id:'later',status:'available',expiresAt:quotaNow+30*quotaDay}
+    ];
     const markup = quotaMarkup(quotaNow);
     assert.ok(visibleQuota(markup).endsWith('|2'+marker),'expiry boundary '+days+'d + '+extra+'ms');
     assert.equal((markup.match(/title="/g)||[]).length,1,'card count and alert have no separate tooltips');
     assert.ok(!visibleQuota(markup).includes('重置卡'));
     assert.ok(markup.includes('重置卡：2 张') && markup.includes('到期：'));
   }
-  state.rateLimits.reset_credits = {availableCount:2,credits:[
-    {status:'available',expiresAt:(quotaNow+7*quotaDay)/1000},
-    {status:'available',expiresAt:(quotaNow+3*quotaDay)/1000}
-  ]};
+  state.resetCards = [
+    {id:'seven',status:'available',expiresAt:quotaNow+7*quotaDay},
+    {id:'three',status:'available',expiresAt:quotaNow+3*quotaDay}
+  ];
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|2❗'),'the nearest expiry gives urgent priority');
-  state.rateLimits.reset_credits.availableCount = 0;
+  state.resetCards = [{id:'used-a',status:'used',expiresAt:quotaNow+quotaDay},{id:'used-b',status:'used',expiresAt:quotaNow+quotaDay}];
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|0'),'zero cards remain visible without a warning');
-  state.rateLimits.reset_credits = {availableCount:2,credits:[
-    {status:'available',expiresAt:null},
-    {status:'available',expiresAt:quotaNow/1000},
-    {status:'used',expiresAt:(quotaNow+quotaDay)/1000},
-    {status:'available',expiresAt:(quotaNow+8*quotaDay)/1000}
-  ]};
+  state.resetCards = [
+    {id:'unknown',status:'available',expiresAt:null},
+    {id:'expired',status:'expired',expiresAt:quotaNow},
+    {id:'used',status:'used',expiresAt:quotaNow+quotaDay},
+    {id:'future',status:'available',expiresAt:quotaNow+8*quotaDay}
+  ];
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|2'),'unknown, expired and used cards do not trigger guessed alerts');
   assert.ok(quotaMarkup(quotaNow).includes('到期时间未知'));
-  state.rateLimits.reset_credits = {availableCount:2,credits:null};
-  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|2'));
-  assert.ok(quotaMarkup(quotaNow).includes('到期时间未知'));
-  state.rateLimits.reset_credits = {availableCount:2,credits:[{status:'available',expiresAt:(quotaNow+3*quotaDay+1)/1000}]};
-  assert.ok(visibleQuota(quotaMarkup(quotaNow+1)).endsWith('|2❗'),'existing clock refresh can cross the urgency boundary');
+  state.resetCards = null;
+  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|—'));
+  assert.ok(quotaMarkup(quotaNow).includes('重置卡：未知'));
+  state.resetCards = [{id:'three',status:'available',expiresAt:quotaNow+3*quotaDay+1}];
+  assert.ok(visibleQuota(quotaMarkup(quotaNow+1)).endsWith('|1❗'),'existing clock refresh can cross the urgency boundary');
   state.rateLimits.primary = {used_percent:9,window_minutes:300,resets_at:quotaReset/1000};
   state.rateLimits.secondary = quotaWeek;
   assert.ok(!quotaMarkup(quotaNow).includes('>5h<') && !quotaMarkup(quotaNow).includes('>W<'),'suppressed 5h quota does not leave a W label');
   state.rateLimits.plan_type = 'plus';
-  assert.ok(quotaMarkup(quotaNow).includes('>5h<') && quotaMarkup(quotaNow).includes('>W<'));
-  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|2⚠'));
-  assert.ok(quotaMarkup(quotaNow).includes('5h: 91%') && quotaMarkup(quotaNow).includes('W: 83%'),'one tooltip includes both quotas');
-  delete state.rateLimits.reset_credits;
+  assert.ok(quotaMarkup(quotaNow).includes('aria-label="5h: 91%"') && quotaMarkup(quotaNow).includes('aria-label="W: 83%"'));
+  assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|1⚠'));
+  assert.ok(quotaMarkup(quotaNow).includes('5h: 91%') && quotaMarkup(quotaNow).includes('W:  83%'),'tooltip retains weekly quota when the status bar hides it');
+  state.resetCards = null;
   assert.ok(visibleQuota(quotaMarkup(quotaNow)).endsWith('|—'),'missing card metadata is not invented as zero');
   state.rateLimits = null;
   assert.equal(quotaMarkup(quotaNow), '');
@@ -1038,8 +1164,8 @@ vm.runInContext(`
   state.projectId = 'stock';
   assert.ok(dynamicRow.includes('chat-status-bar'),'main dynamic rows restore decorative date stripes');
   assert.ok(dynamicRow.includes('data-action="open-conversation-preview"'));
-  assert.ok(dynamicRow.indexOf('chat-work-cell') < dynamicRow.indexOf('global-chat-project'),'dynamic time is followed directly by project');
-  assert.ok(dynamicRow.indexOf('chat-work-time') < dynamicRow.indexOf('chat-title'));
+  assert.ok(dynamicRow.indexOf('chat-work-cell') > dynamicRow.indexOf('chat-title-line')&&dynamicRow.indexOf('chat-work-cell') > dynamicRow.indexOf('global-chat-project'),'legacy project column remains ahead of the conversation and status comes last');
+  assert.ok(dynamicRow.indexOf('chat-work-time') > dynamicRow.indexOf('chat-title'));
   assert.ok(dynamicRow.indexOf('global-chat-project') < dynamicRow.indexOf('chat-title'), 'project sits before the chat title');
   assert.ok(!dynamicRow.includes('data-codexaction="archive"'), 'active global rows omit the archive button');
   const globalArchivedRow = globalChatRow({...dynamicChat,sourceArchived:true});
@@ -1074,7 +1200,7 @@ vm.runInContext(`
   assert.deepEqual(activityOrder([tiedB,tiedA]).map(c=>c.id),['sent-a','sent-b'],'equal user timestamps retain the known per-ID order even when a full snapshot arrives in another order');
   const activityToday=Date.now(),sentYesterday=new Date();sentYesterday.setDate(sentYesterday.getDate()-1);
   const finishedToday=nativeChat({id:'date-finished',lastUserMessageAt:sentYesterday.getTime(),activityAt:activityToday,working:false,codexUnread:false,executionStatus:'completed'},0);
-  assert.ok(chatWorkCell(finishedToday,true).includes('今天'),'a conversation completed today displays today even when the last user message was yesterday');
+  assert.ok(chatWorkCell(finishedToday,true).includes(new Date(activityToday).toTimeString().slice(0,5)),'a conversation completed today displays its local time even when the last user message was yesterday');
   const noEvidence=nativeChat({id:'date-unknown',updatedAt:activityToday,createdAt:activityToday},0);
   assert.equal(noEvidence.timelineAt,0,'file/database update timestamps do not manufacture conversation activity');
   const readOnly=nativeChat({...finishedToday,updatedAt:activityToday+3600000,codexUnread:true},0,finishedToday);
@@ -1089,7 +1215,7 @@ vm.runInContext(`
     assert.ok(readCell.includes('>16:42</span>')&&!readCell.includes('chat-work-time')&&!readCell.includes('attention'));
     const errorCell=chatWorkCell({...finished,diagnostic:{kind:'other',severity:'error',message:'failure',at:end}},true);
     assert.ok(errorCell.includes('diagnostic-icon')&&errorCell.includes('>2m42s</span>'));
-    for (const [day,label] of [[5,'昨天'],[6,'前天'],[7,'3天前'],[12,'12-04']]) {
+    for (const [day,label] of [[5,'1D'],[6,'2D'],[7,'3D'],[12,'8D']]) {
       Date.now=()=>new Date(2026,11,day,0,0,0).getTime();
       const previousDay=chatWorkCell(finished,true);
       assert.ok(previousDay.includes('>'+label+'</span>')&&!previousDay.includes('chat-work-time'));
@@ -1237,7 +1363,13 @@ vm.runInContext(`
   assert.equal(recentHeader.lastIndexOf('toggle-recent-project-column'), columnAt);
   assert.ok(!recentHeader.includes('filter-letter') && recentHeader.includes('recent-control-letter">P</span>'));
   assert.ok(!recentHeader.slice(recentDaysAt,recentFilterAt).includes('class="count"'), 'Days has no duplicate total');
-  assert.ok(recentHeader.indexOf('toggle-recent-project-column') < recentHeader.indexOf('toggle-project-recent-link'), 'project column toggle sits before link');
+  assert.ok(recentHeader.indexOf('open-recent-rules') > recentDaysAt&&recentHeader.indexOf('open-recent-rules') < recentHeader.indexOf('open-chat-display')&&!recentHeader.includes('toggle-project-recent-link'),'rules sit before display options');
+  state.allChatsOpen=true;
+  assert.ok(!projectRecentPanel().includes('data-action="open-recent-rules"'),'all chats omits the dynamic rules control');
+  state.allChatsOpen=false;
+  state.mainSearchOpen=true;
+  assert.ok(mainSearchBar().indexOf('data-picker="main-search-scope"')<mainSearchBar().indexOf('data-input="main-query"'),'search scope precedes input');
+  state.mainSearchOpen=false;
   const projectColumnToggle = {dataset:{action:'toggle-recent-project-column'},closest(selector){return selector === '[data-action]' ? this : null;}};
   dispatch('click',{target:projectColumnToggle});
   assert.equal(state.recentProjectColumnVisible,false);
@@ -1247,7 +1379,7 @@ vm.runInContext(`
   const excludedProjects = [...new Set([...projectPickerOptions().map(option=>option.value),'other'])].filter(id=>id!==projects[1].id);
   state.recentExcludedProjectIds = excludedProjects;
   state.recentProjectSort = 'off';
-  for (const mode of ['groups','blocks','flat','hidden']) {
+  for (const mode of ['hidden','groups']) {
     dispatch('click',{target:projectColumnToggle});
     assert.equal(state.recentProjectMode,mode);
     assert.deepEqual(state.recentExcludedProjectIds,excludedProjects);
@@ -1258,7 +1390,7 @@ vm.runInContext(`
   dispatch('click',{target:projectColumnToggle});
   assert.deepEqual(state.recentExcludedProjectIds,excludedProjects);
   state.recentExcludedProjectIds = savedFilter; state.recentProjectSort = savedSort;
-  assert.equal(state.recentProjectColumnVisible,true);
+  assert.equal(state.recentProjectColumnVisible,false);
   assert.ok(!recentPanel.includes('data-resize="project-recent-time"') && recentPanel.includes('data-resize="project-recent-project"'), 'the automatic time column has no handle while the project handle remains available');
   assert.ok(!recentPanel.includes('data-picker="chat-project"'), '3 Days uses its own project filter');
   const dynamicProjectIds = new Set(recentEligibleChats().map(chat => chat.projectId));
@@ -1398,7 +1530,7 @@ vm.runInContext(`
   assert.ok(projectTree().includes('data-folder-key="auto:pin"'));
   assert.ok(projectTree().includes('auto-folder'));
   assert.ok(projectTree().indexOf('special-project') < projectTree().indexOf('data-folder-key="auto:pin"'), '无项目对话 stays above PIN');
-  assert.ok(projectTree().indexOf('data-folder-key="auto:pin"') < projectTree().indexOf('data-folder-key="auto:projects"'), 'PIN sits above 项目');
+  assert.ok(projectTree().indexOf('data-folder-key="auto:projects"') < projectTree().indexOf('data-folder-key="auto:pin"'), '项目 stays above PIN');
   assert.ok(!projectTree().includes('data-action="new-project-folder" data-parent=""'), 'auto 项目 folder cannot create subfolders');
   assert.ok(!projectTree().split('data-folder-key="auto:pin"')[1].split('data-folder-key="auto:projects"')[0].includes('nudge-folder'), 'auto PIN cannot move');
   assert.ok(!projectTree().split('data-folder-key="auto:pin"')[1].split('</div>')[0].includes('folder-head-actions'), 'auto PIN has no hover actions');
@@ -1413,7 +1545,7 @@ vm.runInContext(`
   const boxedFolder = boxed.folder;
   boxed.folder = 'TempBox'; boxed.folders = ['TempBox'];
   state.localProjectFolders.add('TempBox');
-  assert.ok(projectTree().includes('data-action="delete-project-folder" data-folder="TempBox"'));
+  assert.ok(!projectTree().includes('data-action="delete-project-folder" data-folder="TempBox"'));
   assert.ok(!projectTree().split('data-folder-key="auto:projects"')[1].split('class="folder-node"')[0].includes('nudge-folder'), 'auto 项目 cannot move');
   assert.ok(!projectTree().split('data-folder-key="auto:projects"')[1].split('</div>')[0].includes('folder-head-actions'), 'auto 项目 has no hover actions');
   deleteProjectFolder('TempBox');
@@ -1450,7 +1582,7 @@ vm.runInContext(`
   assert.ok(state.starredProjectIds.has(pinProject.id));
   assert.ok(projectTree().includes('folder-node auto-folder pin-folder'));
   assert.equal((projectTree().match(new RegExp(projectIdAttr, 'g')) || []).length, beforePinCount + 1, 'starred projects appear in PIN / STAR and stay in 项目');
-  assert.ok(itemMenu(null,pinProject,'').includes('data-menu-action="toggle-project-star"'),'Star remains available from context menu');
+  assert.ok(!itemMenu(null,pinProject,'').includes('data-menu-action="toggle-project-star"'),'project context menu omits Star');
   toggleProjectStar(pinProject);
   assert.ok(!state.starredProjectIds.has(pinProject.id));
   assert.equal((projectTree().match(new RegExp(projectIdAttr, 'g')) || []).length, beforePinCount, 'unstar removes the project from PIN / STAR and keeps the original row');
@@ -1552,34 +1684,9 @@ vm.runInContext(`
   state.openChatFolders.clear();
   revealChatInStructure(locateChat);
   assert.ok(projectChatList().includes('data-chat="'+locateChat.id+'"')&&!projectChatList().includes('data-chat-folder-toggle="auto:stock"'),'ungrouped chat is directly visible without opening the removed automatic group');
-  {
-    const toggleLink=()=>dispatch('click',{target:{dataset:{action:'toggle-project-recent-link'},closest(selector){return selector==='[data-action]'?this:null;}}});
-    state.projectRecentLinked=false;
-    state.selectedChatId=locateChat.id;
-    state.projectId='another-project';
-    locateChat.folder='A/B';
-    state.openFolders.clear();
-    state.openChatFolders.clear();
-    toggleLink();
-    assert.equal(state.projectRecentLinked,true);
-    assert.equal(state.projectId,locateChat.projectId,'enabling link immediately locates the current chat project');
-    assert.ok(state.openChatFolders.has(chatFolderKey('stock','A/B')),'enabling link opens the selected chat path immediately');
-    assert.ok(state.openFolders.has(currentProjectBranch(byProject('stock'))),'enabling link opens the project path');
-    assert.equal(JSON.parse(localStorage.getItem(PREFERENCES_KEY)).projectRecentLinked,true);
-    state.openFolders.clear(); state.openChatFolders.clear();
-    toggleLink();
-    assert.equal(state.projectRecentLinked,false);
-    assert.equal(state.openFolders.size,0);
-    assert.equal(state.openChatFolders.size,0,'disabling link does not open folders');
-    state.selectedChatId='missing-chat';
-    toggleLink();
-    assert.equal(state.openChatFolders.size,0,'no current chat leaves folders alone');
-    toggleLink();
-    state.selectedChatId=locateChat.id;
-  }
   locateChat.folder = locatePrev || '';
-  assert.ok(projectRecentPanel().includes('data-action="toggle-project-recent-link"'), '3 Days keeps the link control');
-  assert.equal((renderProjectPane().match(/toggle-project-recent-link/g) || []).length, 1, 'Projects and Chats headers do not repeat the link control');
+  assert.ok(projectRecentPanel().includes('data-action="open-chat-display"'), 'activity has a shared display menu');
+  assert.ok(!renderProjectPane().includes('toggle-project-recent-link'), 'the link setting no longer has a toolbar control');
   assert.ok(itemMenu(null,projects[1],'').includes('data-menu-action="project-folder-new"'),'Projects folder creation remains in context menu');
   assert.ok(!archivedChatList().includes('没有匹配的对话'),'Project Chats search does not filter the archive drawer');
   assert.ok(!CONFIG_KEYS.some(key=>key.includes('pin')),'tool Pin configuration is removed');
@@ -1600,7 +1707,7 @@ vm.runInContext(`
   chats = [dynamicChat];
   state.selectedChatId = dynamicChat.id;
   hoveredChatId = '';
-  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
+  assert.ok(statusChatMarkup().includes('>'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
   assert.ok(!/<button[^>]* title=/.test(statusChatCurrentMarkup()),'left-side time has no tooltip');
   assert.ok(!/<button[^>]*>[^]*?class="status-duration"/.test(statusChatCurrentMarkup()),'time is outside the metrics action target');
   chats[0]={...dynamicChat,working:true,executionStatus:'inProgress'};
@@ -1610,9 +1717,9 @@ vm.runInContext(`
   assert.ok(!statusChatMarkup().includes('工作中 &lt;对话&gt;'));
   chats.push({...dynamicChat,id:'hovered',title:'另一个',executionMs:5000});
   hoveredChatId = 'hovered';
-  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'), 'hover keeps the selected conversation metrics and timing scope');
+  assert.ok(statusChatMarkup().includes('>'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'), 'hover keeps the selected conversation metrics and timing scope');
   hoveredChatId = '';
-  assert.ok(statusChatMarkup().includes('<span class="status-duration">'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
+  assert.ok(statusChatMarkup().includes('>'+statusLocalTime(dynamicChat.sentAt)+'[12s]</span>'));
   setLanguage('en');
   assert.equal(language(),'en');
   assert.equal(localStorage.getItem('CodexChatPane.language'),'en');
@@ -1641,7 +1748,7 @@ vm.runInContext(`
   assert.ok(!renderTitlebar().includes('data-tab="timeline"'));
   state.allChatsOpen=false;
   const futureReset = Date.now()/1000 + 3600;
-  for (const [used,tone] of [[0,'high'],[75,'medium'],[95,'low']]) {
+  for (const [used,tone] of [[0,'high'],[50,'medium'],[80,'medium'],[80.1,'low'],[90,'low'],[90.1,'critical']]) {
     state.rateLimits = {primary:{used_percent:used,window_minutes:300,resets_at:futureReset}};
     assert.ok(quotaMarkup().includes('quota-ring '+tone));
   }
@@ -1689,7 +1796,7 @@ vm.runInContext(`
   assert.equal(suppressChatOpen,false,'hold without a move still lets the click open the chat');
   const paneHtml = renderProjectPane();
   assert.ok(!paneHtml.includes('data-action="toggle-all-folders"') && !paneHtml.includes('folder-toggle-all'), 'section headers omit the bulk folder arrows');
-  assert.ok(paneHtml.includes('#i-chevron-down') || paneHtml.includes('#i-chevron-right'), 'folder rows retain their disclosure arrows');
+  assert.ok(paneHtml.includes('data-tree-arrow="project-folder"'), 'project folders use their solid disclosure arrows');
   assert.ok(!paneHtml.includes('toggle-select-mode') && !paneHtml.includes('folder-toggle-mark'));
   assert.ok(!paneHtml.includes('data-drop-project-folder='), 'project pane is not a drop target');
   assert.ok(!paneHtml.includes('class="scroll project-chat-list" data-drop-folder='), 'chat pane is not a drop target');
@@ -1812,9 +1919,10 @@ vm.runInContext(`
   state.localProjectFolders.add('Alpha/Child');
   const projectInAlpha = projects[1];
   projectInAlpha.folder = 'Alpha'; projectInAlpha.folders = ['Alpha'];
-  const projectFolderSource = {dataset:{dragFolder:'Alpha'},classList:{add(){},remove(){}},closest(selector){return selector === '.project-structure .folder-row[draggable="true"][data-drag-folder]' ? this : null;}};
+  const projectFolderSource = {dataset:{dragFolder:'Alpha'},classList:{add(){},remove(){}},closest(selector){return selector === '.project-structure .folder-row[data-drag-folder]' ? this : null;}};
   dispatch('dragstart',{target:projectFolderSource,dataTransfer:{setData(){},effectAllowed:''},preventDefault(){}});
-  assert.equal(draggedFolder,null,'Projects folders cannot become drag sources');
+  assert.equal(draggedFolder?.key,'Alpha','an ordinary Projects folder starts its own drag session');
+  endDrag();
   assert.ok(moveProjectFolder('Alpha','Beta'));
   assert.ok(state.localProjectFolders.has('Beta/Alpha'),'right-click folder move can change parent');
   assert.ok(state.localProjectFolders.has('Beta/Alpha/Child'),'nested project folder paths rewrite with the parent');
@@ -1823,27 +1931,24 @@ vm.runInContext(`
   projectInAlpha.folder = ''; projectInAlpha.folders = [];
   state.localProjectFolders.delete('Beta/Alpha'); state.localProjectFolders.delete('Beta/Alpha/Child'); state.localProjectFolders.delete('Beta');
   state.localProjectFolders = new Set(['Beta','Alpha']);
-  assert.ok(nudgeFolder('project','Alpha',-1));
+  assert.ok(reorderProjectFolder('Alpha','Beta','before'));
   assert.deepEqual([...state.localProjectFolders].filter(path => path === 'Alpha' || path === 'Beta'),['Alpha','Beta'], 'up moves a folder above its sibling');
-  assert.equal(nudgeFolder('project','Alpha',-1), false, 'the first folder cannot move up');
-  assert.ok(nudgeFolder('project','Alpha',1));
+  assert.equal(reorderProjectFolder('Alpha','Beta','before'),false,'dropping at the original position does not save a change');
+  assert.ok(reorderProjectFolder('Alpha','Beta','after'));
   assert.deepEqual([...state.localProjectFolders].filter(path => path === 'Alpha' || path === 'Beta'),['Beta','Alpha'], 'down moves a folder below its sibling');
   state.localProjectFolders = new Set(['Beta','Gamma','Alpha']);
-  assert.ok(nudgeFolder('project','Alpha','top'));
+  assert.ok(reorderProjectFolder('Alpha','Beta','before'));
   assert.deepEqual([...state.localProjectFolders].filter(path => path === 'Alpha' || path === 'Beta' || path === 'Gamma'),['Alpha','Beta','Gamma'], 'top stays below auto folders and first among custom folders');
-  assert.equal(nudgeFolder('project','Alpha','top'), false, 'the first custom folder cannot move to top');
-  assert.ok(nudgeFolder('project','Alpha','bottom'));
+  assert.equal(reorderProjectFolder('Alpha','Beta','before'),false,'the first folder is already here');
+  assert.ok(reorderProjectFolder('Alpha','Gamma','after'));
   assert.deepEqual([...state.localProjectFolders].filter(path => path === 'Alpha' || path === 'Beta' || path === 'Gamma'),['Beta','Gamma','Alpha'], 'bottom moves a folder last among custom folders');
-  assert.equal(nudgeFolder('project', AUTO_PROJECT_PIN_KEY, 1), false, 'PIN cannot be moved');
-  assert.equal(nudgeFolder('project', AUTO_PROJECT_FOLDER_KEY, -1), false, '项目 cannot be moved');
+  assert.equal(reorderProjectFolder(AUTO_PROJECT_PIN_KEY,'Alpha','before'),false,'PIN cannot move');
+  assert.equal(reorderProjectFolder('Alpha',AUTO_PROJECT_FOLDER_KEY,'before'),false,'ordinary folders cannot be inserted above 项目');
   assert.equal(nudgeFolder('chat', autoChatPinKey('stock'), 1), false, 'chat PIN cannot be moved');
   assert.equal(nudgeFolder('chat', autoChatFolderKey('stock'), -1), false, '对话 cannot be moved');
   const treeMarkup = projectTree();
-  assert.ok(treeMarkup.includes('data-action="nudge-folder" data-kind="project"'));
-  assert.ok(treeMarkup.includes('data-delta="top"') && treeMarkup.includes('data-delta="bottom"') && treeMarkup.includes('#i-chevrons-up'), 'folders expose move-to-top and move-to-bottom');
-  const hoverActions = treeMarkup.split('folder-head-actions')[1] || '';
-  assert.ok(hoverActions.indexOf('data-delta="top"') < hoverActions.indexOf('data-delta="-1"') && hoverActions.indexOf('nudge-folder') < hoverActions.indexOf('new-project-folder'), 'move buttons sit left of new folder');
-  assert.ok(treeMarkup.indexOf('data-folder-key="auto:pin"') < treeMarkup.indexOf('data-folder-key="auto:projects"'), 'PIN stays above 项目 after custom reorder');
+  assert.ok(treeMarkup.includes('data-drag-folder="Alpha" draggable="true"')&&!treeMarkup.includes('data-action="nudge-folder" data-kind="project"'),'Projects folders replace the four move buttons with dragging');
+  assert.ok(treeMarkup.indexOf('data-folder-key="auto:projects"') < treeMarkup.indexOf('data-drag-folder="Beta"'),'项目 stays ahead of the custom folders after reorder');
   assert.ok(moveProjectFolder('Alpha','Beta'));
   assert.ok(state.localProjectFolders.has('Beta/Alpha'), 'folder parent move stays available without dragging');
   state.localProjectFolders.delete('Beta/Alpha'); state.localProjectFolders.delete('Beta');
@@ -2112,9 +2217,9 @@ await vm.runInContext(`(async () => {
     assert.ok(pendingHistoryIds.has('active-1'),'becoming visible checks outstanding questions immediately');
     assert.equal(pendingFullRefresh,false,'visibility resume does not rescan execution history');
     assert.ok(pendingActivityIds.has('idle') && pendingHistoryRefresh);
-    assert.equal(calls[0].command,'quota','quota refresh stays independent on resume');
+    assert.ok(calls.some(call=>call.command==='quota'),'quota refresh stays independent on resume');
     await flushSourceRefresh();
-    assert.deepEqual(calls.slice(1).map(call=>call.command),['get_chat_tree','get_chat_activity']);
+    assert.deepEqual(calls.map(call=>call.command).filter(command=>!['quota','align_chat_list'].includes(command)),['get_chat_tree','get_chat_activity']);
     reset();
     isPreviewWindow = true;
     previewChatId = 'idle';
@@ -2948,10 +3053,10 @@ await vm.runInContext(`(async () => {
     for(const timer of timeouts.slice(firstTimer))if(timer.milliseconds===DRAG_HOLD_MS&&!timer.cancelled)timer.callback();
     let folderDragPrevented=false;
     dispatch('dragstart',{target:folderHeader,dataTransfer:{setData(){}},preventDefault(){folderDragPrevented=true;}});
-    assert.equal(folderDragPrevented,true,'native folder dragstart is explicitly rejected');
-    assert.equal(draggedFolder,null,'holding a Projects folder header must never arm folder dragging');
-    assert.equal(press,null,'folder headers are not pointer drag sources');
-    assert.equal(folderHeader.attrs.draggable,undefined,'hold must not write draggable back onto a folder');
+    assert.equal(folderDragPrevented,false,'ordinary Projects folders allow native dragstart');
+    assert.equal(draggedFolder?.key,'ReviewProbe','the header starts a folder drag');
+    assert.ok(press?.held,'the folder header is a pointer drag source without a hold');
+    endDrag();
     assert.ok(!('dragCollapse' in document.documentElement.dataset),'folder header hold never collapses the tree');
     state.localProjectFolders=new Set(['F','F/Child','G']);state.openFolders=new Set(['F',AUTO_PROJECT_FOLDER_KEY]);
     projects=['a','b','c'].map(id=>({...saved.projects[0],id,name:id,synthetic:false,folders:['F'],folder:'F'}));
@@ -2984,10 +3089,10 @@ await vm.runInContext(`(async () => {
     beginDrag(event(row('b')));await performDrop(event({closest(){return null;}}));endDrag();
     assert.equal(JSON.stringify({order:folderPreferences.projectOrder,folders:projects.map(p=>p.folders)}),stable,'invalid drop leaves data intact');
     assert.equal(JSON.stringify([...state.openFolders]),afterSuccessOpen);
-    assert.ok(!renderTreeNode(buildTree(projects,state.localProjectFolders)).match(/data-drag-folder="[^"]*" draggable/),'folder headers use buttons rather than dragging');
+    assert.ok(renderTreeNode(buildTree(projects,state.localProjectFolders)).includes('data-drag-folder="G" draggable="true"'),'ordinary folder headers are draggable');
     assert.equal(folderMoveTarget('F','F'),null);assert.equal(folderMoveTarget('F','F/Child'),null);
-    assert.ok(nudgeFolder('project','F/Child','top')===false,'only sibling folders are nudged');
-    assert.ok(nudgeFolder('project','G','top'));assert.deepEqual([...state.localProjectFolders],['G','F','F/Child']);
+    assert.equal(reorderProjectFolder('F/Child','G','before'),false,'dragging folders only changes sibling order');
+    assert.ok(reorderProjectFolder('G','F','before'));assert.deepEqual([...state.localProjectFolders],['G','F','F/Child']);
     assert.deepEqual(expandImportedFolders(compactFolders()).projectOrder,folderPreferences.projectOrder,'export/import preserves per-group ordering');
     saveFolders();assert.ok(validateConfiguration({version:1,data:{[FOLDERS_KEY]:localStorage.getItem(FOLDERS_KEY)}}));
   } finally {endDrag();projects=saved.projects;chats=saved.chats;folderPreferences=saved.folderPreferences;nativeInvoke=saved.nativeInvoke;state.openFolders=saved.open;state.localProjectFolders=saved.locals;state.projectNameSort=saved.sort;state.selectedProjectIds=saved.selected;}
@@ -3010,10 +3115,6 @@ await vm.runInContext(`(async () => {
     state.selectedProjectIds=new Set(['linked-a']);click(row);
     assert.ok(highlighted(),'linked click replaces stale project multiselection');assert.equal(state.selectedProjectIds.size,0);
     assert.ok(projectChatList().includes('data-chat="linked-chat"'));assert.ok(chatRow(chats[0]).includes(' selected'));
-    state.selectedProjectIds=new Set(['linked-a']);state.projectRecentLinked=false;state.projectId='linked-a';state.selectedProjectFolder='Folder A';
-    click(row);assert.deepEqual([...state.selectedProjectIds],['linked-a']);assert.equal(state.projectId,'linked-a');assert.equal(state.selectedProjectFolder,'Folder A','link disabled preserves manual selection');
-    click({dataset:{action:'toggle-project-recent-link'},closest(selector){return selector==='[data-action]'?this:null;}});
-    assert.ok(highlighted(),'enabling link uses the same selection entry point');
     click(row);assert.ok(highlighted(),'normal linked click remains selected');
     assert.ok(!renderProjectPane().includes('class="tree-path"'),'Projects titlebar hides the visible branch path');
   } finally {Object.assign(state,saved.state);projects=saved.projects;chats=saved.chats;nativeInvoke=saved.nativeInvoke;}
@@ -3148,9 +3249,9 @@ await vm.runInContext(`(async()=>{
   assert.equal(requests[0].args.expectedTurns[id],'one','the native model lookup is bound to the requested turn');
   requests[0].resolve([[id,'one','priority',{model:'GPT-6.2-sol',effort:'xhigh'}]]);
   await first;
-  assert.ok(chatModelMarkup(chat).includes('6.2-sol · xh')&&!chatRow(chat).includes('chat-turn-model')&&!chatRow(chat).includes('GPT-6.2-sol'));
+  assert.ok(chatModelMarkup(chat).includes('6.2-S·x')&&!chatRow(chat).includes('chat-turn-model'));
   const activeRow=globalChatRow(chat,true,true);
-  assert.ok(activeRow.includes('6.2-sol · xh</span>')&&!activeRow.includes('GPT-6.2-sol'),'model configuration is only displayed in the suffix');
+  assert.ok(activeRow.includes('6.2-S·x</span>')&&!activeRow.includes('GPT-6.2-sol'),'model configuration is only displayed in the suffix');
   chats[0]={...chat,serviceTier:'default',model:'unsent'};await refreshVisibleChatModels();
   assert.equal(requests.length,1,'a settings-only change does not trigger a model read');
   chats[0]={...chat,turnId:'two'};
@@ -3158,12 +3259,12 @@ await vm.runInContext(`(async()=>{
   chats[0]={...chat,turnId:'three'};
   requests[1].resolve([[id,'two','default',{model:'gpt-obsolete',effort:'low'}]]);
   await obsolete;
-  assert.ok(chatModelMarkup(chats[0]).includes('6.2-sol · xh'),'an old reply leaves the last confirmed display intact');
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-S·x'),'an old reply leaves the last confirmed display intact');
   requests[2].resolve([[id,'three','default',{model:'gpt-6.2-astra'}]]);
   await Promise.resolve();
-  assert.ok(chatModelMarkup(chats[0]).includes('>6.2-astra</span>'),'confirmed model replaces the pair without borrowing old effort');
+  assert.ok(chatModelMarkup(chats[0]).includes('>6.2-A</span>'),'confirmed model replaces the pair without borrowing old effort');
   chats[0]={...chats[0],generation:{turnId:'three',config:{model:'gpt-6.2-astra',effort:'high'}}};
-  assert.ok(chatModelMarkup(chats[0]).includes('6.2-astra · h'),'same-turn live data completes the model label');
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-A·h'),'same-turn live data completes the model label');
   for(let index=0;index<5;index++){
     chats[0]={...chats[0],metricsRevision:index,executionMs:index*1000};await refreshVisibleChatModels();
   }
@@ -3179,7 +3280,18 @@ await vm.runInContext(`(async()=>{
   chats[0]={...chat,turnId:'fast',generation:{turnId:'fast',config:{model:'gpt-6.2-sol',effort:'xhigh'}}};
   await refreshVisibleChatModels();
   assert.equal(requests.length,3,'an opening configuration already delivered by activity needs no model lookup');
-  assert.ok(chatModelMarkup(chats[0]).includes('6.2-sol · xh'));
+  assert.ok(chatModelMarkup(chats[0]).includes('6.2-S·x'));
+  const sideTitle=chatTitleMarkup({...chat,attachedParentId:'parent'},true);
+  assert.ok(sideTitle.indexOf('chat-star-button')<sideTitle.indexOf('side-chat-badge')&&sideTitle.indexOf('side-chat-badge')<sideTitle.indexOf('class="chat-title"')&&sideTitle.includes('>sc</span>'));
+  assert.ok(!chatTitleMarkup(chat,true).includes('side-chat-badge'),'ordinary and manually attached chats get no Side Chat badge');
+  for(const [model,effort,expected] of [
+    ['GPT-6.2-Astra','xhigh','6.2-A·x'],['gpt-6.1 Terra','ultra','6.1-T·U'],
+    ['gpt-6-luna','max','6.0-L·M'],['gpt-6.2-sol','medium','6.2-S·m'],
+    ['gpt-6.2-sol','low','6.2-S·l'],['gpt-6.2-other','high','6.2-other·h'],
+  ]){
+    const configChat={...chat,id:'compact-model',turnId:'label',generation:{turnId:'label',config:{model,effort}}};
+    assert.ok(chatModelMarkup(configChat).includes('>'+expected+'</span>'),expected);
+  }
   document.querySelectorAll=oldQuery;
 })()`,context);
 console.log('Frontend checks passed: source refresh, previews, folders, config, metrics windows, quota tips, scope, async selection, subagent navigation, locale, resizing, idle expiry, model labels and stable project order.');

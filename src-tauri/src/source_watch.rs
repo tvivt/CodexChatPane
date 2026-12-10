@@ -5,13 +5,7 @@ mod windows {
         collections::HashSet, ffi::c_void, os::windows::ffi::OsStrExt, path::Path, sync::Arc,
         thread, time::Duration,
     };
-    use std::{
-        sync::{
-            atomic::{AtomicU64, Ordering},
-            mpsc,
-        },
-        time::Instant,
-    };
+    use std::{sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::Instant};
     use tauri::{Emitter, Manager};
 
     type Handle = *mut c_void;
@@ -23,6 +17,7 @@ mod windows {
     const OPEN_EXISTING: u32 = 3;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const CHANGE_FILTER: u32 = 0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0040;
+    const DESKTOP_LOGS: &str = "desktop-logs";
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -60,6 +55,8 @@ mod windows {
         settings: bool,
         #[serde(skip)]
         chat_tree: bool,
+        #[serde(skip)]
+        desktop_logs: bool,
     }
 
     fn thread_id(path: &str) -> Option<String> {
@@ -80,7 +77,7 @@ mod windows {
     fn classify(path: &str, change: &mut Change, ids: &mut HashSet<String>) {
         let lower = path.to_ascii_lowercase();
         let name = lower.rsplit('\\').next().unwrap_or(&lower);
-        if name == crate::chat_tree::FILE || name == "chat-tree.sqlite-journal" {
+        if name == crate::chat_tree::FILE || name == "pane.sqlite-wal" || name == "pane.sqlite-journal" {
             change.chat_tree = true;
         } else if name == ".codex-global-state.sqlite" || name == ".codex-global-state.sqlite-wal" {
             change.settings = true;
@@ -122,18 +119,11 @@ mod windows {
             while let Ok(first) = receiver.recv() {
                 let until = Instant::now() + Duration::from_millis(200);
                 let mut notices = vec![first];
-                while let Ok(next) =
-                    receiver.recv_timeout(until.saturating_duration_since(Instant::now()))
-                {
+                while let Ok(next) = receiver.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     notices.push(next);
-                    if Instant::now() >= until {
-                        break;
-                    }
+                    if Instant::now() >= until { break; }
                 }
-                debug_logger.debug(format!(
-                    "source_watch batches={}",
-                    serde_json::Value::Array(notices)
-                ));
+                debug_logger.debug(format!("source_watch batches={}", serde_json::Value::Array(notices)));
             }
         });
         let sequence = AtomicU64::new(0);
@@ -141,14 +131,7 @@ mod windows {
             Arc::new(move |mut change| {
                 change.watch_batch = sequence.fetch_add(1, Ordering::Relaxed) + 1;
                 let sent = app.emit("codex-source-changed", &change);
-                record_delivery(
-                    &logger,
-                    &change,
-                    sent.as_ref()
-                        .err()
-                        .map(|error| error.to_string())
-                        .as_deref(),
-                );
+                record_delivery(&logger, &change, sent.as_ref().err().map(|error| error.to_string()).as_deref());
                 if logger.enabled(Level::Debug) {
                     let _ = debug.send(serde_json::json!({
                         "watch": change.watch_batch, "result": if sent.is_ok() { "sent" } else { "send_failed" },
@@ -164,32 +147,34 @@ mod windows {
     }
 
     fn record_delivery(logger: &Logger, change: &Change, error: Option<&str>) {
-        let Some(attempts) = logger.issue("source_watch_delivery", error) else {
-            return;
-        };
+        let Some(attempts) = logger.issue("source_watch_delivery", error) else { return; };
         if let Some(error) = error {
             logger.warn(format!("source_watch watch={} result=send_failed observed=true full={} catalog={} history={} threads={:?} previous_attempts={} error={}",
                 change.watch_batch, change.full, change.catalog, change.history,
                 change.threads.iter().take(24).collect::<Vec<_>>(), attempts, error.replace(['\r','\n'], " ")));
         } else {
-            logger.info(format!(
-                "source_watch watch={} result=delivery_resumed failed_attempts={attempts}",
-                change.watch_batch
-            ));
+            logger.info(format!("source_watch watch={} result=delivery_resumed failed_attempts={attempts}", change.watch_batch));
         }
     }
 
     pub fn start_chat_tree(app: tauri::AppHandle, root: &Path) -> Result<(), String> {
-        watch(
-            Arc::new(move |change| {
-                if change.chat_tree || change.full {
-                    let _ = app.emit_to("main", "pane-chat-tree-changed", ());
+        let home=root.parent().ok_or("invalid Pane directory")?.to_path_buf();
+        let revision=std::sync::Mutex::new(crate::storage::db::open_readonly(&home).ok().and_then(|db|db.query_row("SELECT value FROM meta WHERE key='chat_tree_revision'",[],|r|r.get::<_,String>(0)).ok()));
+        watch(Arc::new(move |change| {
+            if change.chat_tree || change.full {
+                if let Ok(db)=crate::storage::db::open_readonly(&home) {
+                    if let Ok(current)=db.query_row("SELECT value FROM meta WHERE key='chat_tree_revision'",[],|r|r.get::<_,String>(0)) {
+                        if let Ok(mut seen)=revision.lock() {if seen.as_ref()!=Some(&current) {*seen=Some(current);let _=app.emit_to("main","pane-chat-tree-changed",());}}
+                    }
                 }
-            }),
-            root,
-            String::new(),
-            false,
-        )
+            }
+        }), root, String::new(), false)
+    }
+
+    pub fn start_desktop_logs(app: tauri::AppHandle, root: &Path) -> Result<(), String> {
+        watch(Arc::new(move |_| {
+            let _ = app.emit_to("main", "codex-desktop-logs-changed", ());
+        }), root, DESKTOP_LOGS.into(), true)
     }
 
     fn watch(
@@ -205,7 +190,8 @@ mod windows {
         }
         let directory = directory as usize;
         let root = root.to_path_buf();
-        let mut settings = crate::source::global_state_settings(&root).ok();
+        let desktop_logs = prefix == DESKTOP_LOGS;
+        let mut settings = if desktop_logs { None } else { crate::source::global_state_settings(&root).ok() };
         thread::spawn(move || {
             let mut directory = directory as Handle;
             let mut buffer = [0u8; 64 * 1024];
@@ -269,10 +255,15 @@ mod windows {
                         );
                         let action =
                             u32::from_ne_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
-                        classify(&format!("{prefix}{path}"), &mut change, &mut ids);
-                        // A rollout can move or be replaced under the same thread ID.
-                        if recursive && action != 3 {
-                            change.catalog = true;
+                        if desktop_logs {
+                            let name = path.rsplit('\\').next().unwrap_or(&path);
+                            change.desktop_logs |= name.starts_with("codex-desktop-") && name.ends_with(".log");
+                        } else {
+                            classify(&format!("{prefix}{path}"), &mut change, &mut ids);
+                            // A rollout can move or be replaced under the same thread ID.
+                            if recursive && action != 3 {
+                                change.catalog = true;
+                            }
                         }
                         if next == 0 {
                             break;
@@ -297,11 +288,7 @@ mod windows {
                             }
                         }
                     }
-                    if change.full
-                        || change.catalog
-                        || change.history
-                        || change.chat_tree
-                        || !change.threads.is_empty()
+                    if change.full || change.catalog || change.history || change.chat_tree || change.desktop_logs || !change.threads.is_empty()
                     {
                         emit(change);
                     }
@@ -336,11 +323,7 @@ mod windows {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("watch.log");
             let logger = Logger::new(path.clone(), Level::Info);
-            let mut change = Change {
-                history: true,
-                threads: vec!["test-thread".into()],
-                ..Default::default()
-            };
+            let mut change = Change { history: true, threads: vec!["test-thread".into()], ..Default::default() };
             for id in 1..=50 {
                 change.watch_batch = id;
                 record_delivery(&logger, &change, Some("fixture bridge unavailable"));
@@ -349,10 +332,7 @@ mod windows {
             record_delivery(&logger, &change, None);
             let log = std::fs::read_to_string(path).unwrap();
             assert_eq!(log.lines().count(), 2);
-            assert!(
-                log.contains("watch=1 result=send_failed observed=true")
-                    && log.contains("watch=51 result=delivery_resumed failed_attempts=50")
-            );
+            assert!(log.contains("watch=1 result=send_failed observed=true") && log.contains("watch=51 result=delivery_resumed failed_attempts=50"));
         }
         #[test]
         fn metadata_notifications() {
@@ -489,7 +469,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::{start, start_chat_tree};
+pub use windows::{start, start_chat_tree, start_desktop_logs};
 
 #[cfg(not(windows))]
 pub fn start(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> {
@@ -497,6 +477,4 @@ pub fn start(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn start_chat_tree(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> {
-    Ok(())
-}
+pub fn start_chat_tree(_: tauri::AppHandle, _: &std::path::Path) -> Result<(), String> { Ok(()) }

@@ -79,27 +79,34 @@ impl Collector {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn reuse(
     home: &Path,
     id: &str,
     signature: &str,
     rows: &[Observation],
 ) -> Result<(), String> {
-    database(home)?.execute("INSERT INTO quota_log_files VALUES(?1,?2,?3,NULL) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,data=excluded.data,error=NULL",params![id,signature,serde_json::to_string(rows).map_err(|e|e.to_string())?]).map(|_|()).map_err(|e|e.to_string())
+    let identity=context::identity(home)?;
+    let db=database(home)?;
+    context::with_current(home,&identity,||{
+        let rows=merge_observations(&db,id,rows)?;
+        db.execute("INSERT OR REPLACE INTO scoped_quota_log_files VALUES(?1,?2,?3,NULL)",params![id,signature,serde_json::to_string(&rows).map_err(|e|e.to_string())?]).map(|_|()).map_err(|e|e.to_string())
+    })
+}
+
+fn merge_observations(db:&Connection,id:&str,rows:&[Observation])->Result<Vec<Observation>,String>{
+    let old:Option<String>=db.query_row("SELECT data FROM scoped_quota_log_files WHERE id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    combine_observations(old.as_deref(),rows)
+}
+pub(crate) fn combine_observations(old:Option<&str>,rows:&[Observation])->Result<Vec<Observation>,String>{
+    let mut merged=std::collections::BTreeMap::new();
+    if let Some(body)=old {for row in serde_json::from_str::<Vec<Observation>>(&body).map_err(|e|e.to_string())?{merged.insert((row.at,row.account.clone()),row);}}
+    for row in rows {let key=(row.at,row.account.clone());let mut value=row.clone();if let Some(old)=merged.get(&key){if serde_json::to_value(&old.value).ok()==serde_json::to_value(&row.value).ok(){value.until=value.until.max(old.until);}}merged.insert(key,value);}
+    Ok(merged.into_values().collect())
 }
 
 fn database(home: &Path) -> Result<Connection, String> {
-    let db = context::database(home)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS quota_log_files(id TEXT PRIMARY KEY,signature TEXT NOT NULL,data TEXT NOT NULL,error TEXT);
-        CREATE TABLE IF NOT EXISTS quota_log_range(id INTEGER PRIMARY KEY CHECK(id=1),start INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS quota_log_months(start INTEGER PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS quota_log_revision(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL);
-        INSERT OR IGNORE INTO quota_log_revision VALUES(1,0);
-        CREATE TRIGGER IF NOT EXISTS quota_log_insert AFTER INSERT ON quota_log_files BEGIN UPDATE quota_log_revision SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS quota_log_update AFTER UPDATE OF data,error ON quota_log_files WHEN OLD.data IS NOT NEW.data OR OLD.error IS NOT NEW.error BEGIN UPDATE quota_log_revision SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS quota_log_delete AFTER DELETE ON quota_log_files BEGIN UPDATE quota_log_revision SET revision=revision+1; END;")
-        .map_err(|e| e.to_string())?;
-    Ok(db)
+    context::database(home)
 }
 
 pub(super) fn version(home: &Path) -> Result<(String, i64, Option<i64>, i64, i64), String> {
@@ -107,16 +114,16 @@ pub(super) fn version(home: &Path) -> Result<(String, i64, Option<i64>, i64, i64
     let db = database(home)?;
     let revision: i64 = db
         .query_row(
-            "SELECT revision FROM quota_log_revision WHERE id=1",
+            "SELECT revision FROM scoped_quota_log_revision WHERE id=1",
             [],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
     let start: Option<i64> = db
-        .query_row("SELECT MIN(start) FROM quota_log_range", [], |r| r.get(0))
+        .query_row("SELECT MIN(start) FROM scoped_quota_log_range", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let months: i64 = db
-        .query_row("SELECT COUNT(*) FROM quota_log_months", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM scoped_quota_log_months", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     static MAXIMA: OnceLock<Mutex<Vec<(String, i64, i64)>>> = OnceLock::new();
     let maxima = MAXIMA.get_or_init(Default::default);
@@ -129,7 +136,7 @@ pub(super) fn version(home: &Path) -> Result<(String, i64, Option<i64>, i64, i64
     let max = if let Some(value) = saved {
         value
     } else {
-        let value=db.query_row("SELECT COALESCE(MAX(json_extract(observation.value,'$.until')),0) FROM quota_log_files file,json_each(CASE WHEN json_valid(file.data) THEN file.data ELSE '[]' END) observation",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?;
+        let value=db.query_row("SELECT COALESCE(MAX(json_extract(observation.value,'$.until')),0) FROM scoped_quota_log_files file,json_each(CASE WHEN json_valid(file.data) THEN file.data ELSE '[]' END) observation",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?;
         let mut saved = maxima.lock().map_err(|e| e.to_string())?;
         saved.retain(|(key, _, _)| key != &identity);
         saved.push((identity.clone(), revision, value));
@@ -171,9 +178,8 @@ fn import_shared(home: &Path, before: Option<i64>, identity: &str) -> Result<(),
     index_range(home, from, to, identity)?;
     let mut db = database(home)?;
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    tx.execute("INSERT INTO quota_log_range VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET start=MIN(start,excluded.start)", [from]).map_err(|e| e.to_string())?;
-    tx.execute("INSERT OR IGNORE INTO quota_log_months VALUES(?1)", [from])
-        .map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO scoped_quota_log_range VALUES(1,?1)", [from]).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR IGNORE INTO scoped_quota_log_months VALUES(?1)", [from]).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -202,7 +208,7 @@ pub(super) fn index_range(home: &Path, from: i64, to: i64, identity: &str) -> Re
         }
         let saved: Option<(String, String)> = db
             .query_row(
-                "SELECT signature,data FROM quota_log_files WHERE id=?1",
+                "SELECT signature,data FROM scoped_quota_log_files WHERE id=?1",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -230,11 +236,13 @@ pub(super) fn index_range(home: &Path, from: i64, to: i64, identity: &str) -> Re
         }
         match result {
             Ok((stamp, data)) => {
-                db.execute("INSERT INTO quota_log_files VALUES(?1,?2,?3,NULL) ON CONFLICT(id) DO UPDATE SET signature=excluded.signature,data=excluded.data,error=NULL", params![id,stamp,data]).map_err(|e| e.to_string())?;
+                let rows:Vec<Observation>=serde_json::from_str(&data).map_err(|e|e.to_string())?;
+                let rows=merge_observations(&db,&id,&rows)?;
+                context::with_current(home,identity,||db.execute("INSERT OR REPLACE INTO scoped_quota_log_files VALUES(?1,?2,?3,NULL)", params![id,stamp,serde_json::to_string(&rows).map_err(|e|e.to_string())?]).map(|_|()).map_err(|e|e.to_string()))?;
             }
             Err(error) => {
                 complete = false;
-                db.execute("INSERT INTO quota_log_files VALUES(?1,'','[]',?2) ON CONFLICT(id) DO UPDATE SET signature='',error=excluded.error", params![id,error]).map_err(|e| e.to_string())?;
+                db.execute("INSERT OR REPLACE INTO scoped_quota_log_files VALUES(?1,'','[]',?2)", params![id,error]).map_err(|e| e.to_string())?;
             }
         }
     }
@@ -287,7 +295,7 @@ pub(super) fn merge(
     let mut warnings = Vec::new();
     let mut unknown = false;
     let mut statement = db
-        .prepare("SELECT data,error FROM quota_log_files")
+        .prepare("SELECT data,error FROM scoped_quota_log_files")
         .map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([], |r| {
@@ -349,7 +357,7 @@ pub(super) fn merge(
     let mut before = month_start(super::now())?;
     while db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM quota_log_months WHERE start=?1)",
+            "SELECT EXISTS(SELECT 1 FROM scoped_quota_log_months WHERE start=?1)",
             [before],
             |r| r.get::<_, bool>(0),
         )
@@ -419,94 +427,45 @@ mod tests {
     #[test]
     fn startup_notices_replay_observed_offline_resets_once() {
         use super::super::{catch_up_notices, mark_notices_seen, notices, start_notice_tracking};
-        let dir = fixture();
-        let home = dir.path();
-        let db = crate::usage::database(home).unwrap();
-        let record = |date: &str, used: f64, deadline: &str| {
-            let mut value =
-                quota("offline", date, used, deadline)["payload"]["rate_limits"].clone();
-            value["account_id"] = json!("account");
-            db.execute(
-                "INSERT INTO quota_samples(at,until,account,data) VALUES(?1,?1,'account',?2)",
-                params![at(date), value.to_string()],
-            )
-            .unwrap();
+        let dir=fixture();
+        let home=dir.path();
+        let db=crate::usage::database(home).unwrap();
+        let record=|date:&str,used:f64,deadline:&str| {
+            let mut value=quota("offline",date,used,deadline)["payload"]["rate_limits"].clone();
+            value["account_id"]=json!("account");
+            db.execute("INSERT INTO quota_samples(at,until,account,data) VALUES(?1,?1,'account',?2)",params![at(date),value.to_string()]).unwrap();
         };
-        record("2026-10-05T23:40:00Z", 65.0, "2026-10-06T00:00:00Z");
-        record("2026-10-05T23:59:25Z", 70.0, "2026-10-06T00:00:00Z");
-        start_notice_tracking(home, "account").unwrap();
-        record("2026-10-13T00:02:00Z", 4.0, "2026-10-20T00:00:00Z");
-        assert!(
-            notices(home).unwrap().cycles.len() <= 1,
-            "elapsed dates alone do not create one event per period"
-        );
-        log(
-            home,
-            "offline",
-            "user",
-            "2026-10-06T00:00:00Z",
-            vec![
-                json!({"type":"session_meta","payload":{"id":"offline","creator_account_id":"account"}}),
-                quota(
-                    "offline",
-                    "2026-10-06T00:00:00Z",
-                    2.0,
-                    "2026-10-13T00:00:00Z",
-                ),
-                quota(
-                    "offline",
-                    "2026-10-12T23:59:45Z",
-                    80.0,
-                    "2026-10-13T00:00:00Z",
-                ),
-                quota(
-                    "offline",
-                    "2026-10-13T00:00:09Z",
-                    1.0,
-                    "2026-10-20T00:00:00Z",
-                ),
-            ],
-        );
+        record("2026-10-05T23:40:00Z",65.0,"2026-10-06T00:00:00Z");
+        record("2026-10-05T23:59:25Z",70.0,"2026-10-06T00:00:00Z");
+        start_notice_tracking(home,"account").unwrap();
+        record("2026-10-13T00:02:00Z",4.0,"2026-10-20T00:00:00Z");
+        assert!(notices(home).unwrap().cycles.len()<=1,"elapsed dates alone do not create one event per period");
+        log(home,"offline","user","2026-10-06T00:00:00Z",vec![
+            json!({"type":"session_meta","payload":{"id":"offline","creator_account_id":"account"}}),
+            quota("offline","2026-10-06T00:00:00Z",2.0,"2026-10-13T00:00:00Z"),
+            quota("offline","2026-10-12T23:59:45Z",80.0,"2026-10-13T00:00:00Z"),
+            quota("offline","2026-10-13T00:00:09Z",1.0,"2026-10-20T00:00:00Z"),
+        ]);
         catch_up_notices(home).unwrap();
-        let listing = notices(home).unwrap();
-        let current = listing
-            .current
-            .as_ref()
-            .expect("current W period is separately available for browsing");
-        assert_eq!(current.minutes, 10080);
+        let listing=notices(home).unwrap();
+        let current=listing.current.as_ref().expect("current W period is separately available for browsing");
+        assert_eq!(current.minutes,10080);
         assert!(current.ended_at.is_none());
         assert!(current.started_at.is_some());
         assert!(serde_json::to_value(&listing).unwrap()["current"]["endedAt"].is_null());
-        let events = listing.cycles;
-        assert_eq!(
-            events
-                .iter()
-                .map(|c| c.ended_at.unwrap())
-                .collect::<Vec<_>>(),
-            vec![at("2026-10-13T00:00:00Z"), at("2026-10-06T00:00:00Z")]
-        );
-        assert!(events
-            .iter()
-            .all(|c| !c.acknowledged && c.reset_type.as_deref() == Some("natural")));
-        let ids: Vec<_> = events
-            .iter()
-            .map(|c| c.notice_id.clone().unwrap())
-            .collect();
-        mark_notices_seen(home, "account", &ids).unwrap();
+        let events=listing.cycles;
+        assert_eq!(events.iter().map(|c|c.ended_at.unwrap()).collect::<Vec<_>>(),vec![at("2026-10-13T00:00:00Z"),at("2026-10-06T00:00:00Z")]);
+        assert!(events.iter().all(|c|!c.acknowledged&&c.reset_type.as_deref()==Some("natural")));
+        let ids:Vec<_>=events.iter().map(|c| c.notice_id.clone().unwrap()).collect();
+        mark_notices_seen(home,"account",&ids).unwrap();
         catch_up_notices(home).unwrap();
-        let again = notices(home).unwrap().cycles;
-        assert_eq!(
-            again
-                .iter()
-                .map(|c| c.notice_id.clone().unwrap())
-                .collect::<Vec<_>>(),
-            ids
-        );
-        assert!(again.iter().all(|c| c.acknowledged));
-        context::confirm(home, Some("another")).unwrap();
-        let other = notices(home).unwrap();
-        assert!(other.cycles.is_empty() && other.current.is_none());
-        assert!(mark_notices_seen(home, "account", &ids).is_err());
+        let again=notices(home).unwrap().cycles;
+        assert_eq!(again.iter().map(|c| c.notice_id.clone().unwrap()).collect::<Vec<_>>(),ids);
+        assert!(again.iter().all(|c|c.acknowledged));
+        context::confirm(home,Some("another")).unwrap();
+        let other=notices(home).unwrap();
+        assert!(other.cycles.is_empty()&&other.current.is_none());
+        assert!(mark_notices_seen(home,"account",&ids).is_err());
     }
     #[test]
     fn compressed_history_is_cached_and_period_tokens_exclude_inherited_and_duplicate_requests() {
@@ -694,7 +653,7 @@ mod tests {
             database(home)
                 .unwrap()
                 .query_row(
-                    "SELECT COUNT(*) FROM quota_log_files WHERE id='sep'",
+                    "SELECT COUNT(*) FROM scoped_quota_log_files WHERE id='sep'",
                     [],
                     |r| r.get::<_, i64>(0)
                 )

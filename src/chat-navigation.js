@@ -24,3 +24,39 @@ export function createChatNavigation({open, changed = () => {}}) {
   }
   return {snapshot,invalidate,open:id=>visit(id),go:offset=>visit(null,offset),back:()=>visit(null,-1),forward:()=>visit(null,1)};
 }
+
+export function createDesktopFollowGate(now = Date.now) {
+  const pending = new Map();
+  let desktopId = '', lastEvent = '', revision = 0;
+  function expire(time) {
+    for (const [id, request] of pending) {
+      if (time-request.at>=30_000) pending.delete(id);
+    }
+  }
+  return {
+    get revision() { return revision; },
+    request(id) {
+      const at=now();
+      expire(at);
+      const request={at};
+      pending.set(id,request);
+      revision++;
+      return () => { if (pending.get(id)===request) pending.delete(id); };
+    },
+    observe(event,id) {
+      if (event===lastEvent) return false;
+      lastEvent=event;
+      expire(now());
+      const matched=pending.get(id);
+      const at=Number(event.split(':').at(-1))/1e6;
+      if (matched && (!Number.isFinite(at)||at>=matched.at)) {
+        pending.delete(id);
+        desktopId=id;
+        return false;
+      }
+      if (matched || id===desktopId || [...pending.values()].some(request=>Number.isFinite(at)&&at<request.at)) return false;
+      desktopId=id;
+      return true;
+    }
+  };
+}

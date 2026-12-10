@@ -1,12 +1,12 @@
 
 import { createDynamicStore } from './dynamic.js';
 import { t, ui, setLanguage, language, configureLanguagePersistence } from './i18n.js';
-import {createUsageView, resetCardsTip, createQuotaNoticeView, quotaCompact, usagePriceDate} from './usage.js';
+import {createUsageView, resetCardsTip, resetCardUrgency, createQuotaNoticeView, quotaCompact, usagePriceDate} from './usage.js';
 import {version as appVersion} from '../package.json';
 import {createCodexRadar} from './codex-radar-view.js';
-import {createChatNavigation} from './chat-navigation.js';
+import {createChatNavigation,createDesktopFollowGate} from './chat-navigation.js';
 import {readChatParents,chatTreeSelectionRoots,chatTreeDescendants,chatTreeProject,chatForest,chatFolderRoots,visibleChatBranches} from './chat-tree.js';
-import {aggregateRequestSpeed,countActiveSpeedAgents,currentRequestSpeed,modelRequestActive,chatSpeedActive,turnLatestRequest} from './request-speed.js';
+import {aggregateRequestSpeed,countActiveSpeedAgents,currentRequestSpeed,modelRequestActive,chatSpeedActive,turnLatestRequest,tooltipRequestSpeeds} from './request-speed.js';
 const nativeInvoke = window.__PANE_TEST_INSTANCE__ ? undefined : window.__TAURI__?.core?.invoke;
 const quotaNoticeView = createQuotaNoticeView({invoke:(...args)=>nativeInvoke(...args),element:()=>document.getElementById('quota-reset-notice')});
 const nativeWindow = window.__PANE_TEST_INSTANCE__ ? undefined : window.__TAURI__?.window?.getCurrentWindow();
@@ -22,6 +22,7 @@ const isRadarWindow = new URLSearchParams(window.location?.search || '').get('ra
 const isChatTreePickerWindow = new URLSearchParams(window.location?.search || '').get('chat-tree-picker') === '1';
 const isAuxiliaryWindow = isPreviewWindow || isMetricsWindow || isUsageWindow || isRadarWindow || isChatTreePickerWindow;
 const radarView = !isAuxiliaryWindow || isRadarWindow ? createCodexRadar({document,window,invoke:nativeInvoke,storage:localStorage,language,popup:isRadarWindow,enabled:()=>state.codexRadarEnabled===true,loadConfig:async()=>{await loadToolConfig();render();}}) : null;
+const desktopFollow = createDesktopFollowGate();
 const chatNavigation = createChatNavigation({
   open:async(id,navigate,isCurrent)=>{
     const chat=chats.find(c=>c.id===id);
@@ -30,7 +31,7 @@ const chatNavigation = createChatNavigation({
   changed:()=>updateHistoryControls(),
 });
 configureLanguagePersistence(!nativeInvoke);
-const dynamicStorage = nativeInvoke ? {getItem: key => localStorage.getItem(key), setItem() {}} : localStorage;
+const dynamicStorage = nativeInvoke ? {getItem:()=>null, setItem() {}} : localStorage;
 const dynamic = createDynamicStore(dynamicStorage);
 const THEME_MODES = ['light','dark','system'];
 const systemLightTheme = window.matchMedia?.('(prefers-color-scheme: light)');
@@ -82,6 +83,8 @@ const state = {
   windowMode: 'codex',
   windowMaximized: false,
   rateLimits: null,
+  resetCards: null,
+  quotaRefreshMinutes: 3,
   selectedChatId: "",
   tab: 'project',
   projectQuery: "",
@@ -155,6 +158,8 @@ const state = {
   previewPinned: false,
   previewEnabled: false,
   showChatModels: true,
+  showChatStars: true,
+  showSideChats: true,
   codexRadarEnabled: false,
   showDateBars: true,
   logLevel: 'info',
@@ -184,25 +189,26 @@ function recentControls(value) {
     recentStatus:['all','error','waiting','unread','working','read'].includes(saved.recentStatus)?saved.recentStatus:'all',
     recentStarOnly:saved.recentStarOnly===true,
     recentExcludedProjectIds:Array.isArray(saved.recentExcludedProjectIds)?[...new Set(saved.recentExcludedProjectIds.filter(id=>typeof id==='string'&&id.length>0&&id.length<=4096))]:[],
-    recentProjectMode:['groups','blocks','flat','hidden'].includes(saved.recentProjectMode)?saved.recentProjectMode:'flat',
+    recentProjectMode:['groups','hidden'].includes(saved.recentProjectMode)?saved.recentProjectMode:'hidden',
     recentChatSort:saved.recentChatSort==='custom'?'custom':'status-asc',
     recentProjectSort:['off','asc','desc','custom'].includes(saved.recentProjectSort)?saved.recentProjectSort:'off',
     showRecentPinned:saved.showRecentPinned===true
   };
 }
 const PREFERENCES_KEY = 'CodexChatPane.preferences-v1';
-const preferenceFields = ['projectChatLayout','openProjectId','openProjectBranch','openPinnedProjectIds','openPinnedChatFolders','archiveProjectIds','chatFolderOpenVersion','projectId', 'dynamicProjectSort', 'recentProjectSort', 'recentProjectOrder', 'recentChatOrder', 'recentPinnedChatOrder', 'recentPinnedProjectOrder', 'showRecentPinned', 'recentKeywordRules', 'dynamicChatOrder', ...CHAT_SORT_FIELDS, 'projectRecentLinked', 'recentProjectColumnVisible','recentProjectMode', 'chatsLowerPanel', 'projectArchiveOpen', 'projectsCollapsed', 'projectChatsCollapsed', 'projectFilterVersion', 'chatProjectFilter', 'recentExcludedProjectIds', 'chatDays', 'globalProjectSort', 'nameSort', 'projectNameSort', 'projectTimelineIncludesArchived', 'globalTimelineIncludesArchived', 'chatArchiveOpen', 'chatTimelineOpen', 'globalTimelineOpen', 'recycleHeight', 'chatTimelineHeight', 'archiveHeight', 'projectStructureHeight', 'projectRecentHeight', 'projectRecentTimeWidth', 'projectRecentProjectWidth', 'projectChatTimeWidth', 'chatTimeWidth', 'chatProjectWidth', 'chatsLowerHeight', 'openFolders', 'openChatFolders'];
-preferenceFields.push('collapsedChatBranches','openStructureChatBranches','recentStatus','recentStarOnly','allChatsControls','pinnedChatDays','recentProjectDays','recentCatalogThrough','showChatModels');
+const preferenceFields = ['projectChatLayout','openProjectId','openProjectBranch','openPinnedProjectIds','openPinnedChatFolders','archiveProjectIds','chatFolderOpenVersion','projectId', 'dynamicProjectSort', 'recentProjectSort', 'recentProjectOrder', 'recentChatOrder', 'recentPinnedChatOrder', 'recentPinnedProjectOrder', 'showRecentPinned', 'recentKeywordRules', 'dynamicChatOrder', ...CHAT_SORT_FIELDS, 'recentProjectColumnVisible','recentProjectMode', 'chatsLowerPanel', 'projectArchiveOpen', 'projectsCollapsed', 'projectChatsCollapsed', 'projectFilterVersion', 'chatProjectFilter', 'recentExcludedProjectIds', 'chatDays', 'globalProjectSort', 'nameSort', 'projectNameSort', 'projectTimelineIncludesArchived', 'globalTimelineIncludesArchived', 'chatArchiveOpen', 'chatTimelineOpen', 'globalTimelineOpen', 'recycleHeight', 'chatTimelineHeight', 'archiveHeight', 'projectStructureHeight', 'projectRecentHeight', 'projectRecentTimeWidth', 'projectRecentProjectWidth', 'projectChatTimeWidth', 'chatTimeWidth', 'chatProjectWidth', 'chatsLowerHeight', 'openFolders', 'openChatFolders'];
+preferenceFields.push('collapsedChatBranches','openStructureChatBranches','recentStatus','recentStarOnly','allChatsControls','allChatsDates','pinnedChatDays','recentProjectDays','recentCatalogThrough','showChatModels','showChatStars');
+preferenceFields.push('showSideChats');
 const browserPreferenceFields = [...preferenceFields, 'theme', 'windowMode', 'singlePaneWidth', 'showDateBars', 'previewEnabled'];
 let savedPreferences = {};
-try { savedPreferences = JSON.parse(localStorage.getItem(PREFERENCES_KEY) || '{}') || {}; } catch {}
+if(!nativeInvoke)try { savedPreferences = JSON.parse(localStorage.getItem(PREFERENCES_KEY) || '{}') || {}; } catch {}
 for (const field of browserPreferenceFields) {
   const value = savedPreferences[field];
   if (typeof value === typeof state[field] && (typeof value !== 'number' || Number.isFinite(value) && value >= 0)) state[field] = value;
 }
 if (typeof savedPreferences.dynamicProjectSort === 'boolean') state.dynamicProjectSort = savedPreferences.dynamicProjectSort ? 'asc' : 'off';
-state.recentProjectMode = ['groups','blocks','flat','hidden'].includes(savedPreferences.recentProjectMode) ? savedPreferences.recentProjectMode : state.recentProjectColumnVisible ? 'flat' : 'groups';
-state.recentProjectColumnVisible = ['blocks','flat'].includes(state.recentProjectMode);
+state.recentProjectMode = savedPreferences.recentProjectMode==='hidden' ? 'hidden' : 'groups';
+state.recentProjectColumnVisible = false;
 state.recentStatus=recentControls(state).recentStatus;
 state.allChatsControls=recentControls(savedPreferences.allChatsControls);
 function legacyProjectSelection(saved, version) {
@@ -224,6 +230,7 @@ state.recentExcludedProjectIds = loadRecentProjectExclusions(savedPreferences);
 state.projectFilterVersion = 2;
 for (const field of ['openFolders', 'openChatFolders','openPinnedChatFolders','openPinnedProjectIds','archiveProjectIds']) if (Array.isArray(savedPreferences[field])) state[field] = new Set(savedPreferences[field].filter(item => typeof item === 'string'));
 state.chatParents = new Map();
+let manualChatParents = new Map();
 let chatTreeRevision = -1;
 state.collapsedChatBranches = new Set(Array.isArray(savedPreferences.collapsedChatBranches) ? savedPreferences.collapsedChatBranches.filter(key=>typeof key==='string'&&key.length<=4096) : []);
 state.openStructureChatBranches = new Set(Array.isArray(savedPreferences.openStructureChatBranches) ? savedPreferences.openStructureChatBranches.filter(key=>typeof key==='string'&&key.length<=4096) : []);
@@ -252,18 +259,66 @@ const validCalendarDate = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2
 const validDateRange = value => Array.isArray(value) && value.length===2 && value.every(validCalendarDate) && value[0]<=value[1];
 const validRecentDateRule = value => validRecentDays(value)||validDateRange(value);
 const validProjectDays = ([id,days]) => id.length>0 && id.length<=4096 && validRecentDateRule(days);
+const projectDayOverrides = value => Object.fromEntries(Object.entries(value||{}).filter(validProjectDays));
 if (validDateRange(savedPreferences.chatDays)) state.chatDays=savedPreferences.chatDays;
 state.pinnedChatDays=validRecentDateRule(savedPreferences.pinnedChatDays)?savedPreferences.pinnedChatDays:null;
-state.recentProjectDays=Object.fromEntries(Object.entries(state.recentProjectDays||{}).filter(validProjectDays));
-const projectRecentDays = id => Object.hasOwn(state.recentProjectDays,id) ? state.recentProjectDays[id] : state.chatDays;
-const pinnedRecentDays = () => state.pinnedChatDays ?? state.chatDays;
+state.recentProjectDays=projectDayOverrides(state.recentProjectDays);
+const savedAllChatsDates=savedPreferences.allChatsDates;
+state.allChatsDates={
+  chatDays:validRecentDateRule(savedAllChatsDates?.chatDays)?savedAllChatsDates.chatDays:0,
+  pinnedChatDays:validRecentDateRule(savedAllChatsDates?.pinnedChatDays)?savedAllChatsDates.pinnedChatDays:null,
+  recentProjectDays:projectDayOverrides(savedAllChatsDates?.recentProjectDays)
+};
+const recentDateSettings = (all=state.allChatsOpen) => all ? state.allChatsDates : state;
+const projectRecentDays = (id,all) => {
+  const {chatDays,recentProjectDays}=recentDateSettings(all);
+  return Object.hasOwn(recentProjectDays,id)?recentProjectDays[id]:chatDays;
+};
+const pinnedRecentDays = () => {
+  const {pinnedChatDays,chatDays}=recentDateSettings();
+  return pinnedChatDays??chatDays;
+};
 let allChatsReturn = null;
 const preferenceValue = field => {
   const value=state.allChatsOpen&&field==='allChatsControls'?recentControls(state):state.allChatsOpen&&Object.hasOwn(allChatsReturn?.values||{},field)?allChatsReturn.values[field]:state[field];
   return value instanceof Set?[...value]:value;
 };
-const savePreferences = () => localStorage.setItem(PREFERENCES_KEY, JSON.stringify(Object.fromEntries((nativeInvoke ? preferenceFields : browserPreferenceFields).map(field => [field, preferenceValue(field)]))));
-if (!isAuxiliaryWindow && !Array.isArray(savedPreferences.recentExcludedProjectIds) && Object.hasOwn(savedPreferences,'recentProjectFilter')) {
+let nativePreferencesLoaded = !nativeInvoke, savedNativePreferences = {}, preferenceTimer=0;
+const savePreferences = () => {
+  const values=Object.fromEntries((nativeInvoke?preferenceFields:browserPreferenceFields).map(field=>[field,preferenceValue(field)]));
+  if(!nativeInvoke){localStorage.setItem(PREFERENCES_KEY,JSON.stringify(values));return;}
+  if(!nativePreferencesLoaded||isAuxiliaryWindow)return;
+  clearTimeout(preferenceTimer);
+  preferenceTimer=setTimeout(()=>{
+    const patch=Object.fromEntries(Object.entries(values).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(savedNativePreferences[key])));
+    if(Object.keys(patch).length)void nativeInvoke('patch_ui_preferences',{patch}).then(()=>Object.assign(savedNativePreferences,patch)).catch(error=>showToast(t('无法保存工具配置'),String(error),'error'));
+  },160);
+};
+let nativePreferencesPromise=null;
+async function loadNativePreferences(){
+  if(!nativeInvoke||nativePreferencesLoaded)return;
+  if(nativePreferencesPromise)return nativePreferencesPromise;
+  nativePreferencesPromise=readNativePreferences().finally(()=>{nativePreferencesPromise=null;});
+  return nativePreferencesPromise;
+}
+async function readNativePreferences(){
+  const preferences=await nativeInvoke('get_ui_preferences');
+  savedNativePreferences=preferences||{};
+  for(const field of preferenceFields){
+    const value=preferences?.[field];
+    if(value===undefined)continue;
+    if(state[field] instanceof Set&&Array.isArray(value))state[field]=new Set(value.filter(item=>typeof item==='string'));
+    else if(['chatDays','pinnedChatDays'].includes(field)&&validRecentDateRule(value))state[field]=value;
+    else if(field==='chatProjectFilter'&&(value===null||Array.isArray(value)))state[field]=value;
+    else if(typeof value===typeof state[field]&&(typeof value!=='number'||Number.isFinite(value)))state[field]=value;
+  }
+  state.recentExcludedProjectIds=loadRecentProjectExclusions(preferences||{});
+  state.recentProjectMode=state.recentProjectMode==='hidden'?'hidden':'groups';
+  state.allChatsControls=recentControls(state.allChatsControls);
+  state.recentProjectDays=projectDayOverrides(state.recentProjectDays);
+  nativePreferencesLoaded=true;
+}
+if (!nativeInvoke && !isAuxiliaryWindow && !Array.isArray(savedPreferences.recentExcludedProjectIds) && Object.hasOwn(savedPreferences,'recentProjectFilter')) {
   const {recentProjectFilter, ...preferences} = savedPreferences;
   localStorage.setItem(PREFERENCES_KEY,JSON.stringify({...preferences,recentExcludedProjectIds:state.recentExcludedProjectIds}));
 }
@@ -288,7 +343,7 @@ state.chatTimelineLinked = state.globalTimelineLinked = false;
 const FOLDERS_KEY = 'CodexChatPane.folders-v1';
 const DYNAMIC_KEY = 'CodexChatPane.dynamic-v1';
 let folderPreferences = {};
-try { folderPreferences = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '{}') || {}; } catch {}
+if(!nativeInvoke)try { folderPreferences = JSON.parse(localStorage.getItem(FOLDERS_KEY) || '{}') || {}; } catch {}
 for (const field of ['localProjectFolders', 'localChatFolders', 'recentIncludedChatIds', 'recentExcludedChatIds', 'recycledChatFolders', 'starredProjectIds']) {
   if (Array.isArray(folderPreferences[field])) state[field] = new Set(folderPreferences[field].filter(item => typeof item === 'string'));
 }
@@ -297,6 +352,7 @@ if (!hasSavedOpenChatFolders && Array.isArray(folderPreferences.openChatFolders)
 if (!folderPreferences.starredProjectIds && Array.isArray(folderPreferences.pinnedProjectIds)) state.starredProjectIds = new Set(folderPreferences.pinnedProjectIds.filter(item => typeof item === 'string'));
 let folderFileTimer = 0;
 let savedFolderLayout = '';
+let persistedFolderLayout = '', folderSaveQueue=Promise.resolve();
 function saveFolders() {
   if (nativeInvoke && !nativeLoaded) return;
   const savedChats = {...folderPreferences.chats};
@@ -318,10 +374,22 @@ function saveFolders() {
     savedFolderLayout = serialized;
     const layout = folderPreferences;
     clearTimeout(folderFileTimer);
-    folderFileTimer = setTimeout(() => nativeInvoke('save_folder_layout', {layout}).then(() => {
+    folderFileTimer = setTimeout(() => {
+      folderSaveQueue=folderSaveQueue.catch(()=>{}).then(async()=>{
+      const previous=persistedFolderLayout?JSON.parse(persistedFolderLayout):null;
+      const nonChat=value=>JSON.stringify(Object.fromEntries(Object.entries(value).filter(([key])=>key!=='chats')));
+      if(previous&&nonChat(previous)===nonChat(layout)){
+        const before=previous.chats||{},after=layout.chats||{};
+        for(const id of new Set([...Object.keys(before),...Object.keys(after)]))if(JSON.stringify(before[id])!==JSON.stringify(after[id])){
+          const patch=after[id]?{folder:'',starred:false,manualOrder:null,errorReadKey:'',openedAt:null,...after[id],...(chats.find(chat=>chat.id===id)?{lastTitle:chats.find(chat=>chat.id===id).title}:{})}:{deleted:true};
+          await nativeInvoke('update_chat_pref',{chatId:id,patch});
+        }
+      }else await nativeInvoke('save_folder_layout',{layout});
       localStorage.removeItem?.(FOLDERS_KEY);
       localStorage.removeItem?.(DYNAMIC_KEY);
-    }).catch(() => { savedFolderLayout=''; }), 160);
+      persistedFolderLayout=serialized;
+      }).catch(error=>{savedFolderLayout='';showToast(t('无法保存工具配置'),String(error),'error');});
+    },160);
   }
 }
 async function loadFolderLayoutFromFile() {
@@ -331,12 +399,13 @@ async function loadFolderLayoutFromFile() {
     if (!layout || typeof layout !== 'object') return;
     folderPreferences = {...folderPreferences, ...layout};
     savedFolderLayout = JSON.stringify(folderPreferences);
+    persistedFolderLayout = savedFolderLayout;
     if (layout.dynamic) dynamic.replace(layout.dynamic);
     for (const field of ['localProjectFolders', 'localChatFolders', 'recentIncludedChatIds', 'recentExcludedChatIds', 'recycledChatFolders', 'starredProjectIds']) {
       if (Array.isArray(layout[field])) state[field] = new Set(layout[field].filter(item => typeof item === 'string'));
     }
-    if (!hasSavedOpenFolders && Array.isArray(layout.openFolders)) state.openFolders = new Set(layout.openFolders.filter(item => typeof item === 'string'));
-    if (!hasSavedOpenChatFolders && Array.isArray(layout.openChatFolders)) state.openChatFolders = new Set(layout.openChatFolders.filter(item => typeof item === 'string'));
+    if (!hasSavedOpenFolders && !Array.isArray(savedNativePreferences.openFolders) && Array.isArray(layout.openFolders)) state.openFolders = new Set(layout.openFolders.filter(item => typeof item === 'string'));
+    if (!hasSavedOpenChatFolders && !Array.isArray(savedNativePreferences.openChatFolders) && Array.isArray(layout.openChatFolders)) state.openChatFolders = new Set(layout.openChatFolders.filter(item => typeof item === 'string'));
     if (!layout.starredProjectIds && Array.isArray(layout.pinnedProjectIds)) state.starredProjectIds = new Set(layout.pinnedProjectIds.filter(item => typeof item === 'string'));
   } catch {}
 }
@@ -347,7 +416,7 @@ function bootstrapActivityOrder() {
   }
   for (const project of projects) {
     if (project.synthetic) continue;
-    const latest = chats.filter(chat => chat.projectId === project.id).reduce((max, chat) => Math.max(max, chat.timelineAt || chat.activityAt || 0), 0);
+    const latest = chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id).reduce((max, chat) => Math.max(max, chat.timelineAt || chat.activityAt || 0), 0);
     project.region = projectRegion(project);
     project.regionEnteredAt = latest;
   }
@@ -384,7 +453,7 @@ function applyFontSize() {
   if(root.getPropertyValue?.('--font-row-weight')!==weight)root.setProperty('--font-row-weight',weight);
 }
 state.singlePaneWidth = clampWindowWidth(state.singlePaneWidth);
-const toolConfig = () => ({language:language(),theme:state.theme,windowPinned:state.windowMode === 'global',windowMode:state.windowMode,fontTab:clampFont(state.fontTab),fontPane:clampFont(state.fontPane),fontRow:clampFont(state.fontRow),fontRowBold:state.fontRowBold,windowWidth:clampWindowWidth(state.singlePaneWidth),windowPhysicalX:finiteNumber(state.windowPhysicalX),windowPhysicalY:finiteNumber(state.windowPhysicalY),windowHeight:finiteNumber(state.windowHeight) == null ? null : clampWindowHeight(state.windowHeight),showDateBars:Boolean(state.showDateBars),previewEnabled:Boolean(state.previewEnabled),codexRadarEnabled:state.codexRadarEnabled===true?true:undefined,logLevel:['error','warn','info','debug'].includes(state.logLevel) ? state.logLevel : 'info',remoteDebuggingPort:state.remoteDebuggingPort,codexMcpEnabled:typeof codexMcpEnabled === 'boolean' ? codexMcpEnabled : undefined});
+const toolConfig = () => ({language:language(),theme:state.theme,windowPinned:state.windowMode === 'global',windowMode:state.windowMode,fontTab:clampFont(state.fontTab),fontPane:clampFont(state.fontPane),fontRow:clampFont(state.fontRow),fontRowBold:state.fontRowBold,windowWidth:clampWindowWidth(state.singlePaneWidth),windowPhysicalX:finiteNumber(state.windowPhysicalX),windowPhysicalY:finiteNumber(state.windowPhysicalY),windowHeight:finiteNumber(state.windowHeight) == null ? null : clampWindowHeight(state.windowHeight),showDateBars:Boolean(state.showDateBars),previewEnabled:Boolean(state.previewEnabled),codexRadarEnabled:state.codexRadarEnabled===true?true:undefined,logLevel:['error','warn','info','debug'].includes(state.logLevel) ? state.logLevel : 'info',remoteDebuggingPort:state.remoteDebuggingPort,quotaRefreshMinutes:state.quotaRefreshMinutes,codexMcpEnabled:typeof codexMcpEnabled === 'boolean' ? codexMcpEnabled : undefined});
 const configWindowMode = config => ['normal','codex','global'].includes(config.windowMode) ? config.windowMode : typeof config.windowPinned === 'boolean' ? (config.windowPinned ? 'global' : 'normal') : state.windowMode;
 const saveToolConfig = () => nativeInvoke?.('save_tool_config',{config:toolConfig()}).catch(error => showToast(t('无法保存工具配置'),String(error),'error'));
 function readFontConfig(config, key, field) {
@@ -393,6 +462,7 @@ function readFontConfig(config, key, field) {
 async function loadToolConfig() {
   if (!nativeInvoke) { applyFontSize(); return; }
   try {
+    await loadNativePreferences();
     const config = await nativeInvoke('get_tool_config');
     state.codexRadarEnabled = config?.codexRadarEnabled === true;
     if (config) {
@@ -411,6 +481,7 @@ async function loadToolConfig() {
       if (typeof config.previewEnabled === 'boolean') state.previewEnabled = config.previewEnabled;
       if (validDebugPort(config.remoteDebuggingPort)) state.remoteDebuggingPort = config.remoteDebuggingPort;
       if (['error','warn','info','debug'].includes(config.logLevel)) state.logLevel = config.logLevel;
+      if (Number.isInteger(config.quotaRefreshMinutes)) state.quotaRefreshMinutes = Math.max(1,Math.min(10,config.quotaRefreshMinutes));
     }
     if (typeof config?.codexMcpEnabled === 'boolean') codexMcpEnabled = config.codexMcpEnabled;
     else if (legacyMcpConsent === 'enabled' || legacyMcpConsent === 'disabled') {
@@ -496,7 +567,7 @@ function nativeChat(chat, index, previous) {
   const olderTurn=chat.turnId&&previous?.turnId&&chat.turnId!==previous.turnId&&chat.executionStartedAt>0&&chat.executionStartedAt<previous.executionStartedAt;
   const olderActivity=timelineAt>0&&timelineAt<previous?.timelineAt&&chat.activityAt>0&&chat.activityAt<previous.activityAt;
   if(previous?.activitySynced===true&&(chat.activitySynced===false||olderTurn||olderActivity)) {
-    return {...previous,projectId:chat.projectId,projectMembership:chat.projectMembership,title:chat.title||chat.id,codexPinned:Boolean(chat.codexPinned),sourceArchived:chat.archived};
+    return {...previous,projectId:chat.projectId,projectMembership:chat.projectMembership,attachedParentId:chat.attachedParentId,title:chat.title||chat.id,codexPinned:Boolean(chat.codexPinned),sourceArchived:chat.archived};
   }
   const date = new Date(timelineAt);
   const activityAt = chat.activityAt || chat.updatedAt || chat.createdAt;
@@ -541,10 +612,12 @@ function nativeChat(chat, index, previous) {
     turnEndedAt: chat.turnEndedAt,
     metricsRevision: chat.metricsRevision,
     usageSourceRevision: chat.usageSourceRevision,
+    updatedAt: chat.updatedAt,
     rolloutPath: chat.rolloutPath,
     generation: chat.generation,
     serviceTier: chat.serviceTier ?? null,
     projectMembership: chat.projectMembership,
+    attachedParentId: chat.attachedParentId,
     activitySynced: chat.activitySynced,
     activityAt,
     localAlias: false,
@@ -610,22 +683,53 @@ function syncRecentCatalog(rows, previous, readAt, complete = true) {
 }
 let nativeSourceSignature = "";
 let liveRateLimitsInFlight = false;
+let liveRateLimitsQueued = false;
+let liveRateLimitsQueuedManual = false;
+let liveRateLimitsWaiters = [];
+let quotaRefreshButtonBusy = false;
+let quotaCardsGeneration = 0;
 const quotaCatchups = new Map();
 let quotaCatchupAccount=null;
 const sourceRefreshBlocked = () => resizeSession || draggedFolder || draggedRecentProject || draggedCustomChat || draggedChatIds.length || draggedProjectIds.length;
 function acceptRateLimits(limits) {
   if (!limits) return false;
   if (JSON.stringify(state.rateLimits) === JSON.stringify(limits)) return false;
+  if (state.rateLimits?.account_id !== limits.account_id) {
+    ++quotaCardsGeneration;
+    state.resetCards = null;
+  }
   state.rateLimits = limits;
   return true;
 }
-async function refreshLiveRateLimits(force = false) {
-  if (!nativeInvoke || liveRateLimitsInFlight || document.hidden && !force) return;
+async function refreshQuotaCards(account = state.rateLimits?.account_id) {
+  if (!nativeInvoke || isAuxiliaryWindow || !account) return;
+  const generation = quotaCardsGeneration;
+  try {
+    const data = await nativeInvoke('get_reset_cards');
+    if (generation !== quotaCardsGeneration || state.rateLimits?.account_id !== account || data?.account !== account || !Array.isArray(data.cards)) return;
+    if (JSON.stringify(state.resetCards) !== JSON.stringify(data.cards)) {
+      state.resetCards = data.cards;
+      updateQuota();
+    }
+  } catch (_) {
+    // Keep the last database-backed card state when the read is unavailable.
+  }
+}
+async function refreshLiveRateLimits(force = false, manual = false) {
+  if (!nativeInvoke || document.hidden && !force) return;
+  if (liveRateLimitsInFlight) {
+    if(!force)return;
+    liveRateLimitsQueued=true;
+    liveRateLimitsQueuedManual ||= manual;
+    if(manual)return new Promise(resolve=>liveRateLimitsWaiters.push(resolve));
+    return;
+  }
   liveRateLimitsInFlight = true;
   try {
     const limits = await nativeInvoke('get_live_rate_limits');
     if (acceptRateLimits(limits)) updateQuota();
     if (!isAuxiliaryWindow) {
+      await refreshQuotaCards(limits?.account_id);
       const account=quotaCatchupAccount=limits?.account_id||null;
       if(account&&!quotaCatchups.has(account)){
         quotaCatchups.set(account,false);
@@ -636,10 +740,16 @@ async function refreshLiveRateLimits(force = false) {
       }
       await refreshQuotaNotices();
     }
-  } catch (_) {
+  } catch (error) {
     // Keep the last value when Codex CLI or the network is unavailable.
+    if(manual)showToast(t('额度刷新失败'),String(error),'error');
   } finally {
     liveRateLimitsInFlight = false;
+    if(liveRateLimitsQueued){
+      const queuedManual=liveRateLimitsQueuedManual,waiters=liveRateLimitsWaiters;
+      liveRateLimitsQueued=false;liveRateLimitsQueuedManual=false;liveRateLimitsWaiters=[];
+      setTimeout(()=>void refreshLiveRateLimits(true,queuedManual).finally(()=>waiters.forEach(resolve=>resolve())),0);
+    }
   }
 }
 async function refreshQuotaNotices() {
@@ -691,11 +801,12 @@ async function loadNativeSnapshot(catalogOnly = true, batchId) {
       const previousById = nativeLoaded;
       projects = snapshot.projects.map((project, index) => nativeProject(project, index, previousById ? previousProjects.get(project.id) : folderPreferences.projects?.[project.id]));
       chats = snapshot.chats.map((chat, index) => nativeChat(chat, index, previousById ? previousChats.get(chat.id) : folderPreferences.chats?.[chat.id]));
+      const treeChanged = syncChatParents();
       if (snapshot.state==='Ready' && !snapshot.error) pruneChatParents();
       speedAgentIds=new Set(snapshot.speedAgentIds||[]);
       updateSpeedAgents(snapshot.speedAgents||[]);
       const projectShape=({count,latest,...project})=>JSON.stringify(project);
-      if(previousById&&projects.length===previousProjects.size&&chats.length===previousChats.size&&projects.every(project=>previousProjects.has(project.id)&&projectShape(project)===projectShape(previousProjects.get(project.id)))&&chats.every(chat=>previousChats.has(chat.id))){
+      if(!treeChanged&&previousById&&projects.length===previousProjects.size&&chats.length===previousChats.size&&projects.every(project=>previousProjects.has(project.id)&&projectShape(project)===projectShape(previousProjects.get(project.id)))&&chats.every(chat=>previousChats.has(chat.id))){
         chatChanges=chats.filter(chat=>JSON.stringify(chat)!==JSON.stringify(previousChats.get(chat.id))).map(chat=>({before:previousChats.get(chat.id),chat}));
       }
       state.selectedProjectIds = new Set([...state.selectedProjectIds].filter(id => projects.some(project => project.id === id)));
@@ -750,12 +861,62 @@ const pendingTitleDetails = new Map();
 const lastChatModels = new Map();
 const chatTitleTotals = new Map();
 const pendingTitleTotals = new Set();
-let titlePriceGeneration = 0, recentTotalsTimer = 0, recentTotalsRunning = false, recentTotalsDirty = false;
+let titlePriceGeneration = 0;
 let hoveredTitle = null;
 const hoveredTitleId = () => hoveredTitle?.isConnected ? hoveredTitle.dataset.chatTitleTip : '';
 let titleTotalsTimer = 0;
+let recentTotalsBatch=0,recentTotalsRunning=false;
+const recentTotalsAttempts=new Map();
+let recentTotalsItems=[];
+let recentTotalsRetryTimer=0;
+const recentTotalsFailures=new Map();
+const recentTotalsKey=chat=>JSON.stringify([metricsContextGeneration,titlePriceGeneration,chat.turnId,chat.executionStatus,chat.working,chat.waitingForInput,chat.turnEndedAt]);
+function refreshRecentTitleTotals(){
+  if(!nativeInvoke||isAuxiliaryWindow||!nativeLoaded||document.hidden||state.allChatsOpen||recentTotalsRunning)return;
+  const rows=new Map([...projectRecentChats(),...(state.showRecentPinned?pinnedRecentChats():[])].map(chat=>[chat.id,chat]));
+  const requests=[];
+  for(const [id,chat] of rows){
+    const key=recentTotalsKey(chat),failed=recentTotalsFailures.get(id);
+    if(pendingTitleTotals.has(id)||recentTotalsAttempts.get(id)===key||failed&&(failed.count>=3||failed.next>Date.now()))continue;
+    requests.push([id,key,recentTotalsAttempts.has(id)&&recentTotalsAttempts.get(id)!==key]);if(requests.length===3)break;
+  }
+  if(!requests.length)return;
+  for(const [id,key] of requests){recentTotalsAttempts.set(id,key);pendingTitleTotals.add(id);}
+  recentTotalsItems=requests;recentTotalsRunning=true;const batch=++recentTotalsBatch;
+  void nativeInvoke('warm_chat_title_totals',{batch,requests}).catch(()=>{
+    if(batch!==recentTotalsBatch)return;
+    for(const [id] of recentTotalsItems)pendingTitleTotals.delete(id);
+    recentTotalsItems=[];recentTotalsRunning=false;
+  });
+}
+async function listenRecentTitleTotals(){
+  if(!nativeInvoke||isAuxiliaryWindow)return;
+  await window.__TAURI__?.event?.listen?.('chat-title-totals-ready',({payload})=>{
+    if(payload.batch!==recentTotalsBatch)return;
+    pendingTitleTotals.delete(payload.id);
+    const chat=chats.find(chat=>chat.id===payload.id);
+    if(payload.data&&chat&&recentTotalsKey(chat)===payload.key){
+      recentTotalsFailures.delete(chat.id);
+      const source=payload.data.sourceUpdatedAt;
+      chatTitleTotals.set(chat.id,{key:payload.data.complete===false?'':chatTitleTotalsKey({...chat,...(Number.isFinite(source)?{updatedAt:source}:{})}),data:payload.data,context:metricsContextGeneration});updateChatTitleTips(chat);
+    }else if(payload.error){
+      const count=(recentTotalsFailures.get(payload.id)?.count||0)+1;
+      recentTotalsFailures.set(payload.id,{count,next:Date.now()+(count===1?600000:1800000)});
+      recentTotalsAttempts.delete(payload.id);
+    }
+  });
+  await window.__TAURI__?.event?.listen?.('chat-title-totals-finished',({payload})=>{
+    if(payload!==recentTotalsBatch)return;
+    for(const [id] of recentTotalsItems)pendingTitleTotals.delete(id);
+    recentTotalsItems=[];recentTotalsRunning=false;refreshRecentTitleTotals();
+    clearTimeout(recentTotalsRetryTimer);
+    const next=Math.min(...[...recentTotalsFailures.values()].filter(f=>f.count<3).map(f=>f.next));
+    if(Number.isFinite(next))recentTotalsRetryTimer=setTimeout(refreshRecentTitleTotals,Math.max(1,next-Date.now()));
+  });
+}
 
 const recentTierRows = () => [...document.querySelectorAll('.project-recent-list .chat-row[data-chat]')];
+const conversationRows = () => [...recentTierRows(),...document.querySelectorAll('.structure-chat-row[data-chat], .project-archive-panel .global-chat-row[data-chat]')];
 const chatRowInView = row => {
   const bounds=row.getBoundingClientRect(),viewport=row.closest('.scroll')?.getBoundingClientRect();
   return viewport&&bounds.height>0&&bounds.bottom>viewport.top&&bounds.top<viewport.bottom;
@@ -772,7 +933,7 @@ async function refreshRecentTiers(attempted = new Map()) {
     return chat && (turn || id===hovered && !chat.working) && attempted.get(id)!==turn &&
       (cachedTurn!==turn || recentTierDirty.has(id));
   };
-  const ids=[...new Set(recentTierRows().filter(row=>needsTier(row.dataset.chat)&&chatRowInView(row)).map(row=>row.dataset.chat))];
+  const ids=[...new Set(conversationRows().filter(row=>needsTier(row.dataset.chat)&&chatRowInView(row)).map(row=>row.dataset.chat))];
   if (!ids.length) return;
   recentTiersInFlight = true;
   for (const id of ids) {
@@ -816,7 +977,7 @@ async function refreshRecentTiers(attempted = new Map()) {
       missing.push({chat:id,turn,returnedTurn,reason});
     }
     if (missing.length) sourceLog('tiers',{result:'no_tier',count:missing.length,rows:missing.slice(0,24)});
-    for (const row of recentTierRows()) {
+    for (const row of conversationRows()) {
       if (!requested.has(row.dataset.chat)) continue;
       const mark = row.querySelector('.chat-speed-tier');
       const next = recentTierMark(row.dataset.chat);
@@ -1004,7 +1165,6 @@ async function flushSourceRefresh() {
       queueSourceRefresh();
       void refreshRecentTiers();
       void refreshVisibleChatModels();
-      scheduleRecentTitleTotals();
       const titleId = hoveredTitleId();
       if (titleId && (ids.includes(titleId) || historyChanged)) {
         const chat = chats.find(item => item.id === titleId);
@@ -1030,8 +1190,7 @@ function chatTipLine(text) {
 }
 const chatTitleTip = chat => chatTipLine((chat?.id?'['+chat.id.slice(-4)+'] ':'')+(chat?.title || t('未命名对话')));
 const titleEffort = new Set(['none','minimal','low','medium','high','xhigh','max','ultra']);
-const chatTitleTotalsKey = chat => JSON.stringify([metricsContextGeneration,titlePriceGeneration,chat.rolloutPath,
-  chat.usageSourceRevision,chat.turnId,chat.working,chat.metricsRevision]);
+const chatTitleTotalsKey = chat => JSON.stringify([metricsContextGeneration,titlePriceGeneration,chat.updatedAt,chat.turnId,chat.executionStatus,chat.working]);
 function chatTotalsTitleLine(totals) {
   const rounds = metricNumber(totals?.turnCount), tokens = quotaCompact(totals?.totalTokens), output = quotaCompact(totals?.outputTokens);
   const cache = metricPercent(totals?.cacheHitRate), price = totals?.apiUsd;
@@ -1050,6 +1209,7 @@ function chatTurnConfig(chat) {
 }
 function chatTitleUsageTip(chat) {
   const totals = chatTitleTotals.get(chat.id);
+  if(nativeInvoke&&(!totals||totals.context!==metricsContextGeneration))return `${chatTitleTip(chat)}\n${t('读取中…')}`;
   return `${chatTitleTip(chat)}\n${chatTotalsTitleLine(totals?.context === metricsContextGeneration ? totals.data : null)}`;
 }
 function updateChatTitleTips(chat) {
@@ -1097,7 +1257,8 @@ let visibleChatModelsInFlight=false;
 async function refreshVisibleChatModels() {
   if (!state.showChatModels || !nativeInvoke || document.hidden || isAuxiliaryWindow || !recentTiersReady || activityRefreshInFlight || visibleChatModelsInFlight) return;
   const eligible=new Map(chats.filter(needsChatTitleDetails).map(chat=>[chat.id,chat]));
-  const ids=new Set(recentTierRows().filter(row=>eligible.has(row.dataset.chat)&&chatRowInView(row)).map(row=>row.dataset.chat));
+  const rows=[...recentTierRows(),...document.querySelectorAll('.global-archive-list .chat-row[data-chat], .search-result[data-result-kind="chat"]')];
+  const ids=new Set(rows.filter(row=>eligible.has(row.dataset.chat||row.dataset.id)&&chatRowInView(row)).map(row=>row.dataset.chat||row.dataset.id));
   if(!ids.size)return;
   visibleChatModelsInFlight=true;
   try { await readChatTitleDetails([...ids].map(id=>eligible.get(id))); }
@@ -1112,40 +1273,13 @@ async function refreshChatTitleTotals(chat) {
     const data = await nativeInvoke('get_chat_title_totals',{threadId:id});
     const current = chats.find(item=>item.id===id);
     if (data?.threadId !== id || !current || chatTitleTotalsKey(current) !== key) return;
-    chatTitleTotals.set(id,{key,data,context:metricsContextGeneration});
-    if (hoveredTitleId()===id) updateChatTitleTips(current);
+    chatTitleTotals.set(id,{key:data.complete===false?'':chatTitleTotalsKey({...current,...(Number.isFinite(data.sourceUpdatedAt)?{updatedAt:data.sourceUpdatedAt}:{})}),data,context:metricsContextGeneration});
+    updateChatTitleTips(current);
   } catch { /* A later hover can retry an unavailable read. */ }
   finally {
     pendingTitleTotals.delete(id);
     const current = hoveredTitleId() === id && chats.find(item=>item.id===id);
     if (current && chatTitleTotalsKey(current) !== key) void refreshChatTitleTotals(current);
-    else if (chats.some(item=>item.id===id && chatTitleTotalsKey(item)!==key)) scheduleRecentTitleTotals();
-  }
-}
-function scheduleRecentTitleTotals() {
-  if (!nativeInvoke || isAuxiliaryWindow || document.hidden || !recentTiersReady || state.allChatsOpen) return;
-  recentTotalsDirty = true;
-  if (!recentTotalsTimer && !recentTotalsRunning) recentTotalsTimer = setTimeout(refreshRecentTitleTotals, 180);
-}
-async function refreshRecentTitleTotals() {
-  recentTotalsTimer = 0;
-  if (recentTotalsRunning) return;
-  recentTotalsRunning = true;
-  const attempted = new Map();
-  try {
-    while (recentTotalsDirty && !document.hidden && !state.allChatsOpen) {
-      recentTotalsDirty = false;
-      const rows = new Map(projectRecentScopeChats().map(chat => [chat.id,chat]));
-      for (const [id,chat] of rows) {
-        if (recentTotalsDirty || document.hidden || state.allChatsOpen) break;
-        const key = chatTitleTotalsKey(chat);
-        if (pendingTitleTotals.has(id) || attempted.get(id) === key || chatTitleTotals.get(id)?.key === key) continue;
-        attempted.set(id,key);
-        await refreshChatTitleTotals(chat);
-      }
-    }
-  } finally {
-    recentTotalsRunning = false;
   }
 }
 function chatTierMark(tier) {
@@ -1158,20 +1292,26 @@ function recentTierMark(id) {
   return chatTierMark(cached?.tier ?? cached?.lastConfirmedTier);
 }
 const chatAgentCountMarkup = count => count ? `<span class="chat-agent-count">|${count}</span>` : '';
-const shortEffort={none:'off',minimal:'min',low:'l',medium:'m',high:'h',xhigh:'xh',max:'mx',ultra:'ult'};
+const shortEffort={none:'off',minimal:'min',low:'l',medium:'m',high:'h',xhigh:'x',max:'M',ultra:'U'};
+const modelInitial={astra:'A',sol:'S',terra:'T',luna:'L'};
 function chatModelMarkup(chat) {
   if(!state.showChatModels)return '';
   const {model,effort}=chatTurnConfig(chat);
   if(model){
-    const label=[model.replace(/^gpt-\s*/i,''),titleEffort.has(effort)?shortEffort[effort]:''].filter(Boolean).join(' · ');
+    const name=model.replace(/^gpt-\s*/i,'').replace(/^(\d+(?:\.\d+)*)(?:-|\s+)(astra|sol|terra|luna)$/i,
+      (_,version,family)=>(version.includes('.')?version:version+'.0')+'-'+modelInitial[family.toLowerCase()]);
+    const label=[name,titleEffort.has(effort)?shortEffort[effort]:''].filter(Boolean).join('·');
     lastChatModels.set(chat.id,label);
   }
-  const label=lastChatModels.get(chat.id);
+  return chatModelLabelMarkup(lastChatModels.get(chat.id));
+}
+function chatModelLabelMarkup(label) {
   return label?`<span class="chat-turn-model">${esc(label)}</span>`:'';
 }
 function updateChatModelLabels(chat) {
   const next=chatModelMarkup(chat);
-  for(const title of document.querySelectorAll(`.project-recent-list [data-chat-title-tip="${CSS.escape(chat.id)}"]`)){
+  const id=CSS.escape(chat.id);
+  for(const title of document.querySelectorAll(`.project-recent-list [data-chat-title-tip="${id}"], .global-archive-list [data-chat-title-tip="${id}"], [data-chat-model-title="${id}"]`)){
     const label=title.parentElement?.querySelector('.chat-turn-model');
     if((label?.outerHTML||'')===next)continue;
     label?.remove();
@@ -1180,10 +1320,17 @@ function updateChatModelLabels(chat) {
 }
 function chatTitleMarkup(chat, dynamic = false, structural = false) {
   const showUsage=dynamic||structural;
-  return ui`${chatStarButton(chat)}<span class="chat-title" ${showUsage ? `data-chat-title-tip="${esc(chat.id)}"` : ''} title="${esc(showUsage ? chatTitleUsageTip(chat) : chatTitleTip(chat))}">${esc(chat.title)}</span>${dynamic ? chatAgentCountMarkup(activeSpeedAgentCounts.get(chat.id))+recentTierMark(chat.id) : ''}`;
+  return ui`${chatStarButton(chat)}${sideChatBadge(chat)}<span class="chat-title" ${showUsage ? `data-chat-title-tip="${esc(chat.id)}"` : ''} title="${esc(showUsage ? chatTitleUsageTip(chat) : chatTitleTip(chat))}">${esc(chat.title)}</span>${dynamic ? chatAgentCountMarkup(activeSpeedAgentCounts.get(chat.id))+recentTierMark(chat.id) : ''}`;
+}
+const sideChatBadge = chat => chat.attachedParentId ? '<span class="side-chat-badge" title="Side Chat" aria-label="Side Chat">sc</span>' : '';
+function listChatVisible(chat){return state.showSideChats!==false||!chat.attachedParentId;}
+function conversationLine(chat,branch,arrow,project='',showModel=true) {
+  const bar=state.showDateBars?chatStatusBar(chat):'';
+  const status=showModel?ui`<span class="recent-work-lead">${chatWorkCell(chat,true)}</span>`:ui`<span class="structure-work-status">${chatWorkCell(chat,true)}</span>`;
+  return ui`<div class="chat-title-line">${arrow}${showModel?status:''}${bar}${chat.sourceArchived?codexActionButton(chat,'archive'):''}${chatTitleMarkup(chat,true)}${chatBranchDetails(branch)}${project}${showModel?chatModelMarkup(chat):status}</div>`;
 }
 function projectRegion(project) {
-  const rows = chats.filter(chat => chat.projectId === project.id && !effectiveReasons(chat).length);
+  const rows = chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id && !effectiveReasons(chat).length);
   if (rows.some(chat => chatRegion(chat) === 'error')) return 'error';
   if (rows.some(chat => chat.waitingForInput)) return 'waiting';
   if (rows.some(chat => chatRegion(chat) === 'unread')) return 'unread';
@@ -1248,12 +1395,12 @@ function projectStateTip(project) {
   if (!project.pathValid) return project.path ? `${t('项目路径无效')}：${project.path}` : t('未配置项目文件夹');
   return project.path || t('未配置项目文件夹');
 }
-function projectStateIcon(project) {
+function projectStateIcon(project, showTip = true) {
   const issue = !project.synthetic && (project.error || !project.pathValid);
   const name = project.synthetic ? 'project' : issue ? 'alert' : project.dormant ? 'clock' : 'project';
   const className = project.synthetic ? 'project-icon unprojected' : issue ? 'project-icon problem' : project.dormant ? 'project-icon dormant' : 'project-icon';
   const tip = projectStateTip(project);
-  return ui`<span class="project-icon-tip" data-tip="${esc(tip)}" role="img" aria-label="${esc(tip)}">${icon(name, className)}</span>`;
+  return showTip ? ui`<span class="project-icon-tip" data-tip="${esc(tip)}" role="img" aria-label="${esc(tip)}">${icon(name, className)}</span>` : ui`<span class="project-icon-tip" title="" aria-hidden="true">${icon(name, className)}</span>`;
 }
 
 const chatFolderSet = entry => entry === 'pin' ? state.openPinnedChatFolders : state.openChatFolders;
@@ -1281,16 +1428,16 @@ function structureCounts(activity, total) {
   return ui`<span class="count">${total}</span>${projectActivityBadges(activity)}`;
 }
 function projectRow(project, depth, inactive = false, showFolderInTip = false, showTotal = true, dynamicScope = '', sourceFolder = '', entry='normal') {
-  const projectChats = chats.filter(chat => chat.projectId === project.id);
+  const projectChats = chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id);
   const activity = activitySummary(projectChats);
-  const projectIcon = projectStateIcon(project, inactive);
+  const projectIcon = projectStateIcon(project, false);
   const rowTitle = [project.name, showFolderInTip ? ui`文件夹：${projectFolders(project).join(', ') || t("根目录")}` : "", activity.title].filter(Boolean).join(" · ");
   const branch = entry === 'pin' ? AUTO_PROJECT_PIN_KEY : project.synthetic ? '' : sourceFolder || AUTO_PROJECT_FOLDER_KEY;
   const selected = state.selectedProjectIds.size ? state.selectedProjectIds.has(project.id) : state.projectId === project.id && selectedProjectTreeBranch() === branch;
   const total = showTotal ? projectChats.filter(chat => !effectiveReasons(chat).length).length : null;
   const check = !dynamicScope && state.selectedProjectIds.size ? rowCheck('project', project.id) : '';
   return ui`<div class="tree-row project-row ${state.projectChatLayout === 'inline' ? 'with-disclosure' : ''} ${project.synthetic ? "special-project" : ""} ${activity.className} ${selected ? "selected" : ""} ${check ? "has-check" : ""}" style="--depth:${depth}" data-project="${project.id}" data-project-folder="${esc(sourceFolder === AUTO_PROJECT_FOLDER_KEY ? '' : sourceFolder)}" ${dynamicScope ? ui`data-dynamic-item="${esc(project.id)}"` : ''} draggable="${!project.synthetic}" tabindex="0" title="${esc(rowTitle)}" aria-selected="${selected}">
-    ${check ? statusLead(check) : ''}${state.projectChatLayout === 'inline' ? folderDisclosure(projectBoxOpen(project,entry,sourceFolder),'toggle-project-box',project.id,projectLabel(project)) : ''}${projectIcon}<span class="row-label"><span class="row-name" title="${esc(projectLabel(project))}">${esc(projectLabel(project))}</span>${total == null ? '' : ui`<span class="count">${total}</span>`}${projectActivityBadges(activity)}</span>
+    ${check ? statusLead(check) : ''}${state.projectChatLayout === 'inline' ? folderDisclosure(projectBoxOpen(project,entry,sourceFolder),'toggle-project-box',project.id,projectLabel(project)) : ''}${projectIcon}<span class="row-label"><span class="row-name" title="${esc(project.path||'')}">${esc(projectLabel(project))}</span>${total == null ? '' : ui`<span class="count">${total}</span>`}${projectActivityBadges(activity)}</span>
   </div>`;
 }
 
@@ -1318,20 +1465,20 @@ function buildTree(rows, localFolders = []) {
   return root;
 }
 
-const treeNodeChats = node => [...node.projects.flatMap(project => chats.filter(chat => chat.projectId === project.id)), ...[...node.folders.values()].flatMap(treeNodeChats)];
+const treeNodeChats = node => [...node.projects.flatMap(project => chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id)), ...[...node.folders.values()].flatMap(treeNodeChats)];
 
 function renderTreeNode(node, parentPath = "", depth = 0, inactive = false, foldersFirst = false, onlyFolder = null) {
   const projectsInNode = sortProjects(node.projects, parentPath);
   const folders = sortFolderEntries([...node.folders.entries()], parentPath);
-  const folderRows = folders.map(([name, child], index) => {
+  const folderRows = folders.map(([name, child]) => {
     if(onlyFolder!==null&&name!==onlyFolder)return '';
     const path = parentPath ? ui`${parentPath}/${name}` : name;
     const open = state.openFolders.has(path);
     const count = countTreeProjects(child);
     const rows = treeNodeChats(child);
     const activity = activitySummary(rows);
-    return ui`<div class="folder-node" data-folder="${esc(path)}"><div class="folder-row ${activity.className} ${state.selectedProjectFolder === path ? "selected" : ""} ${projectFolderActive(path) ? 'project-ancestor-selected' : ''}" style="--depth:${depth}" data-drag-folder="${esc(path)}" tabindex="0" title="${esc(activity.title)}">
-      ${folderDisclosure(open, "toggle-project-folder", path, name)}${chatFolderIcon()}<span class="row-label"><span class="row-name">${esc(name)}</span>${structureCounts(activity,count)}</span><span class="folder-head-actions">${folderMoveButtons('project', path, index > 0, index < folders.length - 1)}<button class="icon-button" data-action="new-project-folder" data-parent="${esc(path)}" title="${t('新建子文件夹')}" aria-label="${t('新建子文件夹')}">${icon('folder-plus','folder-icon')}</button><button class="icon-button danger" data-action="delete-project-folder" data-folder="${esc(path)}" title="${t('删除文件夹')}" aria-label="${t('删除文件夹')}">${icon('trash')}</button></span>
+    return ui`<div class="folder-node" data-folder="${esc(path)}"><div class="folder-row ${activity.className} ${state.selectedProjectFolder === path ? "selected" : ""} ${projectFolderActive(path) ? 'project-ancestor-selected' : ''}" style="--depth:${depth}" data-drag-folder="${esc(path)}" draggable="true" tabindex="0" title="${esc(activity.title)}">
+      ${folderDisclosure(open, "toggle-project-folder", path, name)}${chatFolderIcon()}<span class="row-label"><span class="row-name">${esc(name)}</span>${structureCounts(activity,count)}</span><span class="folder-head-actions"><button class="icon-button" data-action="new-project-folder" data-parent="${esc(path)}" title="${t('新建子文件夹')}" aria-label="${t('新建子文件夹')}">${icon('folder-plus','folder-icon')}</button></span>
     </div>${open ? renderTreeNode(child, path, depth + 1, inactive, true) : ""}</div>`;
   }).join("");
   const projectRows = onlyFolder!==null?'':projectsInNode.map(project => projectNode(project, depth, inactive, false, true, '', parentPath)).join("");
@@ -1359,19 +1506,19 @@ function projectTree() {
   const priority = pinFirst(sortProjects(regular.filter(project => project.codexPinned || projectStarred(project))), project => project.codexPinned);
   const pinFolder = projectPriorityFolderMarkup(priority);
   const autoFolder = autoProjectFolderMarkup(AUTO_PROJECT_FOLDER_KEY, AUTO_PROJECT_FOLDER_LABEL, ungrouped, false);
-  return ui`${fixed ? projectNode(fixed, 0) : ""}${pinFolder}${autoFolder}${renderTreeNode(tree, "", 0, false, true)}${empty}`;
+  return ui`${fixed ? projectNode(fixed, 0) : ""}${autoFolder}${pinFolder}${renderTreeNode(tree, "", 0, false, true)}${empty}`;
 }
 
 function projectPriorityFolderMarkup(items) {
   if (!items.length) return '';
   const open = state.openFolders.has(AUTO_PROJECT_PIN_KEY);
-  const activity = activitySummary(items.flatMap(project => chats.filter(chat => chat.projectId === project.id)));
+  const activity = activitySummary(items.flatMap(project => chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id)));
   return ui`<div class="folder-node auto-folder pin-folder" data-folder="" data-pin-folder><div class="folder-row ${activity.className} ${projectFolderActive(AUTO_PROJECT_PIN_KEY) ? 'project-ancestor-selected' : ''}" style="--depth:0" data-folder-key="${AUTO_PROJECT_PIN_KEY}" tabindex="0" title="${esc(activity.title)}">${folderDisclosure(open,'toggle-project-folder',AUTO_PROJECT_PIN_KEY,AUTO_PRIORITY_LABEL)}${chatFolderIcon()}<span class="row-label"><span class="row-name">${AUTO_PRIORITY_LABEL}</span>${structureCounts(activity,items.length)}</span></div>${open ? items.map(project => projectNode(project,1,false,false,true,'','','pin')).join('') : ''}</div>`;
 }
 
 function autoProjectFolderMarkup(key, label, items, pin) {
   const open = state.openFolders.has(key);
-  const activity = activitySummary(items.flatMap(project => chats.filter(chat => chat.projectId === project.id)));
+  const activity = activitySummary(items.flatMap(project => chats.filter(chat => listChatVisible(chat) && chat.projectId === project.id)));
   const name = pin ? AUTO_PIN_LABEL : t(label);
   return ui`<div class="folder-node auto-folder${pin ? ' pin-folder' : ''}" data-folder=""${pin ? ' data-pin-folder' : ''}><div class="folder-row ${activity.className} ${projectFolderActive(key) ? 'project-ancestor-selected' : ''}" style="--depth:0" data-folder-key="${key}" tabindex="0" title="${esc(activity.title)}">${folderDisclosure(open,'toggle-project-folder',key,name)}${chatFolderIcon()}<span class="row-label"><span class="row-name">${name}</span>${structureCounts(activity,items.length)}</span></div>${open ? items.map(project => projectNode(project,1,false,false,true,'',pin?'':key,pin?'pin':'normal')).join('') : ''}</div>`;
 }
@@ -1402,27 +1549,30 @@ function quotaCountdown(milliseconds, now = Date.now()) {
 function quotaMarkup(now = Date.now()) {
   const quota = state.rateLimits;
   if (!quota) return "";
-  const windows = [quota.primary, quota.secondary].filter(window => window && [300, 10080].includes(window.window_minutes) && Number.isFinite(window.used_percent) && !(quota.plan_type === 'pro' && window.window_minutes === 300));
+  const windows = [quota.primary, quota.secondary].filter(window => window && [300, 10080].includes(window.window_minutes)).sort((a,b)=>a.window_minutes-b.window_minutes);
   if (!windows.length) return '';
-  const hasFiveHour = windows.some(window => window.window_minutes === 300);
   const tips = [];
-  const markup = windows.map(window => {
+  const rings = windows.map(window => {
     const expired = Number.isFinite(window.resets_at) && now >= window.resets_at * 1000;
-    const remaining = expired ? "--" : Math.round(Math.max(0, Math.min(100, 100 - window.used_percent)));
-    const tone = expired ? 'unknown' : remaining <= 10 ? 'low' : remaining <= 30 ? 'medium' : 'high';
+    const exactRemaining = expired||!Number.isFinite(window.used_percent) ? null : Math.max(0, Math.min(100, 100 - window.used_percent));
+    const remaining = exactRemaining==null ? "--" : Math.round(exactRemaining);
+    const tone = exactRemaining==null ? 'unknown' : exactRemaining < 10 ? 'critical' : exactRemaining < 20 ? 'low' : exactRemaining <= 50 ? 'medium' : 'high';
     const label = window.window_minutes === 300 ? '5h' : 'W';
     const resetAt = Number.isFinite(window.resets_at) ? window.resets_at * 1000 : NaN;
     const exact = Number.isFinite(resetAt) ? fullLocalTime(resetAt).slice(0,16) : t('未知');
-    tips.push(`${label}: ${remaining}% · ` + (Number.isFinite(resetAt) ? `${exact} (-${quotaCountdown(resetAt,now)})` : exact));
-    return ui`<span class="quota-window ${expired ? 'quota-expired' : ''}">${window.window_minutes === 300 || hasFiveHour ? `<span>${label}</span>` : ''}<span class="quota-ring ${tone}" style="--remaining:${expired ? 0 : remaining}%" role="img" aria-label="${label}: ${remaining}%"></span><span>${remaining}%</span>${window.window_minutes === 300 ? ui`<span class="quota-reset-time">${quotaResetTime(resetAt,300)}</span>` : ''}</span>`;
-  }).join('');
-  const cards = quota.reset_credits;
-  const count = Number.isInteger(cards?.availableCount) && cards.availableCount >= 0 ? cards.availableCount : null;
-  const nearest = Math.min(...(cards?.credits || []).filter(card => card.status === 'available' && Number.isFinite(card.expiresAt) && card.expiresAt * 1000 > now).map(card => card.expiresAt * 1000));
-  const daysLeft = (nearest - now) / 86400000;
-  const urgency = count > 0 && daysLeft <= 3 ? 'urgent' : count > 0 && daysLeft <= 7 ? 'warning' : '';
+    tips.push(`${label==='W'?'W:  ':'5h: '}${remaining}% · ` + (Number.isFinite(resetAt) ? `${exact} (-${quotaCountdown(resetAt,now)})` : exact));
+    return {remaining,tone,label,resetAt};
+  });
+  const markup=`<span class="quota-window"><span class="quota-rings ${rings.length===2?'dual':''}">${rings.map(({remaining,tone,label})=>`<span class="quota-ring ${tone}" style="--remaining:${remaining==='--'?0:remaining}%" role="img" aria-label="${label}: ${remaining}%"></span>`).join('')}</span><span>${rings.map(r=>`<span class="quota-percent ${r.tone}">${r.remaining}%</span>`).join('/')}</span>${rings[0].label==='5h'?`<span>${quotaResetTime(rings[0].resetAt,300)}</span>`:''}</span>`;
+  const cards = Array.isArray(state.resetCards) ? state.resetCards : null;
+  const available = cards?.filter(card => card.status === 'available') || [];
+  const count = cards ? available.length : null;
+  const urgency = available.reduce((best,card)=>{
+    const next=resetCardUrgency(card.expiresAt,now);
+    return next==='urgent'||next==='warning'&&best!=='urgent'?next:best;
+  },'');
   const alert = urgency ? `<span class="quota-card-alert ${urgency}" role="img" aria-label="${t(urgency === 'urgent' ? '3 天内到期' : '7 天内到期')}">${urgency === 'urgent' ? '❗' : '⚠'}</span>` : '';
-  const tip = [...tips, resetCardsTip(quota,now), t('点击查看额度与消耗')].join('\n\n');
+  const tip = [...tips, '', resetCardsTip(cards,now)].join('\n');
   return `<span class="quota-content" title="${esc(tip)}">${markup}<span class="quota-card-count"><span aria-hidden="true">|</span><span>${count ?? '—'}${alert}</span></span></span>`;
 }
 
@@ -1437,7 +1587,7 @@ function updateSpeedAgents(next) {
   for (const id of new Set([...previous.keys(),...activeSpeedAgentCounts.keys()])) {
     const count = activeSpeedAgentCounts.get(id);
     if (count===previous.get(id)) continue;
-    for (const row of document.querySelectorAll(`.project-recent-list .chat-row[data-chat="${CSS.escape(id)}"]`)) {
+    for (const row of document.querySelectorAll(`.chat-row[data-chat="${CSS.escape(id)}"]`)) {
       const mark = row.querySelector('.chat-agent-count');
       if (!count) mark?.remove();
       else if (mark) mark.textContent = '|'+count;
@@ -1495,16 +1645,15 @@ function currentModelWait(chat, metrics, now=Date.now()) {
   }
   return wait;
 }
-function metricsTooltip(metrics, data, chat=chats.find(chat=>chat.id===data?.threadId), fallback=null) {
+function metricsTooltip(metrics, data, chat=chats.find(chat=>chat.id===data?.threadId)) {
   const turn = data?.turns?.find(turn => turn.metrics === metrics);
   const latest=turnLatestRequest(data,turn?.turnId);
-  const previousSpeed=metricValue(fallback);
-  const speed=previousSpeed?fallback:chat?currentRequestSpeed(chat,data):latest?.requestSpeed;
+  const [waitingSpeed,generationSpeed]=tooltipRequestSpeeds(latest,turn?.previousTurnSpeed);
   const speedText=value=>metricValue(value)?value.toFixed(1)+' t/s':'—';
   const first=metrics?.ttftMs??metrics?.firstVisibleMs;
   return [t('本轮共耗时')+' '+metricTotalDuration(wholeTurnDuration(chat,metrics))+' · '+t('总请求数')+' '+metricNumber(metrics?.requestCount),
     t('首字')+': '+metricDuration(first)+' · '+t('等模型')+': '+metricDuration(currentModelWait(chat,metrics))+' · '+t('生成')+': '+metricDuration(metrics?.generationElapsedMs)+' · '+t('工具')+': '+metricDuration(metrics?.toolWaitMs)+(metrics?.compactionMs>0?' · '+t('压缩')+': '+metricDuration(metrics.compactionMs):''),
-    t(previousSpeed?'速度（上一轮，含等待）':'速度（本轮最近最多3次，含等待）')+': '+speedText(speed)+' · '+t('最近请求生成')+': '+speedText(latest?.tokenSpeed),
+    t('速度')+': '+t('含等待')+' '+speedText(waitingSpeed)+' · '+t('不含等待')+' '+speedText(generationSpeed),
     t('输出')+' '+metricNumber(latest?.outputTokens)+' · '+t('输入')+' '+metricNumber(latest?.inputTokens)+' · '+t('缓存命中率')+' '+metricPercent(latest?.cacheHitRate,2)].join('\n');
 }
 const metricSpeed=value=>metricValue(value)?value.toFixed(1)+'t/s':'—';
@@ -1823,6 +1972,7 @@ function fullLocalTime(at) {
   const date = new Date(at), pad = n => String(n).padStart(2,'0');
   return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
+const completionTimeTip = (at,duration='') => `${fullLocalTime(at).slice(0,16)}${duration?` [${duration}]`:''}`;
 function statusLocalTime(at) {
   if (!Number.isFinite(at) || at <= 0) return t('未知');
   const date = new Date(at), now = new Date(), pad = n => String(n).padStart(2, '0');
@@ -1901,16 +2051,19 @@ function statusChatCurrentData() {
   const turnId=chat.turnId||'',data=chatMetrics.get(chat.id);
   const metrics=turnId?metricsScope(data,turnId):null;
   const latest=metrics?turnLatestRequest(data,turnId):null;
-  const phase=statusLocalTime(chat.sentAt)+(chat.executionStatus==='completed'?'['+metricTotalDuration(wholeTurnDuration(chat,metrics))+']':'');
+  const completed=chat.executionStatus==='completed';
+  const duration=completed?metricTotalDuration(wholeTurnDuration(chat,metrics)):'';
+  const phase=statusLocalTime(chat.sentAt)+(completed?'['+duration+']':'');
+  const phaseTip=completionTimeTip(chat.sentAt,duration);
   const speed=currentRequestSpeed(chat,data);
   const fallback=speed===null?statusPreviousTurnSpeed(chat,data):null;
   const previousSpeed=metricValue(fallback);
   const displaySpeed=previousSpeed?fallback:speed;
-  const tooltip=metricsTooltip(metrics,metrics?data:null,chat,fallback);
-  return {id:chat.id,turnId,phase,tooltip,previousSpeed,label:t('对话详情'),values:metricsCompact({...latest,ttftMs:metrics?.ttftMs,firstVisibleMs:metrics?.firstVisibleMs},displaySpeed)};
+  const tooltip=metricsTooltip(metrics,metrics?data:null,chat);
+  return {id:chat.id,turnId,phase,phaseTip,tooltip,previousSpeed,label:t('对话详情'),values:metricsCompact({...latest,ttftMs:metrics?.ttftMs,firstVisibleMs:metrics?.firstVisibleMs},displaySpeed)};
 }
 function statusChatCurrentMarkup(view=statusChatCurrentData()) {
-  return view?ui`<span class="status-duration">${esc(view.phase)}</span><button class="status-metrics" data-metrics-action="open" data-id="${esc(view.id)}" data-turn-id="${esc(view.turnId)}"${view.previousSpeed?' data-previous-speed="true"':''} aria-label="${esc(view.label)}"><span class="status-values" title="${esc(view.tooltip)}">${esc(view.values)}</span></button>`:'';
+  return view?ui`<span class="status-duration" title="${esc(view.phaseTip)}">${esc(view.phase)}</span><button class="status-metrics" data-metrics-action="open" data-id="${esc(view.id)}" data-turn-id="${esc(view.turnId)}"${view.previousSpeed?' data-previous-speed="true"':''} aria-label="${esc(view.label)}"><span class="status-values" title="${esc(view.tooltip)}">${esc(view.values)}</span></button>`:'';
 }
 function syncMarkup() {
   if (!state.syncError) return '';
@@ -1923,7 +2076,7 @@ function updateSyncStatus() {
   if (element && element.innerHTML !== markup) element.innerHTML = markup;
 }
 function renderStatusbar() {
-  return ui`<footer class="statusbar"><span class="status-sync">${syncMarkup()}</span><div class="status-chat">${statusChatMarkup()}</div><div class="status-quota" role="button" tabindex="0" aria-label="${t('额度通知')}">${quotaMarkup()}</div></footer><div id="running-metrics-tip" class="running-metrics-tip" role="tooltip">${runningMetricsTipMarkup()}</div>`;
+  return ui`<footer class="statusbar"><span class="status-sync">${syncMarkup()}</span><div class="status-chat">${statusChatMarkup()}</div><div class="status-quota-group"><div class="status-quota" role="button" tabindex="0" aria-label="${t('额度通知')}">${quotaMarkup()}</div><button type="button" class="status-quota-refresh" data-action="refresh-quota" title="${t('刷新额度')}" aria-label="${t('刷新额度')}"${quotaRefreshButtonBusy?' disabled aria-busy="true"':''}>${icon('refresh')}</button></div></footer><div id="running-metrics-tip" class="running-metrics-tip" role="tooltip">${runningMetricsTipMarkup()}</div>`;
 }
 let statusChatFramePending=false;
 function queueStatusChatUpdate() {
@@ -1973,7 +2126,7 @@ document.addEventListener('pointerover', event => {
           titleTotalsTimer = 0;
           const current = chats.find(item=>item.id===hoveredTitleId());
           if (current) void refreshChatTitleTotals(current);
-        },220);
+        },150);
       }
     }
   }
@@ -2223,7 +2376,8 @@ document.addEventListener('wheel', event => {
 let recentTierScrollFrame=0;
 document.addEventListener('scroll', event => {
   if(isPreviewWindow && event.target.matches?.('.conversation-scroll'))previewLog('scroll',{id:previewChatId,top:event.target.scrollTop});
-  if(event.target.closest?.('.project-recent-list')&&!recentTierScrollFrame)recentTierScrollFrame=requestAnimationFrame(()=>{recentTierScrollFrame=0;void refreshRecentTiers();void refreshVisibleChatModels();});
+  const recent=event.target.closest?.('.project-recent-list');
+  if((recent||event.target.closest?.('.project-structure,.project-chat-structure,.project-archive-panel,.main-search-results'))&&!recentTierScrollFrame)recentTierScrollFrame=requestAnimationFrame(()=>{recentTierScrollFrame=0;void refreshRecentTiers();void refreshVisibleChatModels();});
 },true);
 const disabledLink = () => ui`<button class="icon-button state-control" disabled aria-pressed="false" title="联动暂不可用" aria-label="联动暂不可用">${icon('link-off')}</button>`;
 document.addEventListener('focusout', event => {
@@ -2248,8 +2402,6 @@ function renderSettingsPane() {
         <div class="settings-row"><span>${t('语言')}</span><div class="settings-choices">${settingsChoice('set-language',language()==='zh','中文','data-language','zh')}${settingsChoice('set-language',language()==='en','EN','data-language','en')}</div></div>
         <div class="settings-row"><span>${t('亮色 / 暗色')}</span><div class="settings-choices">${settingsChoice('set-theme',state.theme==='light',t('亮色'),'data-theme','light')}${settingsChoice('set-theme',state.theme==='dark',t('暗色'),'data-theme','dark')}${settingsChoice('set-theme',state.theme==='system',t('跟随系统'),'data-theme','system')}</div></div>
         <div class="settings-fonts">${fontStep('pane',t('栏目标题字号'),state.fontPane,t('Projects、Chats 等栏目标题'))}${fontStep('row',t('列表文字字号'),state.fontRow,t('文件夹名、项目名、对话标题及日期时间'))}</div>
-        ${settingsToggleRow('toggle-date-bars',state.showDateBars,t('日期颜色竖条'),t('显示'))}
-        ${settingsToggleRow('toggle-chat-models',state.showChatModels,t('显示行尾模型'),t('显示'))}
       </section>
       <section class="settings-section"><h2>${t('窗口')}</h2>
         <div class="settings-row settings-row-wrap"><span>${t('窗口层级')}</span><div class="settings-choices">${settingsChoice('set-window-mode',state.windowMode==='normal',t('普通'),'data-window-mode','normal')}${settingsChoice('set-window-mode',state.windowMode==='codex',t('随 Codex 显示'),'data-window-mode','codex')}${settingsChoice('set-window-mode',state.windowMode==='global',t('全局置顶'),'data-window-mode','global')}</div></div>
@@ -2266,8 +2418,12 @@ function renderSettingsPane() {
         ${settingsToggleRow('toggle-codex-mcp',codexMcpEnabled,t('Codex MCP 操作'),t('开启'))}
         <p class="settings-note">${t('通过 Codex 桌面版内部 MCP 修改对话名称、Pin、归档和项目归属，以及删除对话。该接口未公开，Codex 更新后可能暂时失效。')}</p>
       </section>
+      <section class="settings-section"><h2>${t('额度')}</h2>
+        <div class="settings-row"><label for="quota-refresh-minutes">${t('额度更新间隔')}</label><input id="quota-refresh-minutes" class="settings-choice quota-refresh-setting" type="number" min="1" max="10" step="1" data-input="quota-refresh-minutes" value="${state.quotaRefreshMinutes}" aria-label="${t('额度更新间隔')}"><span>${t('分钟')}</span></div>
+      </section>
       <section class="settings-section"><h2>${t('工具配置')}</h2>
-        <div class="settings-row"><div class="settings-choices"><button type="button" class="settings-choice" data-action="export-config">${t('导出工具配置')}</button><button type="button" class="settings-choice" data-action="import-config">${t('导入工具配置')}</button></div></div>
+        <div class="settings-row"><span>${t('配置')}</span><div class="settings-choices"><button type="button" class="settings-choice" data-action="import-config">${t('导入')}</button><button type="button" class="settings-choice" data-action="export-config">${t('导出')}</button></div></div>
+        ${nativeInvoke?ui`<div class="settings-row"><span>${t('数据库')}</span><div class="settings-choices"><button type="button" class="settings-choice" data-action="import-data">${t('导入')}</button><button type="button" class="settings-choice" data-action="export-data">${t('导出')}</button></div></div>`:''}
       </section>
     </div>
   </aside>`;
@@ -2403,7 +2559,30 @@ function rememberWindowGeometry() {
   },120);
 }
 
-let changingWindowMode = false;
+let changingWindowMode = false, sidebarAlignTimer = 0, sidebarAligning = false;
+const shouldAlignSidebar = () => nativeInvoke&&!isAuxiliaryWindow&&!document.hidden&&state.windowMode==='codex'&&!changingWindowMode;
+function syncSidebarAlignment() {
+  if (!shouldAlignSidebar()) {
+    clearTimeout(sidebarAlignTimer);
+    sidebarAlignTimer=0;
+    return;
+  }
+  if (!sidebarAligning&&!sidebarAlignTimer) void alignSidebar();
+}
+async function alignSidebar() {
+  sidebarAligning=true;
+  try {
+    await nativeInvoke('align_chat_list',{minWidth:recentWindowMinimum??WINDOW_WIDTH_MIN});
+  } catch {
+    // Keep the last geometry while the list is hidden or cannot be identified.
+  } finally {
+    sidebarAligning=false;
+    if(shouldAlignSidebar())sidebarAlignTimer=setTimeout(()=>{
+      sidebarAlignTimer=0;
+      syncSidebarAlignment();
+    },1000);
+  }
+}
 async function chooseWindowMode(mode) {
   const previous = state.windowMode;
   if (mode === previous || changingWindowMode || !['normal','codex','global'].includes(mode)) return;
@@ -2420,14 +2599,9 @@ async function chooseWindowMode(mode) {
     }
     void saveToolConfig();
     render();
-    if (mode === 'codex' && nativeInvoke) {
-      try {
-        await nativeInvoke('align_chat_list', {minWidth:recentWindowMinimum ?? WINDOW_WIDTH_MIN});
-        rememberWindowGeometry();
-      } catch (error) { showToast(t('对齐聊天列表'),t(String(error)),'error'); }
-    }
   } finally {
     changingWindowMode = false;
+    syncSidebarAlignment();
   }
 }
 
@@ -2467,8 +2641,8 @@ function matchTitleGlob(title, pattern) {
   return part===pattern.length;
 }
 function recentEligibleChats(all = state.allChatsOpen) {
-  if(all)return chats.filter(chat=>!effectiveReasons(chat).includes('已归档'));
-  let rows=chats.filter(chat => !effectiveReasons(chat).length && !state.recentExcludedChatIds.has(chat.id));
+  if(all)return chats.filter(chat=>listChatVisible(chat)&&!effectiveReasons(chat).includes('已归档'));
+  let rows=chats.filter(chat => listChatVisible(chat)&&!effectiveReasons(chat).length && !state.recentExcludedChatIds.has(chat.id));
   if(state.recentKeywordRules.length){
     const patterns=state.recentKeywordRules.map(({pattern,mode})=>[...lowerTitleKeywords(mode==='whole'?pattern:'*'+pattern+'*')]);
     rows=rows.filter(chat=>{
@@ -2488,9 +2662,9 @@ function chatWithinDays(chat,days,today) {
 }
 function projectRecentBaseChats(all = state.allChatsOpen) {
   const rows=recentEligibleChats(all);
-  if(all)return rows;
   const today=localDayNumber(Date.now());
-  const included=new Set(rows.filter(chat=>state.recentIncludedChatIds.has(chat.id)||chatWithinDays(chat,projectRecentDays(chat.projectId),today)).map(chat=>chat.id));
+  const included=new Set(rows.filter(chat=>!all&&state.recentIncludedChatIds.has(chat.id)||chatWithinDays(chat,projectRecentDays(chat.projectId,all),today)).map(chat=>chat.id));
+  if(included.size===rows.length)return rows;
   if(included.size&&state.chatParents.size){
     // Date membership follows the real tree; exclusions still apply to every returned row.
     for(const root of chatForest(chats,state.chatParents).roots){
@@ -2504,7 +2678,7 @@ function pinnedRecentChats() {
   if(!state.showRecentPinned)return [];
   const today=localDayNumber(Date.now());
   const days=pinnedRecentDays();
-  const rows=new Map(chats.filter(chat=>chat.codexPinned&&!effectiveReasons(chat).includes('已归档')&&chatWithinDays(chat,days,today)).map(chat=>[chat.id,chat]));
+  const rows=new Map(chats.filter(chat=>listChatVisible(chat)&&chat.codexPinned&&!effectiveReasons(chat).includes('已归档')&&chatWithinDays(chat,days,today)).map(chat=>[chat.id,chat]));
   const ordered=[];
   for (const id of state.recentPinnedChatOrder) {
     if(!rows.has(id))continue;
@@ -2561,7 +2735,8 @@ function syncRecentStatusOrder(rows = chats) {
 }
 let recentReadViewKey = '';
 function recentViewKey() {
-  return JSON.stringify([state.allChatsOpen,state.recentStatus,state.recentQuery,state.recentExcludedProjectIds,state.chatDays,state.recentProjectDays,state.recentChatSort,state.recentProjectSort,['groups','blocks'].includes(state.recentProjectMode)]);
+  const {chatDays,recentProjectDays}=recentDateSettings();
+  return JSON.stringify([state.allChatsOpen,state.recentStatus,state.recentQuery,state.recentExcludedProjectIds,chatDays,recentProjectDays,state.recentChatSort,state.recentProjectSort,['groups','blocks'].includes(state.recentProjectMode)]);
 }
 function syncRecentReadHolds(rows) {
   const key=recentViewKey();
@@ -2661,8 +2836,8 @@ function recentAreaRows(rows) {
   return [...groups].map(([id,members])=>{
     const project=byProject(id),name=projectLabel(project),open=!recentCollapsedProjects.has(id),activity=activitySummary(members);
     const highlight=activity.error||activity.waiting||activity.unread||activity.working;
-    const customDays=!state.allChatsOpen&&JSON.stringify(projectRecentDays(id))!==JSON.stringify(state.chatDays);
-    return ui`<section class="recent-project-group" data-recent-project-group="${esc(id)}"><button type="button" class="recent-project-heading ${activity.className}${highlight?' has-status':''}" data-action="toggle-recent-project-group" data-id="${esc(id)}" data-recent-project="${esc(id)}" draggable="true" aria-expanded="${open}" title="${esc(activity.title)}">${icon(open?'disclosure-down':'disclosure-right')}<span class="row-label"><span class="row-name">${esc(name)}</span><span class="count">${members.length}</span></span></button>${customDays?recentDaysButton('project',id):''}${projectActivityBadges(activity)}${newChatButton(false,project,'recent-project-new')}${open?renderRows(members):''}</section>`;
+    const customDays=JSON.stringify(projectRecentDays(id))!==JSON.stringify(recentDateSettings().chatDays);
+    return ui`<section class="recent-project-group" data-recent-project-group="${esc(id)}"><button type="button" class="recent-project-heading ${activity.className}${highlight?' has-status':''}" data-action="toggle-recent-project-group" data-id="${esc(id)}" data-recent-project="${esc(id)}" draggable="true" aria-expanded="${open}" title="${esc(activity.title)}">${treeArrow('project')}<span class="row-label"><span class="row-name">${esc(name)}</span><span class="count">${members.length}</span></span></button>${customDays?recentDaysButton('project',id):''}${projectActivityBadges(activity)}${newChatButton(false,project,'recent-project-new')}${open?renderRows(members):''}</section>`;
   }).join('');
 }
 
@@ -2705,14 +2880,14 @@ let measuredRecentHeader, recentMeasureKey='';
 function syncRecentHeaderMeasure(header,relevant=true) {
   if(measuredRecentHeader!==header){recentHeaderObserver?.disconnect();measuredRecentHeader=header;recentMeasureKey='';recentHeaderObserver??=new ResizeObserver(([entry])=>syncRecentHeaderMeasure(entry.target));recentHeaderObserver.observe(header);}
   if(!relevant&&recentMeasureKey)return;
-  const digits=[...header.querySelectorAll('.recent-status-filters > button[data-status]')].map(button=>Math.max(button.dataset.status==='all'?3:2,button.querySelector('.recent-count').textContent.length));
+  const digits=[...header.querySelectorAll('.recent-status-filters > button[data-status]')].map(button=>Math.max(2,button.querySelector('.recent-count').textContent.length));
   const key=JSON.stringify([header.clientWidth,language(),state.fontRow,state.fontPane,state.fontTab,state.chatDays,digits]);
   if(key!==recentMeasureKey){recentMeasureKey=key;fitRecentHeader(header);}
 }
 function fitRecentHeader(header) {
   if (!header.isConnected || !header.clientWidth) return;
   for (const button of header.querySelectorAll('.recent-status-filters > button[data-status]')) {
-    const digits = Math.max(button.dataset.status === 'all' ? 3 : 2, button.querySelector('.recent-count').textContent.length);
+    const digits = Math.max(2,button.querySelector('.recent-count').textContent.length);
     button.style.setProperty('--recent-count-width', `${digits}ch`);
   }
   const more = header.querySelector('.recent-more'), menu = more.querySelector('.recent-more-menu');
@@ -2722,6 +2897,8 @@ function fitRecentHeader(header) {
   for (const button of controls) button.hidden = false;
   projectTools.classList.remove('overflow-tools');
   header.style.setProperty('--recent-gap','0px');
+  header.style.setProperty('--recent-project-gap','1px');
+  header.style.setProperty('--recent-status-gap','2px');
   header.querySelector('.project-filter-picker').classList.remove('overflow-picker');
   more.hidden = false;
   const box = getComputedStyle(header);
@@ -2729,14 +2906,13 @@ function fitRecentHeader(header) {
   const widths = controls.map(button => button.getBoundingClientRect().width);
   const projectButtons = controls.filter(button=>projectTools.contains(button));
   const projectGap = parseFloat(getComputedStyle(projectTools).columnGap) || 0;
-  const daysWidth = header.querySelector('.recent-days-button')?.getBoundingClientRect().width || 0;
   const moreWidth = more.getBoundingClientRect().width;
   const statusGroup = header.querySelector('.recent-status-filters');
   const groupBox = getComputedStyle(statusGroup);
   const statusWidth = statusGroup.getBoundingClientRect().width + parseFloat(groupBox.marginLeft) + parseFloat(groupBox.marginRight);
   const dividers = [...header.querySelectorAll('.recent-toolbar-divider')];
   const dividerWidth = dividers.reduce((sum, divider) => sum + divider.getBoundingClientRect().width, 0);
-  const requiredWidth = daysWidth + moreWidth + statusWidth + dividerWidth;
+  const requiredWidth = moreWidth + statusWidth + dividerWidth;
   const minimum = Math.max(WINDOW_WIDTH_MIN, Math.ceil(window.innerWidth - available + requiredWidth));
   const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
   if (LogicalSize && nativeWindow?.setMinSize && minimum !== recentWindowMinimum) {
@@ -2748,25 +2924,33 @@ function fitRecentHeader(header) {
   if (used > available) {
     used += moreWidth;
     for (let index = controls.length - 1; index >= 0 && used > available; index--) {
-      if (statusGroup.contains(controls[index]) || controls[index].classList.contains('recent-days-button')) continue;
+      if (statusGroup.contains(controls[index])) continue;
       used -= widths[index];
       if (projectButtons.includes(controls[index]) && projectButtons.some(button=>button!==controls[index]&&!overflow.includes(button))) used -= projectGap;
-      overflow.unshift(controls[index]);
+      overflow.push(controls[index]);
     }
   }
   more.hidden = !overflow.length;
   if (more.hidden) more.open = false;
   const visibleProjectButtons = controls.filter(button => projectTools.contains(button) && !overflow.includes(button)).length;
   projectTools.classList.toggle('overflow-tools', !visibleProjectButtons);
-  // Status spacing is fixed; distribute only the outer toolbar gaps.
-  const gaps = controls.length - overflow.length - Math.max(0,visibleProjectButtons-1) - statusGroup.childElementCount + Number(!more.hidden) + 2 + dividers.length;
-  header.style.setProperty('--recent-gap', Math.min(4,Math.max(0,(available-used-1)/gaps))+'px');
+  // Distribute surplus width smoothly across outer, project-tool and status-filter gaps before capping.
+  const gaps = Math.max(1, controls.length - overflow.length - Math.max(0,visibleProjectButtons-1) - statusGroup.childElementCount + Number(!more.hidden) + 2 + dividers.length);
+  const projectGaps = Math.max(0, visibleProjectButtons);
+  const statusGaps = Math.max(0, statusGroup.childElementCount - 1);
+  const surplus = Math.max(0, available - used - 1);
+  const maxExpand = gaps * 4 + projectGaps * 3 + statusGaps * 4;
+  const ratio = maxExpand > 0 ? Math.min(1, surplus / maxExpand) : 0;
+  header.style.setProperty('--recent-gap', `${(ratio * 4).toFixed(2)}px`);
+  header.style.setProperty('--recent-project-gap', `${(1 + ratio * 3).toFixed(2)}px`);
+  header.style.setProperty('--recent-status-gap', `${(2 + ratio * 4).toFixed(2)}px`);
   menu.replaceChildren();
   for (const button of overflow) {
     button.hidden = true;
     button.closest('.project-filter-picker')?.classList.add('overflow-picker');
     const entry = document.createElement('button');
     entry.type = 'button';
+    entry.disabled = button.disabled;
     entry.className = button.classList.contains('active') ? 'active' : '';
     entry.innerHTML = button.innerHTML;
     const label = document.createElement('span');
@@ -2782,8 +2966,8 @@ function fitRecentHeader(header) {
     menu.append(entry);
   }
 }
-const recentDaysFor = (scope,id) => scope==='project'?projectRecentDays(id):scope==='pinned'?pinnedRecentDays():state.chatDays;
-const recentDaysFollowGlobal = (scope,id) => scope==='project'&&!Object.hasOwn(state.recentProjectDays,id)||scope==='pinned'&&state.pinnedChatDays===null;
+const recentDaysFor = (scope,id) => scope==='project'?projectRecentDays(id):scope==='pinned'?pinnedRecentDays():recentDateSettings().chatDays;
+const recentDaysFollowGlobal = (scope,id) => scope==='project'&&!Object.hasOwn(recentDateSettings().recentProjectDays,id)||scope==='pinned'&&recentDateSettings().pinnedChatDays===null;
 function recentDaysButton(scope,id='') {
   const days=recentDaysFor(scope,id);
   const label=t(scope==='project'?'项目天数':scope==='pinned'?'置顶天数':'全局动态天数');
@@ -2812,16 +2996,17 @@ function renderRecentCalendar(form,month,range) {
   }).join('');
 }
 function openRecentDays(scope,id='') {
-  if (!['global','project','pinned'].includes(scope) || scope==='project'&&!id || state.allChatsOpen&&scope!=='pinned') return;
+  if (!['global','project','pinned'].includes(scope) || scope==='project'&&!id) return;
   const project=scope==='project';
   const title=t(project?'项目天数':scope==='pinned'?'置顶天数':'全局动态天数');
   const days=recentDaysFor(scope,id);
   const apply=value=>{
+    const dates=recentDateSettings();
     if(project){
-      if(value===null)delete state.recentProjectDays[id];
-      else state.recentProjectDays={...state.recentProjectDays,[id]:value};
-    }else if(scope==='pinned')state.pinnedChatDays=value;
-    else state.chatDays=value;
+      if(value===null)delete dates.recentProjectDays[id];
+      else dates.recentProjectDays={...dates.recentProjectDays,[id]:value};
+    }else if(scope==='pinned')dates.pinnedChatDays=value;
+    else dates.chatDays=value;
     savePreferences();
     render(true,['.project-recent-panel',...(state.mainSearchOpen?['.main-search-results']:[])]);
   };
@@ -2852,9 +3037,8 @@ function openRecentDays(scope,id='') {
   input.focus();input.select();
 }
 function projectRecentColumnStyle() {
-  const time = `max(38px, calc(${language()==='en'?6.5:3.25} * (var(--font-row) - 0.5px) + 2px))`;
   const project = state.projectRecentProjectWidth > 0 ? `${state.projectRecentProjectWidth}px` : 'max(24px,var(--project-label-width,10ch))';
-  return `--recent-work-width:${time};--project-recent-project-width:${project};`;
+  return `--project-recent-project-width:${project};`;
 }
 function chatColumnStyle() {
   const time = state.chatTimeWidth > 0 ? `${state.chatTimeWidth}px` : 'var(--chat-lead)';
@@ -2907,16 +3091,27 @@ function recentRulesDialogMarkup() {
 }
 function showRecentRulesDialog() {
   const dialog = document.getElementById('recent-rules-dialog');
+  if(dialog.open){dialog.close();syncDisplayControls();return;}
   refreshRecentRulesDialog();
   dialog.showModal();
+  dialog.onclose=syncDisplayControls;
+  syncDisplayControls();
+}
+function syncDisplayControls(){
+  for(const [action,open] of [['open-recent-rules',Boolean(document.getElementById('recent-rules-dialog')?.open)],['open-chat-display',document.getElementById('context-menu')?.dataset?.display==='true']]){
+    for(const button of document.querySelectorAll(`[data-action="${action}"]`)){
+      button.classList.toggle('active',open);button.setAttribute('aria-expanded',String(open));
+    }
+  }
 }
 function projectRecentPanel(searchOnly = false) {
   if(searchOnly)return `<section class="project-recent-panel ${['groups','hidden'].includes(state.recentProjectMode)?'project-column-hidden':''}" style="${projectRecentColumnStyle()}"><div class="folder-view-label">${mainSearchBar()}</div></section>`;
   const rows = projectRecentChats();
   const projectWidthLabel = t('调整项目列宽');
-  const days=state.allChatsOpen?'':`<span class="recent-toolbar-divider recent-calendar-divider" aria-hidden="true"></span>${recentDaysButton('global')}`;
-  const actions=state.allChatsOpen?'':ui`<button class="icon-button" data-action="open-recent-rules" title="${t('动态规则')}" aria-label="${t('动态规则')}">${icon('activity')}</button><button class="icon-button ${state.projectRecentLinked?'active':''}" data-action="toggle-project-recent-link" aria-pressed="${state.projectRecentLinked}" title="${t('联动 Projects 与 Chats 文件夹')}">${icon(state.projectRecentLinked?'link':'link-off')}</button>`;
-  return ui`<section class="project-recent-panel ${['groups','hidden'].includes(state.recentProjectMode) ? 'project-column-hidden' : ''}" style="${projectRecentColumnStyle()}"><div class="folder-view-label"><span class="recent-project-tools">${recentPinnedButton()}${days}${recentChatSortButton()}${recentProjectModeButton()}${projectFilterPicker('recent-project')}</span><span class="recent-toolbar-divider" aria-hidden="true"></span><span class="recent-status-filters" role="group" aria-label="${t('对话状态筛选')}">${recentStatusButtons(rows)}</span><span class="toolbar-spacer"></span><span class="recent-toolbar-divider recent-end-divider" aria-hidden="true"></span>${mainSearchBar()}${actions}
+  const rules=state.allChatsOpen?'':ui`<button class="icon-button" data-action="open-recent-rules" title="${t('动态规则')}" aria-label="${t('动态规则')}">${icon('activity')}</button>`;
+  const days=`<span class="recent-toolbar-divider recent-calendar-divider" aria-hidden="true"></span>${recentDaysButton('global')}`;
+  const display=t('显示配置');
+  return ui`<section class="project-recent-panel ${['groups','hidden'].includes(state.recentProjectMode) ? 'project-column-hidden' : ''}" style="${projectRecentColumnStyle()}"><div class="folder-view-label"><span class="recent-project-tools">${recentPinnedButton()}${days}${recentChatSortButton()}${recentProjectModeButton()}${projectFilterPicker('recent-project')}</span><span class="recent-toolbar-divider" aria-hidden="true"></span><span class="recent-status-filters" role="group" aria-label="${t('对话状态筛选')}">${recentStatusButtons(rows)}</span><span class="toolbar-spacer"></span><span class="recent-toolbar-divider recent-end-divider" aria-hidden="true"></span>${mainSearchBar()}${rules}<button class="icon-button" data-action="open-chat-display" aria-haspopup="menu" title="${display}" aria-label="${display}">${icon('settings')}</button>
       <details class="recent-more" hidden><summary class="icon-button" title="${t('更多')}" aria-label="${t('更多')}">${icon('dots')}</summary><div class="recent-more-menu"></div></details></div><div class="scroll project-recent-list">${projectRecentListMarkup(rows)}</div><div class="project-recent-column-resizer project-column" data-resize="project-recent-project" role="separator" aria-orientation="vertical" tabindex="0" aria-label="${projectWidthLabel}" title="${projectWidthLabel}"></div></section>`;
 }
 
@@ -2961,7 +3156,7 @@ function searchOverlay(scope, open, value, placeholder) {
 function mainSearchBar() {
   if (!state.mainSearchOpen) return '';
   const options = [['dynamic','动态'],['project','项目'],['chat','对话'],['all','全部']].map(([value,label])=>({value,label:t(label)}));
-  return ui`<div class="section-search-overlay unified-search-bar" role="search"><div class="search-wrap">${icon('search')}<input class="search" data-input="main-query" value="${esc(state.mainSearchQuery)}" placeholder="${t('搜索')}" aria-label="${t('搜索')}"></div>${picker('main-search-scope',state.mainSearchScope,options,t('搜索范围'))}<button class="icon-button" data-action="close-main-search" aria-label="${t('关闭')}">${icon('x')}</button></div>`;
+  return ui`<div class="section-search-overlay unified-search-bar" role="search">${picker('main-search-scope',state.mainSearchScope,options,t('搜索范围'))}<div class="search-wrap">${icon('search')}<input class="search" data-input="main-query" value="${esc(state.mainSearchQuery)}" placeholder="${t('搜索')}" aria-label="${t('搜索')}"></div><button class="icon-button" data-action="close-main-search" aria-label="${t('关闭')}">${icon('x')}</button></div>`;
 }
 function mainSearchItems() {
   const query = state.mainSearchQuery.trim().toLocaleLowerCase(language());
@@ -2970,10 +3165,10 @@ function mainSearchItems() {
   const scope = state.mainSearchScope, found = [], seen = new Set();
   const addChats = (rows, group) => {
     for (const chat of rows) {
-      if (seen.has(chat.id) || (effectiveReasons(chat).length && !projectArchivesShown(chat.projectId))) continue;
+      if (!listChatVisible(chat)||seen.has(chat.id) || (effectiveReasons(chat).length && !projectArchivesShown(chat.projectId))) continue;
       const path = [projectLabel(byProject(chat.projectId)),chat.folder || t('未分组')].join(' / ');
       if (!match(chat.title) && !match(chat.id) && !match(path)) continue;
-      seen.add(chat.id);found.push({kind:'chat',id:chat.id,title:chat.title,path,group});
+      seen.add(chat.id);found.push({kind:'chat',id:chat.id,title:chat.title,path,group,chat});
     }
   };
   if (scope === 'dynamic' || scope === 'all') addChats(recentVisibleChats(projectRecentChats()),t('动态'));
@@ -2986,7 +3181,7 @@ function mainSearchItems() {
 function mainSearchResults() {
   if (!state.mainSearchOpen || !state.mainSearchQuery.trim()) return '';
   const items = mainSearchItems();
-  return ui`<section class="main-search-results"><div class="folder-view-label"><strong>${t('搜索结果')}</strong><span class="section-count">${items.length}</span></div><div class="scroll">${items.length ? items.map(item=>ui`<button class="search-result" data-action="select-search-result" data-result-kind="${item.kind}" data-id="${esc(item.id)}"><span class="search-result-group">${item.group}</span><span class="search-result-title" title="${esc(item.kind==='chat' ? chatTitleTip(chats.find(chat=>chat.id===item.id)) : item.title)}">${esc(item.title)}</span><small>${esc(item.path)}</small></button>`).join('') : ui`<div class="empty-state">${t('没有匹配结果')}</div>`}</div></section>`;
+  return ui`<section class="main-search-results"><div class="folder-view-label"><strong>${t('搜索结果')}</strong><span class="section-count">${items.length}</span></div><div class="scroll">${items.length ? items.map(item=>ui`<button class="search-result" data-action="select-search-result" data-result-kind="${item.kind}" data-id="${esc(item.id)}"><span class="search-result-group">${item.group}</span>${item.chat?ui`<span class="search-chat-line">${state.showDateBars?chatStatusBar(item.chat):''}${chatStarButton(item.chat,true)}${sideChatBadge(item.chat)}<span class="search-result-title" data-chat-model-title="${esc(item.id)}" title="${esc(chatTitleTip(item.chat))}">${esc(item.title)}</span>${chatModelMarkup(item.chat)}</span>`:ui`<span class="search-result-title" title="${esc(item.title)}">${esc(item.title)}</span>`}<small>${esc(item.path)}</small></button>`).join('') : ui`<div class="empty-state">${t('没有匹配结果')}</div>`}</div></section>`;
 }
 
 function picker(id, value, options, label) {
@@ -3010,15 +3205,16 @@ function projectFilterPicker(pickerId = 'chat-project') {
 const sortArrow = direction => icon(direction === 'asc' ? 'arrow-up' : direction === 'desc' ? 'arrow-down' : 'sort', 'sort-arrow');
 function recentChatSortButton() {
   const active = state.recentChatSort !== 'custom',label=t(active?'状态排序；点击切换手动排序':'手动排序；点击按状态排序');
-  return ui`<button type="button" class="icon-button sort-control ${active?'active':''}" data-action="toggle-recent-chat-sort" aria-pressed="${active}" title="${label}" aria-label="${label}"><span class="sort-glyph recent-control-letter">C</span></button>`;
+  return ui`<button type="button" class="icon-button sort-control ${active?'active':''}" data-action="toggle-recent-chat-sort" aria-pressed="${active}" title="${label}" aria-label="${label}"><span class="sort-glyph recent-control-letter">S</span></button>`;
 }
 function recentPinnedButton() {
   const label=t(state.showRecentPinned?'隐藏动态区置顶区':'显示动态区置顶区');
   return ui`<button type="button" class="icon-button ${state.showRecentPinned?'active':''}" data-action="toggle-recent-pinned" aria-pressed="${state.showRecentPinned}" title="${label}" aria-label="${label}">${icon('pin')}</button>`;
 }
 function recentProjectModeButton() {
-  const mode=state.recentProjectMode,label=t(({groups:'按项目折叠分组；点击按项目连续排列',blocks:'按项目连续排列；点击全局排序并显示项目列',flat:'全局排序并显示项目列；点击隐藏项目列',hidden:'全局排序并隐藏项目列；点击按项目折叠分组'})[mode]);
-  return ui`<button type="button" class="icon-button recent-project-mode ${mode==='hidden'?'':'active'}" data-action="toggle-recent-project-column" aria-pressed="${mode!=='hidden'}" title="${label}" aria-label="${label}"><span class="recent-control-letter">P</span><span class="recent-project-mode-glyph" aria-hidden="true">${mode==='groups'?'▸':mode==='blocks'?'≡':''}</span></button>`;
+  const grouped=state.recentProjectMode==='groups';
+  const label=t(grouped?'项目组；点击切换平铺':'平铺；点击切换项目组');
+  return ui`<button type="button" class="icon-button recent-project-mode ${grouped?'active':''}" data-action="toggle-recent-project-column" aria-pressed="${grouped}" title="${label}" aria-label="${label}"><span class="recent-control-letter">P</span></button>`;
 }
 const nameSortGlyph = direction => `<span class="sort-glyph name-sort-glyph">N${sortArrow(direction)}</span>`;
 function nameSortButton(field, action) {
@@ -3073,10 +3269,10 @@ function newChatButton(global = false, project = selectedProject(), extra = '') 
 }
 
 function projectChats(projectId = state.projectId) {
-  return chats.filter(chat => chat.projectId === projectId);
+  return chats.filter(chat => listChatVisible(chat)&&chat.projectId === projectId);
 }
 function projectArchivedChats(projectId = state.projectId) {
-  return chats.filter(chat => chat.projectId === projectId && effectiveReasons(chat).length);
+  return chats.filter(chat => listChatVisible(chat)&&chat.projectId === projectId && effectiveReasons(chat).length);
 }
 function filteredProjectChats() {
   const q = state.projectChatQuery.trim().toLocaleLowerCase("zh-CN");
@@ -3190,7 +3386,13 @@ function activityOrder(rows) {
 }
 
 const chatFolderIcon = () => icon("folder", "folder-icon");
-const folderDisclosure = (open, action, key, label) => ui`<button class="icon-button folder-disclosure" data-action="${action}" data-folder-key="${esc(key)}" title="${open ? t("收拢") : t("展开")}${esc(label)}" aria-label="${open ? t("收拢") : t("展开")}${esc(label)}">${icon(open ? "chevron-down" : "chevron-right")}</button>`;
+function treeArrow(kind) {
+  const triangle = 'M5 3L12 8L5 13Z';
+  const path = kind==='project' ? 'M3 3L13 8L3 13L5.5 8Z' : triangle;
+  const solid = kind!=='chat-folder';
+  return `<svg class="icon tree-object-arrow" data-tree-arrow="${kind}" viewBox="0 0 16 16" aria-hidden="true"><path d="${path}" fill="${solid?'currentColor':'none'}" stroke="${solid?'none':'currentColor'}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+}
+const folderDisclosure = (open, action, key, label) => ui`<button class="icon-button folder-disclosure" data-action="${action}" data-folder-key="${esc(key)}" aria-expanded="${open}" title="${open ? t("收拢") : t("展开")}${esc(label)}" aria-label="${open ? t("收拢") : t("展开")}${esc(label)}">${treeArrow(action==='toggle-project-box'?'project':action==='toggle-chat-folder'?'chat-folder':'project-folder')}</button>`;
 function folderMoveButtons(kind, key, canUp, canDown) {
   return ui`<button class="icon-button" data-action="nudge-folder" data-kind="${kind}" data-folder-key="${esc(key)}" data-delta="top" ${canUp ? '' : 'disabled'} title="${t('移到顶部')}" aria-label="${t('移到顶部')}">${icon('chevrons-up')}</button><button class="icon-button" data-action="nudge-folder" data-kind="${kind}" data-folder-key="${esc(key)}" data-delta="-1" ${canUp ? '' : 'disabled'} title="${t('上移')}" aria-label="${t('上移')}">${icon('arrow-up')}</button><button class="icon-button" data-action="nudge-folder" data-kind="${kind}" data-folder-key="${esc(key)}" data-delta="1" ${canDown ? '' : 'disabled'} title="${t('下移')}" aria-label="${t('下移')}">${icon('arrow-down')}</button><button class="icon-button" data-action="nudge-folder" data-kind="${kind}" data-folder-key="${esc(key)}" data-delta="bottom" ${canDown ? '' : 'disabled'} title="${t('移到底部')}" aria-label="${t('移到底部')}">${icon('chevrons-down')}</button>`;
 }
@@ -3253,16 +3455,12 @@ function leadTimestamp(chat) {
 const padWorkDate = n => String(n).padStart(2, '0');
 function workCellDateLabel(at) {
   const date = new Date(at);
-  if (!Number.isFinite(date.getTime()) || !at) return t('未知');
-  const now = new Date(Date.now());
-  const diff = localDayNumber(now)-localDayNumber(at);
-  const zh = language() === 'zh';
-  if (diff === 0) return zh ? '今天' : 'Today';
-  if (diff === 1) return zh ? '昨天' : 'Yesterday';
-  if (diff === 2) return zh ? '前天' : '2 Days';
-  if (diff >= 3 && diff <= 7) return zh ? `${diff}天前` : `${diff} Days`;
-  const monthDay = `${padWorkDate(date.getMonth() + 1)}-${padWorkDate(date.getDate())}`;
-  return zh || date.getFullYear() === now.getFullYear() ? monthDay : `${date.getFullYear()}-${monthDay}`;
+  if (!Number.isFinite(date.getTime()) || !at) return '—';
+  const now=new Date(Date.now()),diff=localDayNumber(now.getTime())-localDayNumber(at);
+  if(diff<=0)return `${padWorkDate(date.getHours())}:${padWorkDate(date.getMinutes())}`;
+  let months=(now.getFullYear()-date.getFullYear())*12+now.getMonth()-date.getMonth();
+  if(now.getDate()<Math.min(date.getDate(),new Date(now.getFullYear(),now.getMonth()+1,0).getDate()))months--;
+  return months>=12?`${Math.floor(months/12)}yr`:months>=1?`${months}mo`:`${diff}D`;
 }
 function chatLeadShowsDuration(chat) {
   return chat.waitingForInput || Boolean(chatDiagnostic(chat)) || chat.working || Boolean(chat.attentionAt) || chat.codexUnread === true;
@@ -3277,17 +3475,17 @@ function chatWorkCell(chat, asLead = false, twoLines = asLead) {
   const status = chatWorkStatus(chat);
   if(twoLines){
     const ended=chat.turnEndedAt>0&&!chat.working?chat.turnEndedAt:0;
-    if(!status){
-      const date=chat.executionStatus==='completed'&&ended?new Date(ended):null;
-      const label=date&&localDayNumber(ended)===localDayNumber(Date.now())
-        ? `${padWorkDate(date.getHours())}:${padWorkDate(date.getMinutes())}`
-        : workCellDateLabel(date?ended:chat.timelineAt);
-      return ui`<span class="chat-work-cell date-cell"><span class="chat-work-day${date?' chat-work-completion':''}">${label}</span></span>`;
-    }
     const finalMs=Number.isFinite(chat.executionMs)&&chat.executionStatus!=='interrupted'?chat.executionMs:
       ended&&chat.turnStartedAt>0&&ended>=chat.turnStartedAt?ended-chat.turnStartedAt:null;
+    const completionTip=chat.executionStatus==='completed'&&ended?completionTimeTip(ended,finalMs===null?'':formatExecutionSlot(finalMs)):'';
+    if(!status){
+      const timestamp=chat.executionStatus==='completed'&&ended?ended:chat.executionStatus==='interrupted'&&chat.turnStartedAt>0?chat.turnStartedAt:0;
+      const label=workCellDateLabel(timestamp||chat.timelineAt);
+      const tooltip=completionTip?` title="${esc(completionTip)}"`:label.length>6?` title="${esc(label)}"`:'';
+      return ui`<span class="chat-work-cell date-cell"><span class="chat-work-day"${tooltip}>${label}</span></span>`;
+    }
     const time=chat.working?formatExecutionSlot(currentExecutionMs(chat)):finalMs===null?'':formatExecutionSlot(finalMs);
-    return ui`<span class="chat-work-cell two-lines">${status}${time?ui`<span class="chat-work-time"${chat.working&&chat.executionStartedAt?ui` data-execution-start="${chat.executionStartedAt}" data-execution-slot`:''}>${time}</span>`:''}</span>`;
+    return ui`<span class="chat-work-cell two-lines"${completionTip?ui` title="${esc(completionTip)}"`:''}>${status}${time?ui`<span class="chat-work-time"${chat.working&&chat.executionStartedAt?ui` data-execution-start="${chat.executionStartedAt}" data-execution-slot`:''}>${time}</span>`:''}</span>`;
   }
   if (asLead && !chatLeadShowsDuration(chat)) {
     return ui`<span class="chat-work-cell date-cell"><span class="chat-work-day">${workCellDateLabel(chat.timelineAt)}</span></span>`;
@@ -3373,6 +3571,7 @@ function syncLiveTimers() {
   if (document.hidden) {
     clearTimeout(quotaTimer); quotaTimer = 0;
   } else if (!quotaTimer && nativeInvoke) {
+    const interval=state.quotaRefreshMinutes*60000;
     quotaTimer = setTimeout(() => {
       quotaTimer = 0;
       updateChatInputBars();
@@ -3380,7 +3579,7 @@ function syncLiveTimers() {
       updateQuota();
       void refreshLiveRateLimits();
       syncLiveTimers();
-    }, 60000 - Date.now() % 60000);
+    }, interval - Date.now() % interval);
   }
 }
 
@@ -3434,6 +3633,7 @@ function codexActionButton(chat, action) {
 }
 
 function chatStarButton(chat, displayOnly = false) {
+  if (!state.showChatStars) return '';
   const active = chatStarred(chat), label = t(active ? '取消星标' : '加星');
   if(displayOnly)return ui`<span class="icon-button chat-star-button${active?' active':''}" aria-hidden="true">${icon('star')}</span>`;
   return ui`<button class="icon-button chat-star-button ${active ? 'active' : ''}" data-action="toggle-chat-star" data-id="${chat.id}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${active}">${icon('star')}</button>`;
@@ -3448,7 +3648,7 @@ function renderChatBranches(roots,view,renderRow,folder = null) {
   if(structural){
     const selected=!state.selectedChatFolder&&state.selectedChatId;
     const target=[...visibleChatBranches(roots,()=>false)].find(({node})=>node.chat.id===selected)?.node;
-    for(let node=target;node;node=node.parent)automatic.add(chatBranchKey(view,node.chat.id));
+    for(let node=target?.parent;node;node=node.parent)automatic.add(chatBranchKey(view,node.chat.id));
     const key=JSON.stringify(view),previous=structureAutomaticSelections.get(key);
     for(const branch of automatic){
       if(previous?.selected!==selected||!previous.branches.has(branch))state.collapsedChatBranches.delete(branch);
@@ -3470,11 +3670,10 @@ function chatBranchAttributes(branch) {
   return `data-chat-branch="${esc(branch.key)}" data-chat-depth="${branch.depth}" data-chat-display-parent="${esc(branch.depth ? branch.node.parent?.chat.id || '' : '')}" style="--chat-tree-offset:${offset}px"`;
 }
 function chatBranchDisclosure(branch, action='toggle-chat-branch') {
-  if (!branch) return '';
-  const {node,open,depth,key} = branch;
-  if (!(branch.hasChildren ?? node.children.length)) return depth ? '<span class="chat-branch-spacer" aria-hidden="true"></span>' : '';
+  if (!branch || !(branch.hasChildren ?? branch.node.children.length)) return '<span class="chat-branch-spacer" aria-hidden="true"></span>';
+  const {node,open,key} = branch;
   const label = t(open?'收拢子对话':'展开子对话') + ' ' + node.chat.title;
-  return `<button type="button" class="icon-button chat-branch-disclosure" data-action="${action}" data-branch-key="${esc(key)}" aria-expanded="${open}" aria-label="${esc(label)}" title="${esc(label)}">${icon(open?'disclosure-down':'disclosure-right')}</button>`;
+  return `<button type="button" class="icon-button chat-branch-disclosure" data-action="${action}" data-branch-key="${esc(key)}" aria-expanded="${open}" aria-label="${esc(label)}" title="${esc(label)}">${branch.projectRoot?treeArrow('project'):icon(open?'disclosure-down':'disclosure-right')}</button>`;
 }
 function chatBranchDetails(branch) {
   if (!branch) return '';
@@ -3503,11 +3702,9 @@ function chatRow(chat, branch = null) {
   const meta = ui`${chat.localAlias ? ui`<span class="local-mark" title="本地名称较新">Local</span>` : ""}${visibleReasons.length ? ui`<span class="reason-mark" title="${esc(visibleReasons.map(t).join(" + "))}">${esc(t(visibleReasons[0]))}${visibleReasons.length > 1 ? ui` +${visibleReasons.length - 1}` : ""}</span>` : ""}`;
   const actions = chat.folder ? ui`<div class="chat-actions"><button class="icon-button" data-action="move-chat-out" data-id="${chat.id}" title="${t('移出文件夹')}" aria-label="${t('移出文件夹')}">${icon("folder-minus")}</button></div>` : '';
   const selected = state.selectedChatIds.size ? state.selectedChatIds.has(chat.id) : !state.selectedChatFolder && state.selectedChatId === chat.id;
-  const preview = chatPreviewIcon(chat),treeRow=!reasons.length;
-  const status=ui`<span class="chat-status-slot">${chatWorkStatus(chat)}</span>`;
-  return ui`<div class="chat-row ${treeRow?'structure-chat-row':''} ${state.showDateBars?'with-date-bar':''} ${chat.attentionAt&&!chat.waitingForInput?'needs-attention':''} ${selected?'selected':''} ${preview?'with-preview':''}" data-chat="${chat.id}" ${state.chatParents.has(chat.id)?'data-child-chat':''} ${chatBranchAttributes(branch)} ${issue?ui`data-diagnostic-chat="${chat.id}"`:''} draggable="true" tabindex="0" aria-selected="${selected}">
-    ${treeRow?'':status}${state.showDateBars?chatStatusBar(chat):''}
-    <div class="chat-main"><div class="chat-title-line">${chatBranchDisclosure(branch)}${treeRow?status:''}${chat.sourceArchived?codexActionButton(chat,'archive'):''}${chatTitleMarkup(chat,false,true)}${chatBranchDetails(branch)}</div>${meta?ui`<div class="chat-meta">${meta}</div>`:''}</div>
+  const preview = chatPreviewIcon(chat);
+  return ui`<div class="chat-row structure-chat-row ${state.showDateBars?'with-date-bar':''} ${chat.attentionAt&&!chat.waitingForInput?'needs-attention':''} ${selected?'selected':''} ${preview?'with-preview':''}" data-chat="${chat.id}" ${state.chatParents.has(chat.id)?'data-child-chat':''} ${chatBranchAttributes(branch)} ${issue?ui`data-diagnostic-chat="${chat.id}"`:''} draggable="true" tabindex="0" aria-selected="${selected}">
+    <div class="chat-main">${conversationLine(chat,branch,chatBranchDisclosure(branch),'',false)}${meta?ui`<div class="chat-meta">${meta}</div>`:''}</div>
     ${actions}${preview}
   </div>`;
 }
@@ -3629,13 +3826,16 @@ function expandProjectPath(project, branch) {
 
 function expandChatPath(chat, entry = 'normal') {
   if (!chat) return;
-  const project=chatTreeProject(chat);
-  if (project&&state.chatParents.has(chat.id)) {
+  const project=chat.projectId;
+  if (state.chatParents.has(chat.id)) {
     const indexed=new Map(chats.map(item=>[item.id,item])), trail=[];
     const folder=chat.folder || '',view=structureBranchView(project,entry,folder);
+    let child=chat;
     for (let id=state.chatParents.get(chat.id); id; id=state.chatParents.get(id)) {
       const parent=indexed.get(id);
-      if (chatTreeProject(parent)!==project || effectiveReasons(parent).length) break;
+      if (!parent || parent.projectId!==project || effectiveReasons(parent).length ||
+          (child.attachedParentId!==id && (!chatTreeProject(child)||chatTreeProject(parent)!==chatTreeProject(child)))) break;
+      child=parent;
       trail.push(id);
       if ((parent.folder || '')===folder) for (const ancestor of trail.splice(0)) state.collapsedChatBranches.delete(chatBranchKey(view,ancestor));
     }
@@ -3649,25 +3849,25 @@ function expandChatPath(chat, entry = 'normal') {
   }
 }
 
-function revealProjectInStructure(project) {
+function revealProjectInStructure(project, follow = false, scroll = !follow) {
   if (!project) return;
   state.projectId = project.id;
   state.selectedProjectIds.clear();
   state.selectedProjectFolder = '';
   state.projectSelectionAnchor = project.id;
-  state.projectQuery = '';
+  if (!follow) state.projectQuery = '';
   expandProjectPath(project);
   if (!projectFolders(project).length && !project.synthetic) state.openFolders.add(AUTO_PROJECT_FOLDER_KEY);
   if (state.projectChatLayout === 'inline') {
     state.openProjectId = project.id;
     state.openProjectBranch = currentProjectBranch(project);
   }
-  if (!state.projectsCollapsed) queueLinkedFocus(".project-pane .project-structure", "project", project.id);
+  if (scroll && !state.projectsCollapsed) queueLinkedFocus(".project-pane .project-structure", "project", project.id);
 }
 
-function revealChatInStructure(chat) {
+function revealChatInStructure(chat, scroll = true) {
   if (!chat) return;
-  revealProjectInStructure(byProject(chat.projectId));
+  revealProjectInStructure(byProject(chat.projectId),false,scroll);
   state.tab = 'project';
   state.projectId = chat.projectId;
   state.selectedChatId = chat.id;
@@ -3677,16 +3877,16 @@ function revealChatInStructure(chat) {
   if (state.projectsCollapsed && state.projectChatLayout === 'inline') return;
   if (effectiveReasons(chat).length) {
     state.projectArchiveOpen = true;
-    queueLinkedFocus('.project-archive-panel', "chat", chat.id);
+    if(scroll)queueLinkedFocus('.project-archive-panel', "chat", chat.id);
   } else {
     expandChatPath(chat);
-    queueLinkedFocus(state.projectChatLayout === 'inline' ? '.project-node[data-project-entry="normal"] .project-chat-list' : '.project-chat-structure', "chat", chat.id);
+    if(scroll)queueLinkedFocus(state.projectChatLayout === 'inline' ? '.project-node[data-project-entry="normal"] .project-chat-list' : '.project-chat-structure', "chat", chat.id);
   }
 }
 
 function filteredTimelineChats() {
   const q = state.chatQuery.trim().toLocaleLowerCase("zh-CN");
-  return chats.filter(chat =>
+  return chats.filter(chat => listChatVisible(chat)&&
     (state.chatProjectFilter === null || state.chatProjectFilter.includes(chat.projectId)) &&
     (!q || ui`${chat.title} ${chat.id} ${projectLabel(byProject(chat.projectId))}`.toLocaleLowerCase("zh-CN").includes(q))).sort((a, b) => b.timelineAt - a.timelineAt || a.id.localeCompare(b.id));
 }
@@ -3704,14 +3904,12 @@ function globalChatRow(chat, linkProject = false, pinned = false, branch = null)
   const projectName = projectLabel(project);
   const projectDrag = linkProject && !pinned && state.recentProjectMode === 'blocks' ? ui`data-recent-project="${esc(project.id)}" draggable="true"` : '';
   const child=linkProject&&branch?.depth>0;
-  const inlineWork=child&&state.recentProjectMode==='hidden';
+  const aligned=linkProject&&(pinned||['groups','hidden'].includes(state.recentProjectMode));
   const projectCell = linkProject && !pinned && ['groups','hidden'].includes(state.recentProjectMode) ? '' : child ? '<span class="global-chat-project" aria-hidden="true"></span>' : linkProject ? ui`<button type="button" class="global-chat-project project-link" data-action="select-project" data-id="${esc(project.id)}" ${projectDrag} title="${esc(projectName)}" aria-label="${esc(projectName)}">${esc(projectName)}</button>` : ui`<span class="global-chat-project" title="${esc(projectName)}">${esc(projectName)}</span>`;
   const preview = chatPreviewIcon(chat);
-  const lead=chatWorkCell(chat,true,linkProject);
-  const arrow=branch?.node.children.length?chatBranchDisclosure(branch):'';
-  const model=linkProject?chatModelMarkup(chat):'';
-  return ui`<div class="chat-row global-chat-row without-type ${pinned?'recent-pinned-chat':''} ${state.showDateBars ? 'with-date-bar' : ''} ${chat.attentionAt && !chat.waitingForInput ? 'needs-attention' : ''} ${selected ? 'selected' : ''} ${preview ? "with-preview" : ""}" data-chat="${chat.id}" ${state.chatParents.has(chat.id)?'data-child-chat':''} ${chatBranchAttributes(branch)} ${customDrag} ${issue ? ui`data-diagnostic-chat="${chat.id}"` : ''} tabindex="0" aria-selected="${selected}">
-    ${linkProject?`<span class="recent-tree-slot">${arrow}</span><span class="recent-work-lead">${inlineWork?'':lead}</span>`:lead}${linkProject?projectCell:''}${!linkProject&&state.showDateBars ? chatStatusBar(chat) : ''}${linkProject?'':projectCell}<div class="chat-title-line">${inlineWork?`<span class="recent-branch-work">${lead}</span>`:linkProject?'':chatBranchDisclosure(branch)}${chat.sourceArchived ? codexActionButton(chat, 'archive') : ''}${linkProject&&state.showDateBars?chatStatusBar(chat):''}${chatTitleMarkup(chat,linkProject)}${chatBranchDetails(branch)}${model}</div>${preview}
+  const arrow=linkProject?`<span class="recent-tree-slot">${chatBranchDisclosure(branch)}</span>`:'';
+  return ui`<div class="chat-row global-chat-row without-type ${aligned?'recent-tree-row':''} ${pinned?'recent-pinned-chat':''} ${state.showDateBars ? 'with-date-bar' : ''} ${chat.attentionAt && !chat.waitingForInput ? 'needs-attention' : ''} ${selected ? 'selected' : ''} ${preview ? "with-preview" : ""}" data-chat="${chat.id}" ${state.chatParents.has(chat.id)?'data-child-chat':''} ${chatBranchAttributes(branch)} ${customDrag} ${issue ? ui`data-diagnostic-chat="${chat.id}"` : ''} tabindex="0" aria-selected="${selected}">
+    ${aligned?'':arrow+projectCell}${conversationLine(chat,branch,aligned?arrow:linkProject?'':chatBranchDisclosure(branch),aligned&&pinned?projectCell:'')}${preview}
   </div>`;
 }
 
@@ -3757,7 +3955,11 @@ function updateRecentHeader(current, next) {
   const controls=[...current.querySelectorAll('[data-action]')];
   for (const control of next.querySelectorAll('[data-action]')) {
     const existing=controls.find(element=>Object.entries(control.dataset).every(([key,value])=>element.dataset[key]===value));
-    if (existing) updatePaneRow(existing,control);
+    if (existing) {
+      const overflowed=existing.hidden&&existing.matches('.recent-project-tools > button, .project-filter-trigger, .recent-status-filters > button, .folder-view-label > button');
+      updatePaneRow(existing,control);
+      if(overflowed)existing.hidden=true;
+    }
   }
   const oldChoices=current.querySelector('.project-choice-list'),newChoices=next.querySelector('.project-choice-list');
   if (oldChoices&&newChoices) updatePaneRow(oldChoices,newChoices);
@@ -3779,9 +3981,11 @@ function updatePaneList(current, next, keepOrder = false, offset = 0) {
   const previous = [...current.children].slice(offset), incoming = [...next.children].slice(offset);
   const existing = new Map(previous.map((element,index) => [paneListKey(element,index),element]));
   const fresh = new Map(incoming.map((element,index) => [paneListKey(element,index),element]));
-  const order = keepOrder ? [...existing.keys()].filter(key => fresh.has(key)).concat([...fresh.keys()].filter(key => !existing.has(key))) : [...fresh.keys()];
-  const priorityAt = order.indexOf('project-folder:'+AUTO_PROJECT_PIN_KEY), ordinaryAt = order.indexOf('project-folder:'+AUTO_PROJECT_FOLDER_KEY);
-  if (ordinaryAt >= 0 && priorityAt > ordinaryAt) order.splice(ordinaryAt,0,...order.splice(priorityAt,1));
+  let order = keepOrder ? [...existing.keys()].filter(key => fresh.has(key)).concat([...fresh.keys()].filter(key => !existing.has(key))) : [...fresh.keys()];
+  if (keepOrder && current.matches('.project-structure .tree')) {
+    const fixed=[...fresh].filter(([,node])=>byProject(node.dataset.projectNode)?.synthetic||isAutoProjectFolderKey(projectDragFolderKey(node))).map(([key])=>key);
+    order=[...fixed,...order.filter(key=>!fixed.includes(key))];
+  }
   let position = offset;
   for (const key of order) {
     const replacement = fresh.get(key), row = existing.get(key);
@@ -3866,7 +4070,7 @@ function refreshSourceChatViews(changes) {
   const visible=changes.filter(({before,chat})=>chatVisualKey(before)!==chatVisualKey(chat));
   if(!visible.length){
     const current=new Map(changes.map(({chat})=>[chat.id,chat]));
-    for(const row of document.querySelectorAll('.project-recent-list .chat-row'))if(current.has(row.dataset.chat)){
+    for(const row of conversationRows())if(current.has(row.dataset.chat)){
       const cell=row.querySelector('.chat-work-cell'),fresh=document.createElement('div');fresh.innerHTML=chatWorkCell(current.get(row.dataset.chat),true);if(cell)updatePaneRow(cell,fresh.firstElementChild);
     }
     updateWorkingClocks();return;
@@ -4045,6 +4249,7 @@ function render(background = false, scopes = null) {
     if(quota&&quota.innerHTML!==markup)quota.innerHTML=markup;
   } else root.innerHTML=ui`${renderTitlebar()}<div class="layout single-pane">${content}</div>${renderStatusbar()}`;
   mainPanelLanguage = language();
+  syncDisplayControls();
   radarView?.afterRender();
   syncMainSelection();
   const searchButton=document.querySelector('.window-titlebar [data-action="toggle-main-search"]');
@@ -4101,8 +4306,9 @@ function render(background = false, scopes = null) {
     for(const {row,scroll} of plans){if(scroll)row.scrollIntoView({block:'nearest'});if(document.activeElement!==row)row.focus({preventScroll:true});}
     });
   });
-  if (!scopes || scopes.includes('.project-recent-panel')) {
-    void refreshRecentTiers();void refreshVisibleChatModels();scheduleRecentTitleTotals();
+  if (!scopes || scopes.some(scope=>['.project-recent-panel','.project-structure','.project-chat-structure','.project-archive-panel','.main-search-results'].includes(scope))) {
+    void refreshRecentTiers();void refreshVisibleChatModels();
+    refreshRecentTitleTotals();
   }
 }
 
@@ -4141,6 +4347,8 @@ async function openChat(chat) {
 async function openChatTarget(chat, navigate = false, isCurrent = ()=>true) {
   let opened=false,navigated=false;
   const readHold=recentReadHolds.get(chat.id),before={...chat};
+  const cancelFollow=nativeInvoke?desktopFollow.request(chat.id):null;
+  pendingLinkedFocus=[];linkedFocusGeneration++;
   try {
     if (nativeInvoke) await nativeInvoke('open_chat', {threadId:chat.id});
     opened=true;
@@ -4150,7 +4358,7 @@ async function openChatTarget(chat, navigate = false, isCurrent = ()=>true) {
       state.selectedChatFolder='';state.projectId=chat.projectId;
       void loadSelectedChatMetrics(chat.id);
       expandChatPath(chat);
-      if(state.projectRecentLinked) {revealProjectInStructure(byProject(chat.projectId));revealChatInStructure(chat);}
+      if(state.projectRecentLinked)revealChatInStructure(chat,false);
     }
     if (chat.localDiagnostic?.source === 'open-chat') {
       chat.localDiagnostic = null;
@@ -4174,6 +4382,7 @@ async function openChatTarget(chat, navigate = false, isCurrent = ()=>true) {
       void loadNativeSnapshot();
     }
   } catch (error) {
+    cancelFollow?.();
     if(readHold&&recentReadHolds.get(chat.id)===readHold)recentReadHolds.delete(chat.id);
     opened=false;
     chat.error = true;
@@ -4307,6 +4516,8 @@ function restoreChatFolder(key) {
 
 function hideContextMenu() {
   document.getElementById("context-menu").hidden = true;
+  delete document.getElementById('context-menu').dataset.display;
+  syncDisplayControls();
   document.querySelector('[data-action="app-menu"]')?.setAttribute('aria-expanded','false');
 }
 if (nativeWindow) void nativeWindow.onFocusChanged(({payload:focused}) => {
@@ -4394,9 +4605,20 @@ function reorderFolderList(folders, from, beforePath) {
   if (!inserted) merged.push(...siblings);
   return [...new Set(merged)];
 }
-function reorderProjectFolder(from, beforePath) {
-  if (!from || from === beforePath || isAutoProjectFolderKey(from)) return false;
-  state.localProjectFolders = new Set(reorderFolderList([...state.localProjectFolders], from, beforePath));
+function reorderProjectFolder(from, target, mode) {
+  if (!isCustomProjectFolder(from)||!isCustomProjectFolder(target)||from===target||!['before','after'].includes(mode)) return false;
+  const parent=folderParent(from);
+  if(folderParent(target)!==parent)return false;
+  const tree=buildTree(projects.filter(project=>!project.synthetic),state.localProjectFolders);
+  const node=parent?parent.split('/').reduce((branch,name)=>branch?.folders.get(name),tree):tree;
+  if(!node)return false;
+  const siblings=sortFolderEntries([...node.folders],parent).map(([name])=>parent?parent+'/'+name:name);
+  if(!siblings.includes(from)||!siblings.includes(target))return false;
+  const remaining=siblings.filter(path=>path!==from);
+  const insertAt=remaining.indexOf(target)+Number(mode==='after');
+  if(insertAt===siblings.indexOf(from))return false;
+  const listed=[...new Set([...state.localProjectFolders,...siblings])];
+  state.localProjectFolders = new Set(reorderFolderList(listed,from,remaining[insertAt]??null));
   saveFolders();
   return true;
 }
@@ -4423,20 +4645,7 @@ function folderMoveBefore(siblings, index, delta) {
   return { ok: true, before: step < 0 ? siblings[next] : siblings[next + 1] || null };
 }
 function nudgeFolder(kind, key, delta) {
-  if (!key) return false;
-  if (kind === 'project') {
-    if (isAutoProjectFolderKey(key)) return false;
-    const listed = [...state.localProjectFolders];
-    if (!listed.includes(key)) listed.push(key);
-    const siblings = folderSiblings(listed, folderParent(key));
-    const move = folderMoveBefore(siblings, siblings.indexOf(key), delta);
-    if (!move.ok) return false;
-    state.localProjectFolders = new Set(listed);
-    state.projectNameSort = 'off';
-    savePreferences();
-    return reorderProjectFolder(key, move.before);
-  }
-  if (String(key).startsWith('auto:')) return false;
+  if (kind!=='chat'||!key||String(key).startsWith('auto:')) return false;
   const projectId = key.split(CHAT_FOLDER_SEPARATOR)[0];
   const from = chatFolderName(key);
   const names = [...state.localChatFolders].filter(item => item.startsWith(projectId + CHAT_FOLDER_SEPARATOR)).map(chatFolderName);
@@ -4624,7 +4833,7 @@ function applyConfirmedNewChat() {
   pendingNewChat=null;
   if(state.projectRecentLinked){
     state.chatSelectionAnchor=chat.id;
-    revealChatInStructure(chat);
+    revealChatInStructure(chat,false);
     void loadSelectedChatMetrics(chat.id);
   }else selectRecentChat(chat);
   return true;
@@ -4708,9 +4917,11 @@ document.addEventListener('submit',event => {
 });
 
 const menuButton = (label, action, data = {}, disabled = false, tip = '', glyph = '') => `<button role="menuitem"${data.codexaction==='delete'?' class="menu-danger"':''} data-menu-action="${action}" ${Object.entries(data).map(([key,value]) => `data-${key}="${esc(value)}"`).join(' ')} aria-disabled="${disabled}"${tip ? ` title="${esc(tip)}"` : ''}>${glyph}${esc(data.raw ? label : t(label))}</button>`;
-const menuChoice = (label, action, data, checked) => `<button role="menuitemradio" data-menu-action="${action}" ${Object.entries(data).map(([key,value]) => `data-${key}="${esc(value)}"`).join(' ')} aria-checked="${checked}"><span class="context-menu-check">${checked ? '✓' : ''}</span><span>${esc(t(label))}</span></button>`;
+const menuChoice = (label, action, data, checked, role = 'menuitemradio') => `<button role="${role}" data-menu-action="${action}" ${Object.entries(data).map(([key,value]) => `data-${key}="${esc(value)}"`).join(' ')} aria-checked="${checked}"><span class="context-menu-check">${checked ? '✓' : ''}</span><span>${esc(t(label))}</span></button>`;
+const chatDisplayOptions = [['showSideChats','显示 Side Chat'],['showDateBars','日期颜色竖条'],['showChatStars','显示星标'],['showChatModels','显示行尾模型'],['previewEnabled','对话预览']];
 const menuSubmenu = (label, choices) => `<div class="context-submenu"><button type="button" class="context-submenu-trigger" aria-haspopup="menu" aria-expanded="false"><span>${esc(t(label))}</span><span aria-hidden="true">›</span></button><div class="context-submenu-popup" role="menu">${choices}</div></div>`;
 function displayMenu(markup,x,y,history = false,preferAbove = false) {
+  hideContextMenu();
   const menu = document.getElementById('context-menu');
   menu.classList.toggle('history-menu',history);
   menu.style.maxHeight=history?`${Math.max(40,window.innerHeight-y-6)}px`:'';
@@ -4750,16 +4961,26 @@ document.addEventListener('scroll',event=>{
   if(event.target.id==='context-menu')event.target.querySelectorAll('.context-submenu').forEach(positionSubmenu);
 },true);
 let targetPickerRequest = null;
+function syncChatParents() {
+  const attached = new Map(chats.filter(chat=>chat.attachedParentId).map(chat=>[chat.id,chat.attachedParentId]));
+  const edges = [...manualChatParents].filter(([child,parent])=>!attached.has(child)&&!attached.has(parent));
+  const next = readChatParents(Object.fromEntries([...edges,...attached]));
+  const changed = next.size!==state.chatParents.size || [...next].some(([id,parent])=>state.chatParents.get(id)!==parent);
+  if (changed) state.chatParents = next;
+  return changed;
+}
 function applyChatTree(view) {
   if (!Number.isInteger(view?.revision) || view.revision <= chatTreeRevision) return;
   chatTreeRevision = view.revision;
-  const previous = state.chatParents, next = readChatParents(view.parents);
+  const previous = state.chatParents;
+  manualChatParents = readChatParents(view.parents);
+  if (!syncChatParents()) return;
+  const next = state.chatParents;
   const changed = new Set();
   for (const child of new Set([...previous.keys(),...next.keys()])) {
     if (previous.get(child)===next.get(child)) continue;
     for (const id of [child,previous.get(child),next.get(child)]) if (id) changed.add(id);
   }
-  state.chatParents = next;
   if (!changed.size) return;
   if (nativeLoaded && state.sourceState==='Ready' && !state.syncError) pruneChatParents();
   const affected = new Set(chats.filter(chat=>changed.has(chat.id)).map(chat=>chat.projectId));
@@ -4772,10 +4993,10 @@ async function refreshChatTree() {
   catch { /* A later file notification or activation can retry a busy read. */ }
 }
 function pruneChatParents() {
-  if (!state.chatParents.size || !nativeInvoke) return;
+  if (!manualChatParents.size || !nativeInvoke) return;
   const indexed=new Map(chats.map(chat=>[chat.id,chat.projectMembership]));
   const ids=[];
-  for (const [child,parent] of state.chatParents) {
+  for (const [child,parent] of manualChatParents) {
     const from=indexed.get(child),to=indexed.get(parent);
     if (from&&to&&(from!==to||from==='synthetic:uncategorized')) ids.push(child);
   }
@@ -4784,7 +5005,7 @@ function pruneChatParents() {
 function chatBranchSelection(ids) {
   const indexed = new Map(chats.map(chat=>[chat.id,chat])), parents=state.chatParents;
   const project=chatTreeProject(indexed.get(ids[0]));
-  const known = id => chatTreeProject(indexed.get(id))===project;
+  const known = id => !indexed.get(id)?.attachedParentId && chatTreeProject(indexed.get(id))===project;
   if (!project || !ids.every(known)) return null;
   const roots=chatTreeSelectionRoots(ids,parents);
   return {roots,project};
@@ -4807,9 +5028,9 @@ function dissolveChatBranches(ids) {
   const selection=chatBranchSelection(ids);
   if (!nativeInvoke || !selection) return;
   const roots=new Set(selection.roots);
-  const direct=[...state.chatParents].filter(([,parent])=>roots.has(parent)).map(([id])=>id);
+  const direct=[...manualChatParents].filter(([,parent])=>roots.has(parent)).map(([id])=>id);
   if (!direct.length) return;
-  const descendants=chatTreeDescendants(direct,state.chatParents);
+  const descendants=chatTreeDescendants(direct,manualChatParents);
   const revision=chatTreeRevision;
   const dissolve=all=>moveChatBranch(ids,all?'chat-tree-dissolve-all':'chat-tree-dissolve','',revision);
   if (direct.length===descendants.size) return dissolve(false);
@@ -4846,16 +5067,19 @@ async function showChatTreePicker(ids) {
   const currentParents=new Set(selection.roots.map(id=>state.chatParents.get(id)));
   const recentIds=projectRecentScopeChats(false).filter(chat=>chat.projectId===project.id).map(chat=>chat.id);
   const manual=new Map(state.recentChatOrder.map((id,index)=>[id,index]));
-  const candidates=activityOrder(chats.filter(chat=>chatTreeProject(chat)===project.id));
+  const candidates=activityOrder(chats.filter(chat=>chatTreeProject(chat)===project.id || chat.attachedParentId&&chat.projectId===project.id));
   candidates.sort((a,b)=>(manual.get(a.id)??manual.size)-(manual.get(b.id)??manual.size));
   for (const chat of candidates) {
+    if(!listChatVisible(chat))continue;
     const reasons=effectiveReasons(chat);
     if (reasons.includes('已归档')) continue;
-    const {id,title,projectId,projectMembership,lastInputAt,starred,turnId}=chat;
+    const {id,title,projectId,projectMembership,attachedParentId,lastInputAt,starred,turnId}=chat;
     const cached=recentTierCache.get(id);
-    rows.push({id,title,projectId,projectMembership,lastInputAt,starred,turnId,tier:cached?.tier??cached?.lastConfirmedTier,tierKnown:cached?.turn===turnId&&cached?.tier!=null});
+    chatModelMarkup(chat);
+    const modelLabel=state.showChatModels?lastChatModels.get(id):null;
+    rows.push({id,title,projectId,projectMembership,attachedParentId,lastInputAt,starred,turnId,modelLabel,tier:cached?.tier??cached?.lastConfirmedTier,tierKnown:cached?.turn===turnId&&cached?.tier!=null});
     if (state.chatParents.has(id)) parents.push([id,state.chatParents.get(id)]);
-    if (!currentParents.has(id) && !forbidden.has(id) && !reasons.length) allowed.push(id);
+    if (!attachedParentId && !currentParents.has(id) && !forbidden.has(id) && !reasons.length) allowed.push(id);
   }
   await nativeInvoke('open_chat_tree_picker',{offer:{ids,project,rows,parents,allowed,recentIds}});
 }
@@ -4890,25 +5114,34 @@ function observeChatTreeTiers(list, request) {
       if (!isIntersecting) continue;
       observer.unobserve(target);
       const chat=request.nodes.get(target.dataset.value)?.chat;
-      if (!chat?.turnId || chat.tierKnown) continue;
+      if (!chat?.turnId || (chat.tierKnown && (!state.showChatModels || chat.modelLabel || chat.modelFetched))) continue;
       chat.tierKnown=true;
+      chat.modelFetched=true;
       ids.push(chat.id);
     }
     if (!ids.length || request!==chatTreePickerRequest) return;
-    const tiers=await nativeInvoke('get_chat_service_tiers',{threadIds:ids}).catch(()=>[]);
+    const tiers=await nativeInvoke('get_chat_service_tiers',{threadIds:ids,includeTurnDetails:state.showChatModels}).catch(()=>[]);
     if (!Array.isArray(tiers) || request!==chatTreePickerRequest) return;
-    for (const [id,turn,tier] of tiers) {
+    for (const [id,turn,tier,config] of tiers) {
       const chat=request.nodes.get(id)?.chat;
-      if (!chat || turn!==chat.turnId || tier==null) continue;
-      chat.tier=tier;
+      if (!chat || turn!==chat.turnId) continue;
       const button=list.querySelector(`.chat-tree-target-title[data-value="${CSS.escape(id)}"]`);
-      button?.querySelector('.chat-speed-tier')?.remove();
-      button?.insertAdjacentHTML('beforeend',chatTierMark(tier));
+      if(tier!=null){
+        chat.tier=tier;
+        button?.querySelector('.chat-speed-tier')?.remove();
+        button?.querySelector('.chat-title')?.insertAdjacentHTML('afterend',chatTierMark(tier));
+      }
+      if(state.showChatModels&&config?.model){
+        chatModelMarkup({...chat,generation:{turnId:turn,config}});
+        chat.modelLabel=lastChatModels.get(id);
+        button?.querySelector('.chat-turn-model')?.remove();
+        button?.insertAdjacentHTML('beforeend',chatModelLabelMarkup(chat.modelLabel));
+      }
     }
   },{root:list});
   for (const button of list.querySelectorAll('.chat-tree-target-title')) {
     const chat=request.nodes.get(button.dataset.value)?.chat;
-    if (chat?.turnId&&!chat.tierKnown) observer.observe(button);
+    if (chat?.turnId&&(!chat.tierKnown||state.showChatModels&&!chat.modelLabel&&!chat.modelFetched)) observer.observe(button);
   }
 }
 function renderChatTreePicker(dialog) {
@@ -4920,7 +5153,7 @@ function renderChatTreePicker(dialog) {
   }
   const open=!collapse.has(''), name=projectLabel(project), list=dialog.querySelector('.chat-tree-picker-list');
   const disclosure=branch=>chatBranchDisclosure(branch,'toggle-chat-tree-target');
-  const root={node:{chat:{title:name}},key:'',depth:0,open,hasChildren:true};
+  const root={node:{chat:{title:name}},key:'',depth:0,open,hasChildren:true,projectRoot:true};
   const markup=[ui`<div class="chat-tree-target-row chat-tree-project-root" role="listitem"><div class="chat-title-line">${disclosure(root)}${projectStateIcon(project)}<span class="chat-tree-project-name" title="${esc(name)}">${esc(name)}</span></div></div>`];
   const visible=new Set(), previousPriority=new Map();
   if (open) for (const branch of visibleChatBranches(roots,node=>collapse.has(node.chat.id)||Boolean(query&&!matches.has(node)))) {
@@ -4933,7 +5166,7 @@ function renderChatTreePicker(dialog) {
     previousPriority.set(node.parent,node.priority);
     const enabled=allowed.has(id), selected=enabled&&chatTreePickerRequest.selected===id;
     if (enabled) visible.add(id);
-    markup.push(ui`<div class="chat-tree-target-row chat-row" role="listitem" ${chatBranchAttributes(item)}><div class="chat-title-line">${disclosure(item)}<button type="button" class="chat-tree-target-title" data-action="select-chat-tree-target" data-value="${esc(id)}" aria-pressed="${selected}" title="${esc(title)}" ${enabled?'':'disabled'}>${state.showDateBars?chatStatusBar(node.chat):''}${chatStarButton(node.chat,true)}<span class="chat-title">${esc(title)}</span>${chatTierMark(node.chat.tier)}</button></div></div>`);
+    markup.push(ui`<div class="chat-tree-target-row chat-row" role="listitem" ${chatBranchAttributes(item)}><div class="chat-title-line">${disclosure(item)}<button type="button" class="chat-tree-target-title" data-action="select-chat-tree-target" data-value="${esc(id)}" aria-pressed="${selected}" title="${esc(title)}" ${enabled?'':'disabled'}>${state.showDateBars?chatStatusBar(node.chat):''}${chatStarButton(node.chat,true)}${sideChatBadge(node.chat)}<span class="chat-title">${esc(title)}</span>${chatTierMark(node.chat.tier)}${state.showChatModels?chatModelLabelMarkup(node.chat.modelLabel):''}</button></div></div>`);
   }
   if (open && (query?!matches.size:!allowed.size)) markup.push(ui`<div class="empty-state" role="listitem">${t(query?'没有匹配的对话':'没有可选对话')}</div>`);
   if (!visible.has(chatTreePickerRequest.selected)) chatTreePickerRequest.selected='';
@@ -4980,7 +5213,7 @@ function itemMenu(chat,project,scope,selectedIds = [],sourceFolder = '',fromRece
       +menuButton('移动到对话文件夹…','choose-target',{...data,targetaction:'folder'},!folders.length||!sameProject||archived,t('没有可用文件夹')));
     const branch=archived?null:chatBranchSelection(ids);
     const roots=new Set(branch?.roots);
-    const canDissolve=roots.size>0&&[...state.chatParents.values()].some(parent=>roots.has(parent));
+    const canDissolve=roots.size>0&&[...manualChatParents.values()].some(parent=>roots.has(parent));
     menu+=menuSubmenu('对话树',menuButton('挂载到…','chat-tree-attach',data,!branch)+menuButton('移到顶层','chat-tree-root',data,!branch?.roots.some(root=>state.chatParents.has(root)))+menuButton('解散子对话','chat-tree-dissolve',data,!canDissolve));
     const allIncluded = ids.every(targetId => state.recentIncludedChatIds.has(targetId));
     const allExcluded = ids.every(targetId => state.recentExcludedChatIds.has(targetId));
@@ -5001,10 +5234,11 @@ function itemMenu(chat,project,scope,selectedIds = [],sourceFolder = '',fromRece
   }
   let menu='';
   if(!project.synthetic){
-    const starred=projectStarred(project),pinUnavailable=!nativeInvoke||!codexMcpEnabled;
-    menu=ui`<div class="context-project-actions"><button role="menuitemcheckbox" aria-checked="${starred}" aria-label="${t(starred?'取消 Star':'Star')}" title="${t(starred?'取消 Star':'Star')}" class="menu-project-star ${starred?'is-on':''}" data-menu-action="toggle-project-star" data-id="${esc(id)}" aria-disabled="${multiple}">${icon('star')}</button><button role="menuitemcheckbox" aria-checked="${project.codexPinned}" aria-label="${t(project.codexPinned?'取消 Pin':'Pin')}" title="${t(project.codexPinned?'取消 Pin':'Pin')}" class="menu-project-pin ${project.codexPinned?'is-on':''}" data-menu-action="codex-project-pin" data-id="${esc(id)}" aria-disabled="${multiple||pinUnavailable}">${icon('pin')}</button></div>`;
+    const pinUnavailable=!nativeInvoke||!codexMcpEnabled;
+    const pinLabel=language()==='en'?(project.codexPinned?'Unpin':'Pin'):(project.codexPinned?'取消置顶':'置顶');
+    menu=menuButton(pinLabel,'codex-project-pin',{id,raw:true},multiple||pinUnavailable);
   }
-  if(!multiple)menu+=menuButton(project.synthetic?'在 Codex 新建无项目对话':'在 Codex 新建对话','new',data);
+  if(!multiple)menu+=menuButton(project.synthetic?'在 Codex 新建无项目对话':'新建对话','new',data);
   if (!project.synthetic) {
     const targets = ['', ...state.localProjectFolders].filter(folder => folder !== sourceFolder);
     menu+=menuSubmenu('项目文件夹',menuButton('新建','project-folder-new',{parent:sourceFolder.startsWith('auto:')?'':sourceFolder},multiple)+menuButton('移到…','choose-target',{...data,targetaction:'project-folder',sourcefolder:sourceFolder},!targets.length,t('没有可用文件夹')));
@@ -5050,6 +5284,7 @@ function configurationDocument() {
   savePreferences();
   saveFolders();
   const appearance = {
+    ...toolConfig(),
     theme: state.theme,
     windowMode: state.windowMode,
     previewEnabled: state.previewEnabled,
@@ -5063,7 +5298,9 @@ function configurationDocument() {
   };
   const layout = {};
   for (const field of preferenceFields) layout[field] = preferenceValue(field);
-  const document = {version:1, language:language(), appearance, layout, folders:compactFolders()};
+  const document = {version:1, language:language(), appearance, layout};
+  if(nativeInvoke)return document;
+  document.folders=compactFolders();
   const dynamic = compactDynamic();
   if (dynamic) document.dynamic = dynamic;
   return document;
@@ -5162,6 +5399,12 @@ async function applyImportedAppearance(doc) {
   if (['normal','codex','global'].includes(appearance.windowMode)) state.windowMode = appearance.windowMode;
   else if (typeof appearance.windowPinned === 'boolean') state.windowMode = appearance.windowPinned ? 'global' : 'normal';
   if (typeof appearance.previewEnabled === 'boolean') state.previewEnabled = appearance.previewEnabled;
+  if (typeof appearance.showDateBars === 'boolean') state.showDateBars = appearance.showDateBars;
+  if (typeof appearance.codexRadarEnabled === 'boolean') state.codexRadarEnabled = appearance.codexRadarEnabled;
+  if (typeof appearance.codexMcpEnabled === 'boolean') codexMcpEnabled = appearance.codexMcpEnabled;
+  if (Number.isFinite(appearance.windowPhysicalX)) state.windowPhysicalX = appearance.windowPhysicalX;
+  if (Number.isFinite(appearance.windowPhysicalY)) state.windowPhysicalY = appearance.windowPhysicalY;
+  if (Number.isFinite(appearance.windowHeight)) state.windowHeight = clampWindowHeight(appearance.windowHeight);
   if (['error','warn','info','debug'].includes(appearance.logLevel)) state.logLevel = appearance.logLevel;
   if (appearance.remoteDebuggingPort != null) {
     state.remoteDebuggingPort = appearance.remoteDebuggingPort;
@@ -5171,8 +5414,12 @@ async function applyImportedAppearance(doc) {
   if (Number.isFinite(appearance.fontRow)) state.fontRow = clampFont(appearance.fontRow);
   if (typeof appearance.fontRowBold === 'boolean') state.fontRowBold = appearance.fontRowBold;
   if (Number.isFinite(appearance.windowWidth)) state.singlePaneWidth = clampWindowWidth(appearance.windowWidth);
+  if (Number.isInteger(appearance.quotaRefreshMinutes)) state.quotaRefreshMinutes = Math.max(1,Math.min(10,appearance.quotaRefreshMinutes));
+  clearTimeout(quotaTimer);quotaTimer=0;
   await saveToolConfig();
+  syncLiveTimers();
   if (nativeInvoke) await nativeInvoke('set_window_mode',{mode:state.windowMode});
+  syncSidebarAlignment();
 }
 function configurationPayload() {
   return {version:1, data: documentToStorage(configurationDocument())};
@@ -5219,7 +5466,13 @@ function validateConfiguration(input) {
     if (key===PREFERENCES_KEY&&parsed.recentProjectDays!==undefined&&(!object(parsed.recentProjectDays)||!Object.entries(parsed.recentProjectDays).every(validProjectDays)))valid=false;
     if(key===PREFERENCES_KEY&&parsed.allChatsControls!==undefined){
       const controls=parsed.allChatsControls,normalized=recentControls(controls);
-      if(!object(controls)||!Object.entries(controls).every(([field,value])=>RECENT_CONTROL_FIELDS.includes(field)&&(field==='recentExcludedProjectIds'?strings(value):value===normalized[field])))valid=false;
+      if(!object(controls)||!Object.entries(controls).every(([field,value])=>RECENT_CONTROL_FIELDS.includes(field)&&(field==='recentExcludedProjectIds'?strings(value):field==='recentProjectMode'?['groups','blocks','flat','hidden'].includes(value):value===normalized[field])))valid=false;
+    }
+    if (key===PREFERENCES_KEY&&parsed.allChatsDates!==undefined) {
+      const dates=parsed.allChatsDates;
+      if (!object(dates)||!validRecentDateRule(dates.chatDays)||
+          (dates.pinnedChatDays!==null&&!validRecentDateRule(dates.pinnedChatDays))||
+          (dates.recentProjectDays!==undefined&&(!object(dates.recentProjectDays)||!Object.entries(dates.recentProjectDays).every(validProjectDays)))) valid=false;
     }
     if (!valid) throw new Error(t('工具配置格式无效'));
     result[key] = value;
@@ -5237,7 +5490,7 @@ document.addEventListener('change',async event => {
     const data = validateConfiguration({version:1, data: documentToStorage(importedDocument(parsed))});
     showAppConfirm({
       title: t('导入工具配置'),
-      note: t('导入将覆盖工具分组、排序和布局；不会修改 Codex 数据。继续？'),
+      note: t('导入将覆盖工具设置和界面偏好；文件夹、对话树和历史用量请使用数据导入。继续？'),
       submit: t('继续'),
       danger: false,
       async onConfirm() {
@@ -5245,13 +5498,10 @@ document.addEventListener('change',async event => {
         try {
           const document = importedDocument(parsed);
           if (nativeInvoke) {
-            const folders = JSON.parse(data[FOLDERS_KEY] || '{}');
-            folders.dynamic = JSON.parse(data[DYNAMIC_KEY] || '{}');
-            await nativeInvoke('save_folder_layout', {layout:folders});
-            data[PREFERENCES_KEY] == null ? localStorage.removeItem?.(PREFERENCES_KEY) : localStorage.setItem(PREFERENCES_KEY, data[PREFERENCES_KEY]);
-            localStorage.removeItem?.(FOLDERS_KEY);
-            localStorage.removeItem?.(DYNAMIC_KEY);
-            localStorage.removeItem?.('CodexChatPane.language');
+            const preferences=JSON.parse(data[PREFERENCES_KEY]||'{}');
+            if(preferences.allChatsControls)preferences.allChatsControls.recentExcludedProjectIds=state.allChatsControls.recentExcludedProjectIds;
+            if(preferences.allChatsDates)preferences.allChatsDates.recentProjectDays=state.allChatsDates.recentProjectDays;
+            await nativeInvoke('patch_ui_preferences',{patch:Object.fromEntries(Object.entries(preferences).filter(([key])=>preferenceFields.includes(key)))});
             await applyImportedAppearance(document);
           } else {
             for (const [key,value] of Object.entries(data)) value === null ? localStorage.removeItem?.(key) : localStorage.setItem(key,value);
@@ -5266,8 +5516,32 @@ document.addEventListener('change',async event => {
     });
   } catch(error) { showToast(t('导入失败'),String(error),'error'); }
 });
+async function importPaneData(){
+  try{
+    const path=await nativeInvoke('select_data_import');if(!path)return;
+    const preview=await nativeInvoke('inspect_data_import',{path});
+    const note=[t('组织数据（文件夹、排序、星标、对话树）将覆盖当前数据；用量与额度历史将合并，冲突保留本机。')];
+    if(preview.conflictCount)note.push(`${t('冲突记录将保留本机：')}${preview.conflictCount}`);
+    const apply=async()=>{
+      clearTimeout(folderFileTimer);clearTimeout(preferenceTimer);nativeLoaded=false;nativePreferencesLoaded=false;await folderSaveQueue.catch(()=>{});
+      try{const result=await nativeInvoke('apply_data_import',{path,expectedHash:preview.contentHash});sessionStorage.setItem('pane-import-result',JSON.stringify(result));window.location.reload();}
+      catch(error){nativeLoaded=true;nativePreferencesLoaded=true;showToast(t('导入失败'),String(error),'error');}
+    };
+    if(preview.conflictCount)showAppConfirm({title:t('导入数据'),note:note.join('\n\n'),submit:t('继续'),danger:false,onConfirm:apply});
+    else await apply();
+  }catch(error){showToast(t('导入失败'),String(error),'error');}
+}
 async function handleMenuAction(button) {
   const {menuAction:action,id,ids,scope,group,source,folder,key,text:copyText,codexaction} = button.dataset;
+  if (action==='toggle-chat-display') {
+    if (!chatDisplayOptions.some(([field])=>field===key)) return;
+    state[key]=!state[key];
+    if (key==='showDateBars'||key==='previewEnabled') void saveToolConfig();
+    if (key==='previewEnabled'&&!state.previewEnabled) hideConversationPreview('setting-disabled');
+    savePreferences();
+    render();
+    return;
+  }
   if (action === 'bulk-read') {
     if (!codexMcpEnabled) {
       showToast(t('操作不可用'), t('请先在设置中启用 Codex MCP 操作'), 'error');
@@ -5430,6 +5704,15 @@ function updateRowSelection(kind, row, event) {
 }
 
 document.addEventListener("click", async event => {
+  const quotaRefresh = event.target.closest('[data-action="refresh-quota"]');
+  if(quotaRefresh&&nativeInvoke){
+    event.preventDefault();
+    if(quotaRefreshButtonBusy)return;
+    quotaRefreshButtonBusy=true;quotaRefresh.disabled=true;quotaRefresh.setAttribute('aria-busy','true');
+    try{await refreshLiveRateLimits(true,true);}
+    finally{quotaRefreshButtonBusy=false;const button=document.querySelector('[data-action="refresh-quota"]');if(button){button.disabled=false;button.removeAttribute('aria-busy');}}
+    return;
+  }
   const readBadge = event.target.closest('[data-action="bulk-read-menu"]');
   if (readBadge) {
     event.preventDefault();
@@ -5445,7 +5728,8 @@ document.addEventListener("click", async event => {
     }
     else if(action==='details'){
       try{await nativeInvoke('open_usage_window');}catch(error){showToast(t('操作失败'),String(error),'error');}
-    } else quotaNoticeView.close();
+    } else if(action==='refresh-current') quotaNoticeView.refreshCurrent();
+    else quotaNoticeView.close();
     return;
   }
   if (event.target.closest('.status-quota') && nativeInvoke) {
@@ -5474,7 +5758,7 @@ document.addEventListener("click", async event => {
     submenuTrigger.setAttribute('aria-expanded', String(submenu.classList.contains('open')));
     return;
   }
-  if(!event.target.closest('[data-action="app-menu"]'))hideContextMenu();
+  if(!event.target.closest('[data-action="app-menu"], [data-action="open-chat-display"]'))hideContextMenu();
   const folderCancel = event.target.closest('#folder-editor button[value="cancel"], #folder-editor .folder-editor-close');
   if (folderCancel && folderCancel.getAttribute('type') === 'button') {
     event.preventDefault();
@@ -5541,6 +5825,7 @@ document.addEventListener("click", async event => {
   }
   const folderEl = event.target.closest('.folder-row')?.closest('[data-folder]');
   if (folderEl && !event.target.closest("[data-action], .dynamic-window-control")) {
+    if(suppressChatOpen)return;
     state.selectedProjectIds.clear();
     state.selectedProjectFolder = folderEl.dataset.folder;
     render(false,[]);
@@ -5574,7 +5859,7 @@ document.addEventListener("click", async event => {
       chatNavigation.invalidate();
       state.projectsCollapsed = false; state.projectChatsCollapsed = false;
       const chat = action.dataset.resultKind === 'chat' ? chats.find(chat=>chat.id===action.dataset.id) : null;
-      if (chat) revealChatInStructure(chat);else {
+      if (chat) revealChatInStructure(chat,false);else {
         revealProjectInStructure(byProject(action.dataset.id));
         state.selectedChatId = '';state.selectedChatFolder = '';state.selectedChatIds.clear();
       }
@@ -5666,6 +5951,8 @@ document.addEventListener("click", async event => {
     }
     if (name === 'export-config') { void exportConfiguration(); return; }
     if (name === 'import-config') { document.getElementById('config-import')?.click(); return; }
+    if (name === 'export-data') { try{await nativeInvoke('export_data_file');}catch(error){showToast(t('导出失败'),String(error),'error');} return; }
+    if (name === 'import-data') { void importPaneData(); return; }
     if (name === 'open-conversation-preview') { await showConversationPreview(action.dataset.id); return; }
     if (name === 'close-conversation-preview') { hideConversationPreview('close-action'); return; }
     if (name === 'toggle-preview-details') { togglePreviewDetails(); return; }
@@ -5715,7 +6002,6 @@ document.addEventListener("click", async event => {
           const list = panel?.querySelector('.project-recent-list');
           if (list) list.innerHTML = projectRecentListMarkup(rows);
           void refreshRecentTiers();void refreshVisibleChatModels();
-          scheduleRecentTitleTotals();
         }
         savePreferences();
       } else {
@@ -5864,7 +6150,7 @@ document.addEventListener("click", async event => {
       folders.has(key) ? folders.delete(key) : folders.add(key);
       refreshChatLists(action.closest('[data-project-id]').dataset.projectId,action.closest('[data-chat-entry]')?.dataset.chatEntry||'normal');render(false,[]);return;
     }
-    if (name === 'open-recent-rules') { showRecentRulesDialog(); return; }
+    if (name === 'open-recent-rules') { if(!state.allChatsOpen)showRecentRulesDialog(); return; }
     if (name === 'set-recent-rules-tab') {
       recentRulesTab = action.dataset.ruleTab === 'exclude' ? 'exclude' : 'include';
       refreshRecentRulesDialog();
@@ -5893,8 +6179,8 @@ document.addEventListener("click", async event => {
       return;
     }
     if (name === 'toggle-recent-project-column') {
-      const modes=['groups','blocks','flat','hidden'];state.recentProjectMode=modes[(modes.indexOf(state.recentProjectMode)+1)%modes.length];
-      state.recentProjectColumnVisible=['blocks','flat'].includes(state.recentProjectMode);savePreferences();render(true,['.project-recent-panel']);return;
+      state.recentProjectMode=state.recentProjectMode==='groups'?'hidden':'groups';
+      state.recentProjectColumnVisible=false;savePreferences();render(true,['.project-recent-panel']);return;
     }
     if (name === 'toggle-recent-chat-sort') {
       if (state.recentChatSort==='custom') {
@@ -5921,15 +6207,12 @@ document.addEventListener("click", async event => {
       const list=document.querySelector('.recent-pinned-items');if(list)list.scrollTop=recentPinnedScrollTop;
       return;
     }
-    if (name === 'toggle-project-recent-link') {
-      state.projectRecentLinked = !state.projectRecentLinked;
-      const chat = chats.find(chat => chat.id === recentSelectedId());
-      if (state.projectRecentLinked && chat) {
-        revealProjectInStructure(byProject(chat.projectId));
-        revealChatInStructure(chat);
-      }
-      savePreferences();
-      render();
+    if (name === 'open-chat-display') {
+      if(document.getElementById('context-menu').dataset.display==='true'){hideContextMenu();return;}
+      const anchor=action.hidden?action.closest('.folder-view-label').querySelector('.recent-more summary'):action;
+      const box=anchor.getBoundingClientRect();
+      displayMenu(chatDisplayOptions.map(([key,label])=>menuChoice(label,'toggle-chat-display',{key},state[key],'menuitemcheckbox')).join(''),box.left,box.bottom);
+      document.getElementById('context-menu').dataset.display='true';syncDisplayControls();
       return;
     }
     if (name === 'toggle-project-section') {
@@ -6007,13 +6290,14 @@ document.addEventListener("click", async event => {
     if (!nativeInvoke) chat.openedAt = Date.now();
     if (fromProjectRecent && state.projectRecentLinked) {
       state.projectId = chat.projectId;
-      revealChatInStructure(chat);
+      revealChatInStructure(chat,false);
     } else if (chatEl.closest('.project-chat-list')) {
       state.projectId = chat.projectId;
+      const projectNode=chatEl.closest('.project-node');
+      if(projectNode)state.projectTreeLocation={id:chat.projectId,branch:projectNode.dataset.projectBranch,entry:projectNode.dataset.projectEntry};
       expandChatPath(chat,chatEl.closest('[data-chat-entry]')?.dataset.chatEntry);
       if (state.projectRecentLinked && state.projectChatLayout === 'separate') {
-        revealProjectInStructure(byProject(chat.projectId));
-        queueLinkedFocus('.project-chat-structure', 'chat', chat.id);
+        revealProjectInStructure(byProject(chat.projectId),false,false);
       }
     }
     let scopes=fromProjectRecent&&state.projectRecentLinked?['.project-structure','.project-chat-structure','.project-archive-panel']:[];
@@ -6052,11 +6336,13 @@ document.addEventListener("contextmenu", event => {
   const scope = target.closest('[data-panel-scope]')?.dataset.panelScope || '';
   let menu = '';
   const projectHeading=target.closest('.recent-project-heading');
-  const projectControl=projectHeading||(!state.allChatsOpen&&target.closest('.recent-regular-list .global-chat-project.project-link, .project-choice[data-picker-id="recent-project"]'));
+  const projectControl=projectHeading||target.closest('.recent-regular-list .global-chat-project.project-link, .project-choice[data-picker-id="recent-project"]');
   if(projectControl){
     const projectid=projectControl.dataset.id||projectControl.dataset.value;
     if(projectHeading) menu=menuButton('隐藏项目','recent-project-hide',{projectid},false,'',icon('filter'));
-    if(!state.allChatsOpen) menu+=menuButton('项目天数','recent-project-days',{projectid},false,'',icon('calendar'));
+    menu+=menuButton('项目天数','recent-project-days',{projectid},false,'',icon('calendar'));
+    const project=byProject(projectid);
+    if(projectHeading&&project&&!project.synthetic&&project.pathValid)menu+=menuButton('打开路径','directory',{id:projectid},false,'',icon('folder-open'));
   } else if (row) {
     const chat = chats.find(c => c.id === row.dataset.chat), project = byProject(chat?.projectId || row.dataset.project);
     if (project) {
@@ -6072,13 +6358,12 @@ document.addEventListener("contextmenu", event => {
     const projectId = target.closest('[data-project-id]')?.dataset.projectId || state.projectId;
     const editable = state.localChatFolders.has(key) && !key.startsWith('auto:');
     const path = editable ? chatFolderName(key) : '';
-    menu = menuButton('展开／收拢','folder-toggle',{key,entry}) + menuButton('新建对话文件夹','chat-folder-new',{parent:folderParent(path) || '',projectid:projectId,entry});
+    menu = menuButton('新建对话文件夹','chat-folder-new',{parent:folderParent(path) || '',projectid:projectId,entry});
     if (editable) menu += menuButton('新建对话子文件夹','chat-folder-new',{parent:path,projectid:projectId,entry}) + menuButton('重命名对话文件夹','folder-rename',{key}) + menuButton('移动到对话文件夹','choose-target',{targetaction:'nest-chat-folder',key}) + menuButton('删除对话文件夹','folder-delete',{key});
   } else if (target.closest('.folder-row')) {
     const folder = target.closest('.folder-row').closest('[data-folder]');
     const key = target.closest('.folder-row')?.dataset.folderKey || folder.dataset.folderKey || folder.dataset.folder;
-    menu = menuButton('展开／收拢','project-folder-toggle',{key});
-    menu += menuButton('新建项目文件夹','project-folder-new',{parent:isCustomProjectFolder(key) ? folderParent(key) || '' : ''});
+    menu = menuButton('新建项目文件夹','project-folder-new',{parent:isCustomProjectFolder(key) ? folderParent(key) || '' : ''});
     if (isCustomProjectFolder(key)) menu += menuButton('新建项目子文件夹','project-folder-new',{parent:key});
     if (state.localProjectFolders.has(key)) menu += menuButton('重命名项目文件夹','project-folder-rename',{key}) + menuButton('移动到项目文件夹','choose-target',{targetaction:'nest-project-folder',key,sourcefolder:key}) + menuButton('删除项目文件夹','project-folder-delete',{key});
   } else if (target.closest('.project-chat-list, .project-chat-structure')) {
@@ -6128,6 +6413,16 @@ document.addEventListener("input", event => {
 
 document.addEventListener("change", async event => {
   if (event.target.id === 'config-import' || event.target.closest?.('.recent-days-editor')) return;
+  if (event.target.dataset.input === 'quota-refresh-minutes') {
+    const minutes=Number(event.target.value),previous=state.quotaRefreshMinutes;
+    if(!Number.isInteger(minutes)||minutes<1||minutes>10){event.target.value=String(previous);showToast(t('无法保存工具配置'),t('额度更新间隔必须是 1–10 分钟的整数'),'error');return;}
+    if(minutes===previous)return;
+    state.quotaRefreshMinutes=minutes;
+    try{if(nativeInvoke)await nativeInvoke('save_tool_config',{config:toolConfig()});}
+    catch(error){state.quotaRefreshMinutes=previous;render();showToast(t('无法保存工具配置'),String(error),'error');return;}
+    clearTimeout(quotaTimer);quotaTimer=0;render();syncLiveTimers();
+    return;
+  }
   if (event.target.dataset.input === 'remote-debugging-port') {
     const port = Number(event.target.value);
     if (!event.target.value.trim() || !validDebugPort(port)) {
@@ -6252,7 +6547,7 @@ document.addEventListener("keydown", event => {
   const projectFolderRow = event.target.closest('.folder-row[data-drag-folder]');
   if (projectFolderRow && event.key === "Delete") { event.preventDefault(); showFolderConfirm('project', projectFolderRow.dataset.dragFolder); }
     if (event.key === "Escape") {
-    if (draggedRecentProject || draggedCustomChat || draggedProjectIds.length || draggedChatIds.length) { event.preventDefault(); endDrag(); return; }
+    if (draggedFolder || draggedRecentProject || draggedCustomChat || draggedProjectIds.length || draggedChatIds.length) { event.preventDefault(); endDrag(); return; }
     const more = document.querySelector('.recent-more[open]');
     if (more) { more.open = false; more.querySelector('summary').focus(); return; }
     if (state.recentSearchOpen && event.target.closest('.project-recent-panel')) {
@@ -6332,6 +6627,16 @@ function projectRowDropTarget(event) {
   const target = projectDropTarget({...event,target:header});
   return target ? {...target,element:header} : null;
 }
+function projectFolderOrderTarget(event, from) {
+  const point=pointerDropEvent(event);
+  const row=point.target?.closest?.('.project-structure .folder-row[data-drag-folder]');
+  const key=row?.dataset.dragFolder;
+  if(!isCustomProjectFolder(key)||key===from||folderParent(key)!==folderParent(from)||!Number.isFinite(point.clientY))return null;
+  const rect=row.getBoundingClientRect();
+  if(!rect.height||point.clientY<rect.top||point.clientY>rect.bottom)return null;
+  const after=point.clientY>=(rect.top+rect.bottom)/2;
+  return {element:after?row.parentElement:row,key,mode:after?'after':'before'};
+}
 function reorderProjects(ids, folder, targetId, mode) {
   const rows = projects.filter(project => !project.synthetic && (projectFolders(project).includes(folder) || !folder && !projectFolders(project).length));
   if (!ids.length || ids.some(id => !byProject(id) || byProject(id).synthetic) || targetId && (!rows.some(project => project.id === targetId) || ids.includes(targetId))) return false;
@@ -6380,10 +6685,7 @@ function refreshProjectDragFolder(key) {
     const header = current.firstElementChild;
     const toggle = header.querySelector('.folder-disclosure');
     const nextToggle = replacement.firstElementChild.querySelector('.folder-disclosure');
-    if (toggle && nextToggle) {
-      for (const name of ['title','aria-label']) toggle.setAttribute(name,nextToggle.getAttribute(name));
-      toggle.querySelector('use')?.setAttribute('href',nextToggle.querySelector('use').getAttribute('href'));
-    }
+    if (toggle && nextToggle) updatePaneRow(toggle,nextToggle);
     updatePaneList(current,replacement,false,1);
     if (projectDragHoverKey === key) markDropTarget(header);
   }
@@ -6668,9 +6970,10 @@ function updateDragHover(event) {
     return Boolean(target);
   }
   let target = null;
-  if (draggedFolder?.kind === 'chat') target = chatDropTarget(event, chatFolderName(draggedFolder.key), draggedFolder.projectId);
+  if (draggedFolder?.kind === 'project') target=projectFolderOrderTarget(event,draggedFolder.key);
+  else if (draggedFolder?.kind === 'chat') target = chatDropTarget(event, chatFolderName(draggedFolder.key), draggedFolder.projectId);
   else if (draggedProjectIds.length) target = projectRowDropTarget(event);
-else if (draggedChatIds.length) target = chatMoveTarget(event);
+  else if (draggedChatIds.length) target = chatMoveTarget(event);
   else return false;
   if (!target) {
     markDropTarget(null);
@@ -6728,6 +7031,15 @@ function beginDrag(event) {
     transfer.setData?.('text/plain',draggedCustomChat.id);
     return true;
   }
+  const projectFolder=event.target.closest('.project-structure .folder-row[data-drag-folder]');
+  if(projectFolder&&isCustomProjectFolder(projectFolder.dataset.dragFolder)){
+    draggedFolder={kind:'project',key:projectFolder.dataset.dragFolder};
+    suppressChatOpen=true;
+    projectFolder.classList.add('dragging');
+    transfer.effectAllowed='move';
+    transfer.setData?.('text/plain',draggedFolder.key);
+    return true;
+  }
   const projectRow = event.target.closest(".project-structure .project-row[draggable='true']");
   if (projectRow) {
     draggedProjectIds = state.selectedProjectIds.has(projectRow.dataset.project) ? [...state.selectedProjectIds] : [projectRow.dataset.project];
@@ -6777,17 +7089,17 @@ document.addEventListener("pointerdown", event => {
     press = null;
     return;
   }
-  const source = recentProject || event.target.closest('[data-chat-sort-field], .project-structure .project-row[draggable="true"], .project-chat-list .chat-row[draggable="true"]');
-  const recentDrag = Boolean(source?.closest('.project-recent-list, .project-chat-list'));
-  press = source ? { x: event.clientX, y: event.clientY, source, pointer: false, native: false, held: Boolean(recentProject) || recentDrag } : null;
-  if (recentProject || recentDrag) { disarmDragHold(); return; }
+  const source = recentProject || event.target.closest('[data-chat-sort-field], .project-structure .project-row[draggable="true"], .project-structure .folder-row[data-drag-folder], .project-chat-list .chat-row[draggable="true"]');
+  const immediateDrag=Boolean(recentProject||source?.closest('.project-recent-list, .project-chat-list, .folder-row[data-drag-folder]'));
+  press = source ? { x: event.clientX, y: event.clientY, source, pointer: false, native: false, held: immediateDrag } : null;
+  if (immediateDrag) { disarmDragHold(); return; }
   if (press) {
     setNativeDrag(source, false);
     armDragHold();
   } else disarmDragHold();
 });
 document.addEventListener("dragstart", event => {
-  if (event.target.closest('.project-structure .folder-row') || event.target.closest('.chat-folder-head')) {
+  if (event.target.closest('.project-structure .folder-row:not([data-drag-folder]), .chat-folder-head')) {
     event.preventDefault();
     return;
   }
@@ -6860,6 +7172,15 @@ async function performDrop(event) {
     moveRecentProject(draggedRecentProject.id,target.id,target.mode,draggedRecentProject.pinned);
     endDrag(event);
     render();
+    return;
+  }
+  if (draggedFolder?.kind==='project') {
+    const target=projectFolderOrderTarget(event,draggedFolder.key);
+    if (!target) return;
+    event.preventDefault();
+    const changed=reorderProjectFolder(draggedFolder.key,target.key,target.mode);
+    endDrag(event);
+    if(changed)render(false,['.project-structure']);
     return;
   }
   if (draggedFolder?.kind === 'chat') {
@@ -7031,16 +7352,147 @@ async function listenForSourceChanges() {
     if (!document.hidden && previewChatId && (change.full || change.threads?.includes(previewChatId))) refreshConversationPreview();
   });
 }
+
+function locateFollowedChat(chat, revealStructure) {
+  const selector = `.chat-row[data-chat="${CSS.escape(chat.id)}"]`;
+  const rowIn = area => [...document.querySelectorAll(`${area} ${selector}`)]
+    .find(row => row.getClientRects().length && row.closest('.scroll')?.clientHeight);
+  const regular = '.recent-regular-list', pinned = '.recent-pinned-items';
+  const structure = '.project-chat-list', archive = '.archive-block';
+  let row = rowIn(regular);
+  if (!row && document.querySelector(regular)?.clientHeight && recentStatusView.projects.has(chat.id)) {
+    let expanded = state.recentProjectMode === 'groups' && recentCollapsedProjects.delete(chat.projectId);
+    if (state.chatParents.has(chat.id)) {
+      const rows = chats.filter(item => recentStatusView.projects.get(item.id) === chat.projectId);
+      const {nodes} = chatForest(rows,state.chatParents);
+      for (let parent=nodes.get(chat.id)?.parent;parent;parent=parent.parent) {
+        expanded = state.collapsedChatBranches.delete(chatBranchKey('recent',parent.chat.id)) || expanded;
+      }
+    }
+    if (expanded) {
+      render(true,['.project-recent-panel']);
+      row = rowIn(regular);
+    }
+  }
+  row ||= rowIn(pinned);
+  if (!row && recentPinnedCollapsed && chat.codexPinned && document.querySelector('.recent-pinned-list')
+      && pinnedRecentChats().some(item=>item.id===chat.id)) {
+    recentPinnedCollapsed = false;
+    render(true,['.project-recent-panel']);
+    row = rowIn(pinned);
+  }
+  row ||= rowIn(structure) || rowIn(archive);
+  if (!row && revealStructure && !state.allChatsOpen && state.projectRecentLinked && !effectiveReasons(chat).length &&
+      (document.querySelector('.project-chat-structure .scroll')?.clientHeight ||
+       document.querySelector('.project-structure .scroll')?.clientHeight && state.projectChatLayout === 'inline' &&
+       filteredProjectFolderProjects().some(project=>project.id===chat.projectId))) {
+    if (state.projectChatLayout === 'inline') revealProjectInStructure(byProject(chat.projectId),true);
+    expandChatPath(chat);
+    render(true,['.project-structure','.project-chat-structure','.project-archive-panel']);
+    row = rowIn(structure);
+  }
+  if (!row) return false;
+  const viewport = row.closest('.scroll'), bounds = row.getBoundingClientRect();
+  const top = viewport.getBoundingClientRect().top + viewport.clientTop;
+  viewport.scrollTop += bounds.top - top + (bounds.height - viewport.clientHeight) / 2;
+  return true;
+}
+
+function followCodexSelection() {
+  let applied='', pendingTarget=null, scrollTo=null, previousStructure;
+  let observedRevision=desktopFollow.revision;
+  let timer, updating=false, queued=false, nextReadAt=0;
+  function onLogChange() {
+    if (document.hidden || queued) return;
+    queued = true;
+    if (!updating) {
+      clearTimeout(timer);
+      const wait=nextReadAt-Date.now();
+      if (wait>0) timer=setTimeout(update,wait);
+      else void update();
+    }
+  }
+  async function update() {
+    updating = true;
+    queued = false;
+    nextReadAt=Date.now()+125;
+    try {
+      if (document.hidden || sourceRefreshBlocked()) return;
+      const target = await nativeInvoke('get_codex_chat_selection');
+      if (document.hidden || sourceRefreshBlocked()) return;
+      if (observedRevision!==desktopFollow.revision) {
+        observedRevision=desktopFollow.revision;
+        pendingTarget=scrollTo=null;
+      }
+      if (!target) { scrollTo = null; return; }
+      const [event, id] = target;
+      if (event !== applied) {
+        applied = event;
+        if (scrollTo!==id) scrollTo=null;
+        if (desktopFollow.observe(event,id)) {
+          pendingTarget=id;
+          scrollTo=null;
+          previousStructure = undefined;
+        } else if (pendingTarget!==id) pendingTarget=null;
+      }
+      if (pendingTarget) {
+        const chat=chats.find(item=>item.id===pendingTarget);
+        if (!chat) return;
+        pendingTarget=null;
+        if (recentSelectedId()!==chat.id) {
+          scrollTo=chat.id;
+          chatNavigation.invalidate();
+          pendingLinkedFocus = [];
+          linkedFocusGeneration++;
+          for (const held of recentReadHolds.keys()) if (held !== id) recentReadHolds.delete(held);
+          recentSelection = null;
+          state.projectId = chat.projectId;
+          state.selectedChatId = id;
+          state.selectedProjectIds.clear();
+          state.selectedChatIds.clear();
+          state.selectedProjectFolder = '';
+          state.selectedChatFolder = '';
+          state.projectSelectionAnchor = chat.projectId;
+          state.chatSelectionAnchor = id;
+          render(true);
+          void refreshSelectedChatMetrics();
+        }
+      }
+      if (scrollTo && state.selectedChatId === scrollTo && recentSelectedId() === scrollTo) {
+        const chat = chats.find(chat => chat.id === scrollTo);
+        if (chat) {
+          const structure = JSON.stringify([chatTreeRevision,state.projectQuery,state.projectsCollapsed,
+            state.projectChatLayout,state.projectRecentLinked,state.settingsOpen,state.allChatsOpen]);
+          if (locateFollowedChat(chat,structure !== previousStructure)) scrollTo = null;
+          previousStructure = structure;
+        }
+      } else {
+        scrollTo = null;
+      }
+    } catch {
+      // A temporarily unavailable desktop leaves Pane selection alone.
+    } finally {
+      updating = false;
+      timer = setTimeout(update,queued?Math.max(0,nextReadAt-Date.now()):2000);
+    }
+  }
+  void window.__TAURI__?.event?.listen?.('codex-desktop-logs-changed', onLogChange).catch(()=>{});
+  document.addEventListener('visibilitychange', onLogChange);
+  void update();
+}
+
 document.addEventListener('visibilitychange', () => {
   if (isMetricsWindow || isUsageWindow || isRadarWindow || isChatTreePickerWindow) return;
-  if (!isAuxiliaryWindow) refreshRecentWindow();
+  if (!isAuxiliaryWindow) {
+    refreshRecentWindow();
+    syncSidebarAlignment();
+  }
   syncLiveTimers();
   if (!document.hidden && nativeInvoke) {
     queuePendingQuestions();
     queueLiveActivity();
     queueSourceRefresh(!isAuxiliaryWindow && chats.some(chat => chat.id === state.selectedChatId) ? {threads:[state.selectedChatId]} : {});
     void refreshRecentTiers();void refreshVisibleChatModels();
-    scheduleRecentTitleTotals();
     void refreshLiveRateLimits();
     if (!isAuxiliaryWindow) void refreshChatTree();
     if (previewChatId) refreshConversationPreview();
@@ -7072,12 +7524,12 @@ if (isRadarWindow) {
 } else if (isUsageWindow) {
   document.body.classList.add('usage-window');
   render();
-  const usageView = createUsageView({invoke:nativeInvoke,nativeWindow});
+  const usageView = createUsageView({invoke:nativeInvoke,nativeWindow,patch:updatePaneRow});
   void (async () => {
     await loadToolConfig();
     await window.__TAURI__?.event?.listen?.('usage-index-progress',event => usageView.progress(event.payload));
     await window.__TAURI__?.event?.listen?.('usage-context-changed',() => {void usageView.invalidate();});
-    await window.__TAURI__?.event?.listen?.('quota-history-changed',() => usageView.historyChanged());
+    await window.__TAURI__?.event?.listen?.('quota-history-changed',() => {void usageView.historyChanged();void usageView.cardsChanged();});
     await window.__TAURI__?.event?.listen?.('pane-prices-changed',() => {void usageView.pricesChanged();});
     await window.__TAURI__?.event?.listen?.('codex-source-changed',event => usageView.changed(event.payload||{}));
     await usageView.open();
@@ -7116,20 +7568,19 @@ if (isRadarWindow) {
     });
   }
 } else {
-  void window.__TAURI__?.event?.listen?.('quota-history-changed',()=>{void refreshQuotaNotices().catch(()=>{});});
+  void window.__TAURI__?.event?.listen?.('quota-history-changed',()=>{void refreshQuotaNotices().catch(()=>{});void refreshQuotaCards();});
   void window.__TAURI__?.event?.listen?.('pane-prices-changed',()=>{
     ++titlePriceGeneration;
     const hovered = chats.find(chat=>chat.id===hoveredTitleId());
     if (hovered) void refreshChatTitleTotals(hovered);
-    scheduleRecentTitleTotals();
     quotaNoticeView.pricesChanged();
   });
   void window.__TAURI__?.event?.listen?.('usage-context-changed',()=>{
+    ++quotaCardsGeneration;state.resetCards=null;updateQuota();void refreshQuotaCards();void refreshLiveRateLimits(true);
     quotaCatchupAccount=null;quotaNoticeView.invalidate();++metricsContextGeneration;++metricsSelectionRequest;
     chatTitleTotals.clear();chatTitleDetails.clear();lastChatModels.clear();recentTierCache.clear();recentTierMissingReplies.clear();
     for(const label of document.querySelectorAll('.chat-turn-model'))label.remove();
     void refreshRecentTiers();void refreshVisibleChatModels();
-    scheduleRecentTitleTotals();
     metricsRefreshKey='';chatMetrics.clear();runningMetricsKeys.clear();metricsPending.clear();
     updateStatusChat();void refreshSelectedChatMetrics();
   });
@@ -7143,15 +7594,20 @@ if (isRadarWindow) {
   applyFontSize();
   render();
   void radarView?.start();
+  const importResult=globalThis.sessionStorage?.getItem('pane-import-result');
+  if(importResult){globalThis.sessionStorage.removeItem('pane-import-result');try{const result=JSON.parse(importResult);showToast(t('导入完成'),`${t('已写入：')}${result.inserted} · ${t('冲突：')}${result.conflicts}\n${t('导入前快照：')}${result.backupPath}`);}catch{}}
   void loadToolConfig().finally(() => {
-    if (nativeWindow) void restoreWindowGeometry().then(syncWindowState);
+    if (nativeWindow) void restoreWindowGeometry().then(syncWindowState).finally(syncSidebarAlignment);
     else windowRestoreDone = true;
     if (nativeConfigLoaded && codexMcpEnabled === null) confirmCodexMcpUse();
   });
   void listenForSourceChanges().finally(async () => {
+    await loadNativePreferences();
+    await listenRecentTitleTotals();
     await window.__TAURI__?.event?.listen?.('pane-chat-tree-changed',()=>{void refreshChatTree();}).catch(()=>{});
     void refreshChatTree();
     await loadNativeSnapshot();
+    if (nativeInvoke && nativeWindow) followCodexSelection();
     void refreshQuotaNotices().catch(()=>{});
     void refreshLiveRateLimits(true);
   });

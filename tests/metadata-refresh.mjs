@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {chatForest,readChatParents} from '../src/chat-tree.js';
 
 // Real scheduling, catalog mapping and nativeChat; only IPC and the DOM are isolated.
 const script=readFileSync(new URL('../src/app.js',import.meta.url),'utf8');
@@ -12,6 +13,7 @@ const context=vm.createContext({
   folderPreferences:{chats:{}},ui:String.raw,t:text=>text,
   chatDiagnostic:chat=>chat.diagnostic||chat.localDiagnostic,
   projects:[],chats:[],speedAgentIds:new Set(),nativeLoaded:true,nativeScanInFlight:false,nativeSourceSignature:'',
+  readChatParents,manualChatParents:new Map(),
   metricsContextGeneration:0,activityCheckTimer:0,
   isAuxiliaryWindow:false,isPreviewWindow:false,previewChatId:'',
   sourceRefreshBlocked:()=>false,updateSyncStatus(){},syncLiveTimers(){},refreshSelectedChatMetrics(){},
@@ -22,6 +24,8 @@ const context=vm.createContext({
     : {chats:[]},
   render:()=>rendered?.(JSON.parse(vm.runInContext('JSON.stringify({title:chats[0].title,unread:chats[0].codexUnread,pinned:chats[0].codexPinned,projectPinned:projects.find(p=>p.id==="p").codexPinned,projectIds:projects.map(p=>p.id),error:state.syncError})',context))),
 });
+context.state.chatParents = new Map();
+vm.runInContext(script.slice(script.indexOf('function syncChatParents('),script.indexOf('function applyChatTree(')),context);
 vm.runInContext(script.slice(script.indexOf('function nativeProject('),script.indexOf('function chatErrorKey(')),context);
 vm.runInContext(script.slice(script.indexOf('function chatErrorKey('),script.indexOf('let nativeLoaded =')),context);
 vm.runInContext(script.slice(script.indexOf('const sourceLog ='),script.indexOf('const previewEventTarget =')),context);
@@ -30,6 +34,16 @@ vm.runInContext(script.slice(script.indexOf('const validRecentDays ='),script.in
 vm.runInContext(script.slice(script.indexOf('async function loadNativeSnapshot('),script.indexOf('const byProject =')),context);
 await vm.runInContext('loadNativeSnapshot()',context);
 assert.equal(context.state.syncError,'','initial catalog refresh completed');
+const parent = {id:'main',projectId:'synthetic:uncategorized',working:false};
+const side = {id:'side',projectId:parent.projectId,attachedParentId:parent.id,working:true};
+const otherSide = {...side,id:'other',working:false};
+context.chats.push(parent,side,otherSide);
+assert.equal(vm.runInContext('syncChatParents()',context),true);
+const branch = chatForest([parent,side,otherSide],context.state.chatParents).roots[0];
+assert.equal(branch.chat.working,false);
+assert.deepEqual(branch.children.map(({chat})=>[chat.id,chat.working]),[['side',true],['other',false]]);
+context.chats.splice(1);
+vm.runInContext('syncChatParents()',context);
 for (title of ['Index first title','State first title']) {
   const started=performance.now();
   const shown=new Promise(resolve=>{rendered=resolve;});

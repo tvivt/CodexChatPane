@@ -14,18 +14,11 @@ pub(super) struct Questions {
 mod pending_entries {
     use super::*;
     use serde::{Deserialize, Serialize};
-    pub fn serialize<S: serde::Serializer>(
-        pending: &HashMap<(String, usize), i64>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: serde::Serializer>(pending: &HashMap<(String,usize),i64>, serializer: S) -> Result<S::Ok,S::Error> {
         pending.iter().collect::<Vec<_>>().serialize(serializer)
     }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<HashMap<(String, usize), i64>, D::Error> {
-        Ok(Vec::<((String, usize), i64)>::deserialize(deserializer)?
-            .into_iter()
-            .collect())
+    pub fn deserialize<'de,D: serde::Deserializer<'de>>(deserializer: D) -> Result<HashMap<(String,usize),i64>,D::Error> {
+        Ok(Vec::<((String,usize),i64)>::deserialize(deserializer)?.into_iter().collect())
     }
 }
 impl Questions {
@@ -147,97 +140,49 @@ mod tests {
 
     #[test]
     fn completed_history_closes_only_its_questions_and_keeps_the_next_turn_waiting() {
-        let db = Connection::open_in_memory().unwrap();
+        let db=Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_type TEXT,item_json TEXT,rollout_ordinal INTEGER,created_at_ms INTEGER); CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,status TEXT); INSERT INTO thread_turns VALUES('chat','first','inProgress');").unwrap();
-        let question = |id: &str| {
-            json!({"type":"agentMessage","id":id,"questions":[{"title":"Continue?"}]}).to_string()
-        };
-        db.execute(
-            "INSERT INTO thread_items VALUES('chat','first','agentMessage',?1,1,1000)",
-            [question("first-question")],
-        )
-        .unwrap();
-        let old = Questions::read(&db, "chat").unwrap();
-        assert!(
-            old.is_pending(),
-            "an in-progress turn stays waiting without a timeout"
-        );
-        db.execute(
-            "UPDATE thread_turns SET status='completed' WHERE turn_id='first'",
-            [],
-        )
-        .unwrap();
-        let mut completed = Questions::read(&db, "chat").unwrap();
-        assert!(
-            !completed.is_pending(),
-            "completed turns no longer need an answer"
-        );
+        let question=|id:&str|json!({"type":"agentMessage","id":id,"questions":[{"title":"Continue?"}]}).to_string();
+        db.execute("INSERT INTO thread_items VALUES('chat','first','agentMessage',?1,1,1000)",[question("first-question")]).unwrap();
+        let old=Questions::read(&db,"chat").unwrap();
+        assert!(old.is_pending(),"an in-progress turn stays waiting without a timeout");
+        db.execute("UPDATE thread_turns SET status='completed' WHERE turn_id='first'",[]).unwrap();
+        let mut completed=Questions::read(&db,"chat").unwrap();
+        assert!(!completed.is_pending(),"completed turns no longer need an answer");
         completed.merge(&old);
-        assert!(
-            !completed.is_pending(),
-            "a cached question cannot revive after completion"
-        );
-        db.execute_batch("INSERT INTO thread_turns VALUES('chat','next','inProgress');")
-            .unwrap();
-        db.execute(
-            "INSERT INTO thread_items VALUES('chat','next','agentMessage',?1,2,2000)",
-            [question("next-question")],
-        )
-        .unwrap();
-        let mut waiting = Questions::read(&db, "chat").unwrap();
+        assert!(!completed.is_pending(),"a cached question cannot revive after completion");
+        db.execute_batch("INSERT INTO thread_turns VALUES('chat','next','inProgress');").unwrap();
+        db.execute("INSERT INTO thread_items VALUES('chat','next','agentMessage',?1,2,2000)",[question("next-question")]).unwrap();
+        let mut waiting=Questions::read(&db,"chat").unwrap();
         waiting.merge(&old);
-        assert_eq!(waiting.pending.len(), 1);
-        assert!(waiting.pending.contains_key(&("next-question".into(), 0)));
+        assert_eq!(waiting.pending.len(),1);
+        assert!(waiting.pending.contains_key(&("next-question".into(),0)));
     }
 
     #[test]
     fn finished_activity_clears_old_cached_questions_but_waiting_never_expires() {
-        for status in ["completed", "failed", "interrupted", "inProgress"] {
-            let mut activity = super::super::ThreadActivity {
-                working: status == "inProgress",
-                execution_status: Some(status.into()),
-                activity_at: 2000,
-                ..Default::default()
-            };
-            activity.questions.add("question", 1, Some(1000));
-            let old = activity.questions.clone();
-            activity.update_diagnostic(None, 9_000_000);
+        for status in ["completed","failed","interrupted","inProgress"] {
+            let mut activity=super::super::ThreadActivity {working:status=="inProgress",execution_status:Some(status.into()),activity_at:2000,..Default::default()};
+            activity.questions.add("question",1,Some(1000));
+            let old=activity.questions.clone();
+            activity.update_diagnostic(None,9_000_000);
             activity.questions.merge(&old);
-            assert_eq!(
-                activity.questions.is_pending(),
-                status == "inProgress",
-                "{status}"
-            );
+            assert_eq!(activity.questions.is_pending(),status=="inProgress","{status}");
         }
     }
 
     #[test]
-    #[ignore = "reads only the reported completed chat's actual history and rollout"]
+    #[ignore="reads only the reported completed chat's actual history and rollout"]
     fn live_completed_question_user_sample() {
-        let home = super::super::codex_home().unwrap();
-        let id = "01a23abc-6a9d-7b31-9ae4-032e4b03e31a";
-        let db = Connection::open_with_flags(
-            home.join("thread_history_1.sqlite"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        assert!(!Questions::read(&db, id).unwrap().is_pending());
-        let catalog = Connection::open_with_flags(
-            home.join("state_5.sqlite"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let path: String = catalog
-            .query_row("SELECT rollout_path FROM threads WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        let activity =
-            super::super::rollout::read_rollout_snapshot(std::path::Path::new(&path), Some(0), id)
-                .unwrap()
-                .unwrap();
-        assert_eq!(activity.execution_status.as_deref(), Some("completed"));
-        assert!(!activity.working && !activity.questions.is_pending());
+        let home=super::super::codex_home().unwrap();
+        let id="01a23abc-6a9d-7b31-9ae4-032e4b03e31a";
+        let db=Connection::open_with_flags(home.join("thread_history_1.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert!(!Questions::read(&db,id).unwrap().is_pending());
+        let catalog=Connection::open_with_flags(home.join("state_5.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let path:String=catalog.query_row("SELECT rollout_path FROM threads WHERE id=?1",[id],|r|r.get(0)).unwrap();
+        let activity=super::super::rollout::read_rollout_snapshot(std::path::Path::new(&path),Some(0),id).unwrap().unwrap();
+        assert_eq!(activity.execution_status.as_deref(),Some("completed"));
+        assert!(!activity.working&&!activity.questions.is_pending());
         println!("reported chat: completed=true, waiting_for_input=false in history and rollout");
     }
 }
@@ -366,8 +311,7 @@ impl Questions {
 
     pub fn finish(&mut self, at: Option<i64>) {
         self.cleared_at = self.cleared_at.max(at);
-        self.answered
-            .extend(self.pending.drain().map(|(key, _)| key));
+        self.answered.extend(self.pending.drain().map(|(key, _)| key));
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -407,11 +351,7 @@ impl Questions {
             return Ok(Self::default());
         }
         let has_turns: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('thread_items') WHERE name='turn_id') AND EXISTS(SELECT 1 FROM pragma_table_info('thread_turns') WHERE name='status')",[],|row|row.get(0)).map_err(|error|error.to_string())?;
-        let finished = if has_turns {
-            "EXISTS(SELECT 1 FROM thread_turns AS turns WHERE turns.thread_id=items.thread_id AND turns.turn_id=items.turn_id AND turns.status IN ('completed','failed','interrupted'))"
-        } else {
-            "0"
-        };
+        let finished = if has_turns { "EXISTS(SELECT 1 FROM thread_turns AS turns WHERE turns.thread_id=items.thread_id AND turns.turn_id=items.turn_id AND turns.status IN ('completed','failed','interrupted'))" } else { "0" };
         let mut statement = connection
             .prepare(
                 &format!("SELECT item_json, created_at_ms, {finished} FROM thread_items AS items WHERE thread_id=?1 AND \
@@ -422,11 +362,7 @@ impl Questions {
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([thread], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_,bool>(2)?))
             })
             .map_err(|error| error.to_string())?;
         let mut questions = Self::default();
@@ -435,9 +371,7 @@ impl Questions {
             let value: Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
             questions.item(&value, at);
             if finished && value["questions"].is_array() {
-                if let Some(id) = value["id"].as_str() {
-                    questions.resolve_call(id);
-                }
+                if let Some(id)=value["id"].as_str() {questions.resolve_call(id);}
             }
         }
         Ok(questions)

@@ -1,6 +1,6 @@
 # 文档总览 / Documentation index
 
-2026-12-06 更新。本文对应本地源码 **v0.9.7**（[版本说明 / Release notes](releases/v0.9.7.md)）。当前可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。
+2026-12-10 更新。本文对应本地源码 **v0.10.0**（[本地版本记录 / Local release notes](releases/v0.10.0.md)）。v0.10.0 文档和程序尚未发布；当前可下载版本以 [GitHub Releases](https://github.com/tvivt/CodexChatPane/releases) 为准。
 
 This index covers the complete feature set. Feature descriptions use the delivery behavior; dated test results and actual deployment evidence remain separate. English guides summarize the same behavior; detailed numerical and parser references are in Chinese.
 
@@ -39,8 +39,8 @@ This index covers the complete feature set. Feature descriptions use the deliver
 | Σ 总速度 | 符合条件的运行中普通对话及子代理求和。`Σ(3)` 表示 3 条对话，`Σ(3\|2)` 另含 2 个子代理。悬停查看各自样本 | [使用](usage.zh-CN.md#查看对话统计) |
 | 对话详情 | 独立窗口、默认最新轮次、每页 50 轮、全会话汇总、活动记录数、工具汇总、消费、历史 Fast 标识；无请求/活动正文 | [详情](conversation-metrics.zh-CN.md#6-详情页可展示内容) |
 | 子代理 | 按直接父子关系列出并后台逐项回填自身统计，点击进入正常对话详情；消费保留主/子构成，主轮次与主速度不混子用量 | [子代理](conversation-metrics.zh-CN.md#34-主对话与子智能体)、[消费](usage-history.zh-CN.md#消耗与计价) |
-| 状态栏额度 | 5h/W 剩余百分比，5h 带重置时刻；无 5h 隐藏 W；右侧卡数量带 7/3 天到期标识，整块共用 tips | [额度入口](usage-history.zh-CN.md#入口与显示) |
-| 重置记录 | W 当前周期置顶、最近 5 次、每次更多 10 条；自然/待确认/提前/卡重置、预计值、最后剩余、总 Token、展开模型详情 | [额度周期](usage-history.zh-CN.md#额度周期) |
+| 状态栏额度 | 5h 与 Week 剩余额度、5h 重置时间、重置卡到期提示及手动刷新 | [额度入口](usage-history.zh-CN.md#入口与显示) |
+| 重置记录 | Week 通知及历史周期、周期内 5h 明细、模型消耗和重置卡记录 | [额度周期](usage-history.zh-CN.md#额度周期) |
 | 周期识别与稳定边界 | 连续观察确认固定/浮动模式，证据不足保留候选；统一显示/查询边界，历史细化及误周期修正保留关闭状态 | [窗口模式](usage-history.zh-CN.md#窗口模式与候选)、[事件身份](usage-history.zh-CN.md#采用边界与事件身份) |
 | 额度通知 | 从状态栏打开，可翻看进行中及历史，显示周期边界、Token、缓存率、Token 占比与 API 估值，右下角进入详情 | [使用](usage.zh-CN.md#查看对话统计) |
 | 消耗范围 | W 单周期/多周期并集/所有周期，或自然日/周/月/全部；两类不取交集，项目/来源/Fast 组合筛选 | [消耗界面](usage-history.zh-CN.md#入口与显示) |
@@ -49,8 +49,8 @@ This index covers the complete feature set. Feature descriptions use the deliver
 | API 等价计价 | 未缓存输入/缓存/输出分项，按模型、档位与上下文价格；未知保留，不冒充订阅 credits 或账单 | [计价](usage-history.zh-CN.md#消耗与计价) |
 | 懒加载与持久缓存 | 先缓存后补读，按范围/可见行/展开项读取，变化 ID 增量更新，跨机器/账号/数据源隔离 | [架构缓存](architecture.zh-CN.md#缓存与失效)、[消费缓存](usage-history.zh-CN.md#存储与性能) |
 | JSONL / ZST / 续接 | 共用逻辑读取器；完整行游标、历史链、线程身份与响应去重；继承正文可预览但不重复计量 | [解析](conversation-metrics.zh-CN.md#7-解析流程与降级) |
-| 窗口与外观 | 浅色、Tokyo Night 深色及跟随系统。切入随 Codex 模式时一次贴合，支持手动调整、托盘及双屏位置记忆 | [设置](usage.zh-CN.md#4-设置) |
-| 导入导出与诊断 | 只导出工具配置和整理关系；日志等级与日志路径；可选本机调试端口，默认关闭 | [设置与排障](usage.zh-CN.md#4-设置) |
+| 窗口与外观 | 浅色、Tokyo Night 深色及跟随系统。随 Codex 模式跟随显隐并持续贴合聊天列表；普通窗口可手动调整 | [设置](usage.zh-CN.md#4-设置) |
+| 导入导出与诊断 | 配置与数据库分别导入/导出；数据库包含本地整理、统计、额度与价表数据，不含对话正文 | [设置与排障](usage.zh-CN.md#4-设置) |
 | 内部数据测试 | 第二实例提交 JSON 测试事件；已接通知预览，内存展示，不修改真实额度或关闭记录 | [测试协议及例子](integration.zh-CN.md#6-内部数据测试入口) |
 | 构建与发布 | 前端指纹/Cargo 增量缓存；本地固定 EXE，公开附件带版本；部署核对进程与哈希 | [开发交付](development.zh-CN.md#3-构建便携版-windows-exe) |
 

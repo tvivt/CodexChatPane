@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 const FIXED_MS: i64 = 5_000;
 const FLOAT_MS: i64 = 5_000;
 const WIDE_MS: i64 = 120_000;
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Mode {
@@ -131,7 +131,7 @@ fn event_id(id: i64, minutes: i64) -> String {
 
 fn initial(point: &Point, minutes: i64) -> Cycle {
     Cycle {
-        id: format!("{}-{minutes}", point.id),
+        id: format!("{}-{minutes}", point.at),
         minutes,
         started_at: None,
         observed_start: point.at,
@@ -272,7 +272,7 @@ impl State {
         } else {
             before.at
         });
-        let id = event_id(first.id, minutes);
+        let id = event_id(first.at, minutes);
         w.cycle.ended_at = Some(adopted);
         w.cycle.boundary_from = Some(before.at);
         w.cycle.boundary_to = Some(first.at);

@@ -32,7 +32,7 @@ const scenario=async()=>{
   const initialWidth=initialHistory.getBoundingClientRect().width;updateHistoryControls();check(initialHistory.getBoundingClientRect().width===initialWidth&&!initialHistory.hidden,'empty-history refresh keeps the reserved navigation width');
   initialButtons[0].dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:10}));check(qs('#context-menu').hidden,'right-clicking an empty history never falls back to tool import/export');
   const click=async element=>{check(!!element,'click target exists');element.click();for(let index=0;index<8;index++)await Promise.resolve();};
-  const toggleGrouping=async()=>{const next=state.recentProjectMode==='groups'?'flat':'groups';do{await click(qs('[data-action="toggle-recent-project-column"]'));}while(state.recentProjectMode!==next);};
+  const toggleGrouping=()=>click(qs('[data-action="toggle-recent-project-column"]'));
   const project=(id,entry='normal')=>all('.project-node').find(node=>node.dataset.projectNode===id&&node.dataset.projectEntry===entry);
   check(!!qs('.project-chat-structure'),'separate layout is the default');
   const scopedTree=projectTree,scopedChats=projectChatList;let scopedTreeCalls=0,scopedChatCalls=0;
@@ -43,32 +43,37 @@ const scenario=async()=>{
   check(!!qs('.window-titlebar [data-action="toggle-main-search"]')&&!qs('.project-recent-panel [data-action="toggle-main-search"]'),'unified search lives only in the titlebar and releases the activity toolbar slot');
   state.codexRadarEnabled=true;render();
   for(const width of [320,650]){document.defaultView.frameElement.style.width=width+'px';render(true);const head=qs('.window-titlebar'),search=qs('.window-titlebar [data-action="toggle-main-search"]'),min=qs('.window-titlebar [data-window-action="minimize"]');check(qs('.window-name').textContent==='ChatPane'&&qs('[data-action="toggle-all-chats"]').nextElementSibling===search&&search.nextElementSibling.classList.contains('window-drag')&&qs('.window-actions').contains(qs('[data-radar-trigger]'))&&head.getBoundingClientRect().right>=min.getBoundingClientRect().right&&!qs('.window-titlebar [data-window-action="close"], .window-titlebar [data-window-action="toggleMaximize"]'),'new titlebar order and tray-only minimize fit without overflow: '+width);}
+  document.defaultView.frameElement.style.width='320px';
+  {const h=qs('.project-recent-panel > .folder-view-label');fitRecentHeader(h);const filter=h.querySelector('.project-filter-trigger');check(filter.hidden,'narrow toolbar moves the filter to overflow');const next=document.createElement('div');next.innerHTML=projectRecentPanel();updateRecentHeader(h,next.querySelector('.folder-view-label'));check(filter.hidden,'background header refresh keeps the overflow filter hidden');}
   const modeButton=()=>qs('.window-titlebar [data-action="toggle-window-pin"]');
   check(!qs('[data-action="align-chat-list"]')&&modeButton().nextElementSibling.dataset.windowAction==='minimize','window mode connects directly to minimize without a separate fit button');
   document.defaultView.frameElement.style.width='420px';state.codexRadarEnabled=false;render();
   {
-    const invoke=nativeInvoke,remember=rememberWindowGeometry,minimum=recentWindowMinimum,previous=state.windowMode;
+    const invoke=nativeInvoke,minimum=recentWindowMinimum,previous=state.windowMode,oldTimeout=setTimeout,oldClear=clearTimeout;
     const calls=[];
-    let saves=0, fits=0, finishFit;
+    let fits=0, finishFit, nextFit;
+    const fitTimer=-344;
+    setTimeout=(callback,ms)=>{if(ms!==1000)return oldTimeout(callback,ms);nextFit=callback;return fitTimer;};
+    clearTimeout=id=>{if(id===fitTimer)nextFit=null;else oldClear(id);};
     recentWindowMinimum=344;
     state.windowMode='normal';render();
-    rememberWindowGeometry=()=>{saves++;};
     nativeInvoke=async(command,args)=>{
       if(command==='set_window_mode')calls.push(args.mode);
       if(command!=='align_chat_list')return;
       calls.push('fit:'+args.minWidth);
       if(++fits===2)throw '未找到可对齐的 Codex 聊天列表';
-      await new Promise(resolve=>{finishFit=resolve;});
+      if(fits===1)await new Promise(resolve=>{finishFit=resolve;});
     };
-    await click(modeButton());render(true);await click(modeButton());
-    check(state.windowMode==='codex'&&calls.join(',')==='codex,fit:344'&&saves===0,'the titlebar selects follow mode before fitting once, even while measurement is pending');
+    await click(modeButton());syncSidebarAlignment();
+    check(state.windowMode==='codex'&&calls.join(',')==='codex,fit:344'&&!nextFit,'follow mode fits immediately and does not overlap a pending measurement');
     finishFit();for(let i=0;i<8;i++)await Promise.resolve();
-    await click(modeButton());await click(modeButton());
-    state.settingsOpen=true;render();
-    const follow=()=>qs('[data-action="set-window-mode"][data-window-mode="codex"]');
-    await click(follow());await click(follow());
-    check(state.windowMode==='codex'&&calls.join(',')==='codex,fit:344,global,normal,codex,fit:344'&&saves===1&&document.body.textContent.includes('未找到可对齐的 Codex 聊天列表'),'settings uses the same one-shot fit, and an unavailable viewport preserves follow mode');
-    nativeInvoke=invoke;rememberWindowGeometry=remember;recentWindowMinimum=minimum;state.windowMode=previous;state.settingsOpen=false;render();
+    nextFit();for(let i=0;i<8;i++)await Promise.resolve();
+    check(state.windowMode==='codex'&&fits===2&&!!nextFit&&!document.getElementById('toast').textContent.includes('未找到可对齐的 Codex 聊天列表'),'a missing sidebar is silent and schedules another attempt');
+    nextFit();for(let i=0;i<8;i++)await Promise.resolve();
+    check(fits===3,'an unavailable sidebar can be found on the next probe');
+    await click(modeButton());
+    check(state.windowMode==='global'&&!nextFit&&calls.at(-1)==='global','leaving follow mode cancels the next probe');
+    nativeInvoke=invoke;recentWindowMinimum=minimum;state.windowMode=previous;setTimeout=oldTimeout;clearTimeout=oldClear;render();
   }
   {
     const savedTheme=state.theme;
@@ -90,7 +95,7 @@ const scenario=async()=>{
   check(all('.project-chat-structure > .folder-view-label > button').length===1&&!qs('.project-structure > .folder-view-label [data-action="new-project-folder"]'),'Chats title has only close; Projects title omits folder creation');
   check(qs('.project-layout-toggle use').getAttribute('href')==='#i-layout-tree'&&!qs('.project-layout-toggle').classList.contains('active'),'separate layout offers undecorated tree destination icon');
   check(getComputedStyle(qs('.new-project-chat-button')).color!==getComputedStyle(qs('.project-layout-toggle')).color,'new chat is emphasized separately from layout toggle');
-  check(!qs('.project-chat-structure .chat-work-cell')&&!!qs('.project-chat-structure .structure-chat-row'),'separate Chats uses compact rows');
+  check(!!qs('.project-chat-structure .structure-chat-row .structure-work-status .chat-work-cell'),'separate Chats uses a plain status at the end of the shared conversation row');
   const compactChatRow=qs('.project-chat-structure .chat-row');
   check(state.projectChatTimeWidth===240&&getComputedStyle(compactChatRow).gridTemplateColumns.split(' ').length===2+Number(compactChatRow.classList.contains('with-preview')),'saved 240px time width does not reserve structural space');
   check(!qs('[data-resize="project-chat-time"]'),'obsolete structural time resizer is absent');
@@ -105,27 +110,32 @@ const scenario=async()=>{
   check(parseFloat(getComputedStyle(qs('.project-structure > .folder-view-label')).borderBottomWidth)>0&&parseFloat(getComputedStyle(qs('.project-chat-structure > .folder-view-label')).borderBottomWidth)>0,'pane title boundaries remain');
   const dropProbe=project('Alpha').firstElementChild;dropProbe.classList.add('drop-before');check(getComputedStyle(dropProbe).boxShadow!=='none','project drag insertion line remains');dropProbe.classList.remove('drop-before');
   const folderDropProbe=qs('.project-structure .folder-row');folderDropProbe.classList.add('drop-before');check(getComputedStyle(folderDropProbe,'::before').height==='3px'&&getComputedStyle(folderDropProbe).boxShadow!=='none','folder drag insertion hint remains');folderDropProbe.classList.remove('drop-before');
+  check(!!folderDropProbe.querySelector('[data-tree-arrow="project-folder"] path[fill="currentColor"]')&&!!qs('.project-chat-list [data-tree-arrow="chat-folder"] path[fill="none"]'),'project folders use solid triangles and conversation folders hollow triangles');
   check(!!qs('.project-recent-list .chat-work-day')&&pixelLine(getComputedStyle(qs('.project-recent-list .chat-row:not(.recent-pinned-chat)')).borderBottomWidth),'dynamic dates and ordinary thin horizontal row lines remain');
   state.recentProjectSort='asc';state.recentProjectMode='groups';state.recentProjectColumnVisible=false;render(true);check(!!qs('.project-recent-list .recent-project-heading')&&!qs('.project-recent-list .dynamic-project-separator:not(.recent-pin-separator)'),'dynamic project headings replace cross-project separator lines');state.recentProjectSort='off';state.recentProjectMode='flat';state.recentProjectColumnVisible=true;render(true);
   const dynamicRow=qs('.project-recent-list .global-chat-row');
-  check(getComputedStyle(dynamicRow).gridTemplateColumns.split(' ').length===4+Number(dynamicRow.classList.contains('with-preview')),'dynamic grid reserves neither a stripe nor a Pin column');
+  check(getComputedStyle(dynamicRow).gridTemplateColumns.split(' ').length===3+Number(dynamicRow.classList.contains('with-preview')),'legacy project grid uses only arrow, project and conversation tracks');
   const cx=element=>{const rect=element.getBoundingClientRect();return rect.left+rect.width/2;};
   const projectCell=dynamicRow.querySelector('.global-chat-project'),dynamicTitle=dynamicRow.querySelector('.chat-title-line');
-  check(Math.abs(projectCell.getBoundingClientRect().left-dynamicRow.querySelector('.chat-work-cell').getBoundingClientRect().right-5)<1,'dynamic project directly follows time with one normal gap');
+  check(Math.abs(projectCell.getBoundingClientRect().left-dynamicRow.querySelector('.recent-tree-slot').getBoundingClientRect().right-5)<1&&dynamicTitle.firstElementChild.matches('.recent-work-lead'),'legacy project column is preserved and status starts the conversation line');
   check(Math.abs(cx(qs('.project-recent-column-resizer.project-column'))-(projectCell.getBoundingClientRect().right+dynamicTitle.getBoundingClientRect().left)/2)<1,'project resize handle follows its real boundary after stripe removal');
   await toggleGrouping();const hiddenRow=qs('.recent-project-group .global-chat-row');
-  check(!!qs('.recent-project-group')&&!hiddenRow.querySelector('.global-chat-project')&&getComputedStyle(hiddenRow).gridTemplateColumns.split(' ').length===3+Number(hiddenRow.classList.contains('with-preview'))&&Math.abs(hiddenRow.querySelector('.chat-title-line').getBoundingClientRect().left-hiddenRow.querySelector('.chat-work-cell').getBoundingClientRect().right-5)<1,'P grouping puts projects in headings and leaves time directly beside chat title');
+  check(!!qs('.recent-project-group')&&!hiddenRow.querySelector('.global-chat-project')&&getComputedStyle(hiddenRow).gridTemplateColumns.split(' ').length===1+Number(hiddenRow.classList.contains('with-preview'))&&hiddenRow.querySelector('.chat-work-cell').closest('.chat-title-line'),'P grouping puts projects in headings and keeps status inside the conversation line');
+  check(getComputedStyle(hiddenRow).paddingInlineStart===getComputedStyle(hiddenRow.parentElement.firstElementChild).paddingInlineStart,'a top-level grouped conversation starts at the same inset as its project header');
   await toggleGrouping();
   const currentFont=state.fontRow;
-  for(const font of [12,16]){state.fontRow=font;render(true);const dynamicHeight=qs('.project-recent-list .chat-row').getBoundingClientRect().height,projectHeight=qs('.project-row').getBoundingClientRect().height,folderHeight=qs('.project-structure .folder-row').getBoundingClientRect().height,chatHeight=qs('.project-chat-list .chat-row').getBoundingClientRect().height;check(Math.abs(dynamicHeight-projectHeight-2)<1&&Math.abs(projectHeight-folderHeight)<1&&Math.abs(projectHeight-chatHeight)<1,'structure rows shrink by 2px and stay coordinated at font '+font);}
+  for(const font of [12,16]){state.fontRow=font;render(true);const dynamicHeight=qs('.project-recent-list .chat-row').getBoundingClientRect().height,projectHeight=qs('.project-row').getBoundingClientRect().height,folderHeight=qs('.project-structure .folder-row').getBoundingClientRect().height,chatHeight=qs('.project-chat-list .chat-row').getBoundingClientRect().height;check(Math.abs(dynamicHeight-chatHeight)<1&&Math.abs(projectHeight-folderHeight)<1,'conversation heights match across views and heading heights match each other at font '+font);}
   state.fontRow=currentFont;render(true);
-  const disclosure=(id,entry='normal')=>project(id,entry).querySelector('[data-action="toggle-project-box"] use').getAttribute('href');
+  const disclosure=(id,entry='normal')=>{
+    const arrow=project(id,entry).querySelector('[data-action="toggle-project-box"] [data-tree-arrow="project"]');
+    return getComputedStyle(arrow).transform==='none'?'#i-chevron-right':'#i-chevron-down';
+  };
   check(!qs('.project-row [data-action="toggle-project-box"]')&&getComputedStyle(project('Alpha').firstElementChild).gridTemplateColumns.split(' ').length===2,'separate projects omit every project arrow and its extra grid slot');
   check(project('Alpha').querySelector('.project-icon use').getAttribute('href')==='#i-project'&&!qs('use[href="#i-box"], use[href="#i-box-open"]'),'original project icon replaces box variants');
   toggleProjectStar(projects[0]);render(true);check(!qs('.project-structure [data-folder-key="auto:pin"]'),'last starred project removes empty priority header');
   toggleProjectStar(projects[0]);render(true);
   const projectGroupKeys=all('.project-structure > .tree > .folder-node').map(node=>projectDragFolderKey(node));
-  check(!!qs('.project-structure [data-folder-key="auto:pin"]')&&projectGroupKeys.indexOf(AUTO_PROJECT_PIN_KEY)<projectGroupKeys.indexOf(AUTO_PROJECT_FOLDER_KEY),'first starred project restores priority before ordinary projects');
+  check(!!qs('.project-structure [data-folder-key="auto:pin"]')&&projectGroupKeys.indexOf(AUTO_PROJECT_FOLDER_KEY)<projectGroupKeys.indexOf(AUTO_PROJECT_PIN_KEY),'a restored priority folder stays below 项目');
   chats[0].codexPinned=false;render(true);check(!qs('.project-chat-structure [data-pin-folder]')&&!!qs('.project-chat-structure .project-chat-list > [data-chat="Root Alpha"]'),'empty priority hides while direct root chats remain');
   await click(qs('.project-chat-structure [data-chat="Needle-a"] [data-action="toggle-chat-star"]'));
   check(!!qs('.project-chat-structure [data-pin-folder]'),'first starred chat shows priority group');
@@ -210,8 +220,8 @@ const scenario=async()=>{
   for(const entry of ['normal','pin']){
     const root=project('Alpha',entry).querySelector('.project-chat-list'),sections=[...root.children].filter(item=>item.matches('.chat-folder-section'));
     check(!root.querySelector('[data-chat-folder-toggle="auto:Alpha"]')&&!!root.querySelector(':scope > [data-chat="Root Alpha"]')&&sections.filter(item=>!item.hasAttribute('data-pin-folder')).map(item=>chatFolderName(item.firstElementChild.dataset.chatFolderToggle)).join(',')==='Nested,对话','tree '+entry+' keeps custom folder order and direct root chats without virtual layer');
-    const realName=all('.project-node[data-project-entry="'+entry+'"] [data-chat-folder-toggle]').find(item=>item.dataset.chatFolderToggle===chatFolderKey('Alpha','对话'));
-    check(Math.abs(root.querySelector(':scope > [data-chat="Root Alpha"] .chat-star-button').getBoundingClientRect().left-realName.querySelector('.row-name').getBoundingClientRect().left+14)<1,'tree '+entry+' root chat recovers the former 16px status column and gutter');
+    const rootChat=root.querySelector(':scope > [data-chat="Root Alpha"]');
+    check(rootChat.querySelector('.chat-branch-spacer:empty')&&rootChat.querySelector('.chat-title-line').lastElementChild.matches('.structure-work-status'),'tree '+entry+' root leaf keeps its status at the end');
     const nestedItems=[...root.querySelector('[data-drop-folder="Nested/Child"]').children].slice(1);check(nestedItems[0].matches('.chat-folder-section')&&nestedItems.at(-1).matches('.chat-row'),'tree '+entry+' nested folders precede direct chat members');
   }
   const moving=makeChat('Move-out','Alpha','Nested/Child');chats.push(moving);state.selectedChatId=moving.id;render();
@@ -235,11 +245,11 @@ const scenario=async()=>{
     chats[0].working=true;chats[0].executionStatus='inProgress';render(true);
     const group=node.querySelector('[data-drop-folder="Nested/Child"]');
     const active=group.querySelector('[data-chat="Needle-a"]'),idle=group.querySelector('[data-chat="NoState-'+entry+'"]');
-    check(!!active.querySelector('.chat-title-line .chat-status-slot .chat-work-status')&&idle.querySelector('.chat-status-slot').getClientRects().length===0,'inline '+entry+' only places an icon when there is a status');
+    check(!!active.querySelector('.chat-title-line .structure-work-status .chat-work-status')&&!idle.querySelector('.structure-work-status .chat-work-status'),'inline '+entry+' shows plain status only when present');
     check(adjacent(project('Alpha',entry).firstElementChild)&&adjacent(chatFolder('Nested','.project-node[data-project-entry="'+entry+'"]')),'inline '+entry+' project and folder badges follow their counts');
-    check(!node.querySelector('.chat-work-cell, .chat-work-day, .chat-work-time, [data-execution-start]'),'inline '+entry+' has no date or running duration DOM');
-    check(!node.querySelector('.chat-status-bar')&&getComputedStyle(active).gridTemplateColumns.split(' ').length===2+Number(active.classList.contains('with-preview'))&&Math.abs(active.querySelector('.chat-star-button').getBoundingClientRect().left-active.querySelector('.chat-status-slot').getBoundingClientRect().right-4)<1,'inline '+entry+' has a 4px status-to-star gap and no old status column');
-    check(Math.abs(active.querySelector('.chat-title').getBoundingClientRect().left-idle.querySelector('.chat-title').getBoundingClientRect().left-17)<1,'inline '+entry+' idle title recovers the icon width and gap');
+    check(!!node.querySelector('.chat-work-cell,.chat-work-day,.chat-work-time'),'inline '+entry+' includes the shared time cell');
+    check(!node.querySelector('.chat-status-bar')&&getComputedStyle(active).gridTemplateColumns.split(' ').length===2+Number(active.classList.contains('with-preview'))&&active.querySelector('.chat-title-line').lastElementChild.matches('.structure-work-status'),'inline '+entry+' keeps active state at the end when the stripe is off');
+    check(Math.abs(active.querySelector('.chat-title').getBoundingClientRect().left-idle.querySelector('.chat-title').getBoundingClientRect().left)<1,'inline '+entry+' idle status does not shift the starting position of the title');
     check(!!qs('.project-recent-list [data-chat="Needle-a"] .chat-work-time'),'dynamic running duration remains');
     chats=chats.filter(chat=>chat.id!=='NoState-'+entry);chats[0].working=false;chats[0].executionStatus='completed';render(true);
   };
@@ -318,11 +328,11 @@ const scenario=async()=>{
   check(!!project('Beta').querySelector('.project-count-badge.working'),'background updates project activity');
   await click(qs('[data-action="toggle-project-chat-layout"]'));check(!!qs('.project-chat-structure [data-chat="Needle-b"].selected'),'returning to separate layout locates selected chat');
   check(!qs('.project-row [data-action="new-project-chat"]')&&!qs('.project-chat-structure [data-action="new-project-chat"]')&&qs('.project-structure > .folder-view-label [data-action="new-project-chat"]').dataset.id==='Beta','both layouts keep only Projects-header actions');
-  check(!!qs('.project-chat-structure .chat-status-slot .chat-work-status')&&!qs('.project-chat-structure .chat-work-cell, .project-chat-structure .chat-work-time'),'separate working row shows status without duration');
+  check(!!qs('.project-chat-structure .structure-work-status .chat-work-status')&&!!qs('.project-chat-structure .chat-work-time'),'separate working row shows status and duration');
   chats.push(makeChat('NoState-separate','Beta'));render(true);
   const separateRows=qs('.project-chat-structure .project-chat-list');
   const activeSeparate=separateRows.querySelector('[data-chat="Needle-b"]'),idleSeparate=separateRows.querySelector('[data-chat="NoState-separate"]');
-  check(idleSeparate.querySelector('.chat-status-slot').getClientRects().length===0&&Math.abs(activeSeparate.querySelector('.chat-title').getBoundingClientRect().left-idleSeparate.querySelector('.chat-title').getBoundingClientRect().left-17)<1,'separate idle row recovers the icon width and gap');
+  check(!idleSeparate.querySelector('.structure-work-status .chat-work-status')&&Math.abs(activeSeparate.querySelector('.chat-title').getBoundingClientRect().left-idleSeparate.querySelector('.chat-title').getBoundingClientRect().left)<1,'separate idle row keeps the title start');
   chats=chats.filter(chat=>chat.id!=='NoState-separate');render(true);
   state.projectsCollapsed=true;render();
   const headerArchive=()=>qs('.project-structure > .folder-view-label [data-action="toggle-project-archive"]');
@@ -368,7 +378,42 @@ const scenario=async()=>{
   check(projectFolders(byProject('Empty')).includes('Folder B')&&state.openFolders.has('Folder B'),'project cross-group drop persists and keeps target open');
   check(!!project('Empty').querySelector('.inline-project-chats'),'open project follows its moved branch');
   fire(qs('.chat-folder-head'),'dragstart',{dataTransfer:transfer});check(!draggedFolder,'chat folder cannot become drag source');
-  endDrag();setTimeout=savedTimeout;clearTimeout=savedClear;
+  endDrag();
+  const folderButton=()=>projectFolder('Folder B').querySelector('.folder-disclosure');
+  const folderState=(open)=>folderButton().getAttribute('aria-expanded')===String(open)&&
+    (getComputedStyle(folderButton().querySelector('.tree-object-arrow')).transform!=='none')===open&&
+    Boolean(projectFolder('Folder B').nextElementSibling)===open;
+  check(folderState(true),'project drag opened the folder and its arrow points down');
+  await click(folderButton());check(folderState(false),'clicking to collapse removes its children and points the same arrow right');
+  fire(folderButton(),'keydown',{key:'ArrowRight'});check(folderState(true),'keyboard expansion restores children and the down arrow');
+  const savedFolderOrder=new Set(state.localProjectFolders);
+  const rootKeys=()=>all('.project-structure .tree > .folder-node[data-folder]').map(node=>projectDragFolderKey(node));
+  const dropOn=(row,type,after=false)=>{
+    row.scrollIntoView({block:'nearest'});const rect=row.getBoundingClientRect();
+    return fire(row,type,{clientX:rect.left+20,clientY:after?rect.bottom-3:rect.top+3,dataTransfer:transfer});
+  };
+  const folderB=projectFolder('Folder B'),folderA=projectFolder('Folder A');
+  check(folderB.draggable&&!folderB.querySelector('[data-action="nudge-folder"]'),'ordinary folder is draggable without the move buttons');
+  fire(folderB,'dragstart',{dataTransfer:transfer});
+  check(dropOn(folderA,'dragover').defaultPrevented&&folderA.classList.contains('drop-before'),'dragging over the top half previews a before line');
+  dropOn(folderA,'drop');
+  check(rootKeys().indexOf('Folder B')<rootKeys().indexOf('Folder A')&&
+    JSON.parse(localStorage.getItem(FOLDERS_KEY)).localProjectFolders.indexOf('Folder B')<JSON.parse(localStorage.getItem(FOLDERS_KEY)).localProjectFolders.indexOf('Folder A'),
+    'folder drop updates visual order and persists the new sibling order');
+  check(projectFolders(byProject('Empty')).includes('Folder B')&&folderState(true),'reordering keeps the folder open and preserves membership');
+  fire(projectFolder('Folder A'),'dragstart',{dataTransfer:transfer});
+  check(dropOn(projectFolder('Folder B'),'dragover',true).defaultPrevented&&projectFolder('Folder B').parentElement.classList.contains('drop-after'),
+    'an after line appears below the whole expanded target branch');
+  fire(projectFolder('Folder A'),'keydown',{key:'Escape'});
+  check(!draggedFolder&&rootKeys().indexOf('Folder B')<rootKeys().indexOf('Folder A'),'Escape clears the folder drag without changing order');
+  fire(projectFolder('Folder B'),'dragstart',{dataTransfer:transfer});
+  const fixedFolder=qs('.project-structure [data-folder-key="auto:projects"]');
+  const fixedProject=project('NoProject');
+  check(!dropOn(fixedFolder,'dragover').defaultPrevented&&!fixedFolder.draggable&&!fixedProject.firstElementChild.draggable&&fixedProject.nextElementSibling===fixedFolder.parentElement,
+    'neither fixed entry is draggable and there is no insertion point above them');
+  endDrag();
+  state.localProjectFolders=savedFolderOrder;saveFolders();render();
+  setTimeout=savedTimeout;clearTimeout=savedClear;
   for(const width of [320,420]){
     document.defaultView.frameElement.style.width=width+'px';render();
     const structure=qs('.project-structure'),box=structure.getBoundingClientRect();
@@ -381,17 +426,18 @@ const scenario=async()=>{
     check(toolConfig().showDateBars===enabled&&button().classList.contains('active')===enabled&&button().getAttribute('aria-pressed')===String(enabled),'date bar switch reflects and saves the selected state');
     state.settingsOpen=false;render();
   };
+  state.recentProjectMode='flat';
   for(const layout of ['inline','separate']){
     state.projectChatLayout=layout;state.projectId='Alpha';state.openProjectId='Alpha';state.openProjectBranch='Folder A';state.openPinnedProjectIds.add('Alpha');render();
     const rowSelector=layout==='inline'?'.project-node[data-project-node="Alpha"] .inline-project-chats [data-chat="Needle-a"]':'.project-chat-structure [data-chat="Needle-a"]';
     const positions=()=>all(rowSelector).map(row=>row.querySelector('.chat-title').getBoundingClientRect().left);
     const hiddenPositions=positions();
     await barsSetting(true);
-    check(positions().every((left,index)=>Math.abs(left-hiddenPositions[index]-5)<1),layout+' date stripe adds only its 2px track and 3px gap');
-    check(all(rowSelector).every(row=>row.querySelector('.chat-status-bar').nextElementSibling.matches('.chat-main')),'structural stripe stays before title contents in '+layout);
+    check(positions().every((left,index)=>Math.abs(left-hiddenPositions[index]-4)<1),layout+' date stripe adds only its 2px width and 2px gap');
+    check(all(rowSelector).every(row=>row.querySelector('.chat-status-bar').nextElementSibling.matches('.chat-star-button')),'structural stripe stays directly before Star in '+layout);
     check(!qs('.project-row .chat-status-bar, .folder-row .chat-status-bar, .chat-folder-head .chat-status-bar'),'project and folder headings never gain stripes');
     const row=qs('.project-recent-list .chat-row'),cell=row.querySelector('.global-chat-project'),title=row.querySelector('.chat-title-line');
-    check(!!row.querySelector('.chat-status-bar')&&Math.abs(cx(qs('.project-recent-column-resizer.project-column'))-(cell.getBoundingClientRect().right+row.querySelector('.chat-status-bar').getBoundingClientRect().left)/2)<1,'dynamic stripe follows the project column and its resize handle in '+layout);
+    check(!!row.querySelector('.chat-status-bar')&&Math.abs(cx(qs('.project-recent-column-resizer.project-column'))-(cell.getBoundingClientRect().right+title.getBoundingClientRect().left)/2)<1,'the project resize handle ends before the conversation line in '+layout);
     check(getComputedStyle(row.querySelector('.chat-status-bar')).backgroundColor!=='rgba(0, 0, 0, 0)','date stripe retains its date/manual tone');
     await barsSetting(false);check(!qs('.projects-workspace .chat-status-bar')&&positions().every((left,index)=>Math.abs(left-hiddenPositions[index])<1),layout+' disabling stripes removes DOM, column and extra gap');
   }
@@ -433,10 +479,9 @@ const scenario=async()=>{
         const rect=row.getBoundingClientRect(),start=rect.left+parseFloat(style.left),end=rect.right-parseFloat(style.right),tree=list.closest('.tree'),expected=layout==='inline'?tree.getBoundingClientRect().left:list.getBoundingClientRect().left,expectedEnd=layout==='inline'?tree.getBoundingClientRect().left+tree.clientWidth:rect.right;
         check(Math.abs(start-expected)<1&&Math.abs(end-expectedEnd)<1&&style.height==='1px'&&style.top==='0px','separator extent matches whole tree or independent list edge: '+layout+'/'+bars+'/'+row.dataset.chat+' '+JSON.stringify({start,expected,end,expectedEnd}));
       }
-      const status=row.querySelector('.chat-status-slot:not(:empty)'),star=row.querySelector('.chat-star-button');
-      const preceding=status||row.querySelector('.chat-status-bar');
-      const gap=star.getBoundingClientRect().left-(preceding?.getBoundingClientRect().right??row.querySelector('.chat-title-line').getBoundingClientRect().left);
-      check(Math.abs(gap-(status?4:bars?5:0))<1,'no extra spacing from unavailable icons or stripes: '+layout+'/'+row.dataset.chat+' gap='+gap);
+      const status=row.querySelector('.structure-work-status');
+      check(status&&row.querySelector('.chat-title-line').lastElementChild===status&&!status.querySelector('.recent-work-lead'),
+        'plain status is at the row end: '+layout+'/'+row.dataset.chat);
     }
     check(separators===(layout==='inline'?16:4),'all inline tree chat boundaries or independent sibling pairs get one line in '+layout);
     check(all('.chat-folder-head, .project-row, .folder-row').every(row=>getComputedStyle(row).borderTopWidth==='0px'&&getComputedStyle(row).borderBottomWidth==='0px'),'folder and project boundaries remain without persistent lines');
@@ -498,7 +543,7 @@ const scenario=async()=>{
   const paintTop=childRect.top+parseFloat(paint.top),paintBottom=childRect.bottom-parseFloat(paint.bottom);
   check(parentSelected.classList.contains('selected')&&Math.abs(paintTop-(parentRect.bottom-parseFloat(getComputedStyle(parentSelected,'::before').bottom))-2)<.1&&paintBottom<childRect.bottom,'project and first selected chat keep both states but expose an actual 2px vertical paint gap');
   check(selectedStyle.backgroundColor==='rgba(0, 0, 0, 0)'&&paint.backgroundColor===getComputedStyle(parentSelected,'::before').backgroundColor&&['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius'].every(key=>paint[key]==='5px')&&parseFloat(paint.top)===1&&parseFloat(paint.bottom)===1,'selection is painted on an inset rounded layer, leaving real background at all four outer corners');
-  check(childRect.height===parentRect.height&&parseFloat(paint.left)===-5&&parseFloat(paint.right)===0,'selection paint does not change row height, horizontal slots or click box');
+  check(Math.abs(childRect.height-qs('.project-recent-list .chat-row').getBoundingClientRect().height)<1&&parseFloat(paint.left)===-5&&parseFloat(paint.right)===0,'selection keeps the conversation height and click box');
   state.projectChatLayout='separate';render();check(getComputedStyle(qs('.project-chat-structure .chat-row.selected'),'::before').top==='1px'&&getComputedStyle(qs('.project-recent-list .chat-row.selected'),'::before').borderBottomLeftRadius==='5px','independent Chats and activity reuse the same inset rounded selection');
   const probe=document.createElement('div');probe.innerHTML=projectActivityBadges({waiting:1,unread:12,working:2});document.body.append(probe);state.fontRow=11.5;render(true);
   for(const badge of probe.querySelectorAll('.project-count-badge')){const before=badge.cloneNode(true);before.style.cssText='height:16px;min-height:16px;padding:0 5px;font-size:10px';before.querySelector('.project-badge-value').style.cssText='font-size:10px;line-height:12px';probe.append(before);const shrink=before.getBoundingClientRect().width-badge.getBoundingClientRect().width;check(shrink>=1&&shrink<=2.5&&before.getBoundingClientRect().height-badge.getBoundingClientRect().height===1,'badge capsule shrinks only slightly for one- and two-digit values');before.remove();}
@@ -509,10 +554,12 @@ const scenario=async()=>{
   chats=[makeChat('Mode-a1','Alpha','',{codexUnread:true,attentionAt:40}),makeChat('Mode-b1','Beta','',{codexUnread:true,attentionAt:30}),makeChat('Mode-a2','Alpha','',{codexUnread:true,attentionAt:20}),makeChat('Mode-b2','Beta','',{codexUnread:true,attentionAt:10})];recentStatusOrder.clear();render();
   const idsNow=()=>all('.recent-regular-list .chat-row').map(row=>row.dataset.chat),pButton=()=>qs('[data-action="toggle-recent-project-column"]'),sButton=()=>qs('[data-action="toggle-recent-chat-sort"]');
   for(const mode of ['groups','blocks','flat','hidden']){
+    state.recentProjectMode=mode;render(true);
     check(state.recentProjectMode===mode&&getComputedStyle(pButton()).width==='24px'&&pButton().querySelectorAll('button,input,a').length===0,'P has one fixed-width click area in '+mode);
-    check(pButton().querySelector('.recent-project-mode-glyph').textContent===(mode==='groups'?'▸':mode==='blocks'?'≡':'')&&pButton().classList.contains('active')===(mode!=='hidden'),'P symbol and highlight match '+mode);
+    check(pButton().textContent.trim()==='P'&&sButton().textContent.trim()==='S'&&pButton().classList.contains('active')===(mode==='groups'),'P and S use plain letter buttons and the grouping state is visible '+mode);
     check(pButton().getAttribute('aria-label')===pButton().title&&pButton().title.includes('点击'),'P accessibility names current and next mode in '+mode);
-    check(!qs('[data-action="toggle-recent-project-sort"]')&&!qs('[data-field="recentChatSort"]')&&sButton().textContent==='C'&&sButton().previousElementSibling.matches('.recent-days-button')&&sButton().previousElementSibling.previousElementSibling.matches('.recent-calendar-divider')&&sButton().previousElementSibling.previousElementSibling.previousElementSibling.dataset.action==='toggle-recent-pinned','Pin, divider and global calendar appear before C, P and the independent funnel');
+    const days=sButton().previousElementSibling,rules=days.previousElementSibling,divider=rules.previousElementSibling;
+    check(!qs('[data-action="toggle-recent-project-sort"]')&&!qs('[data-field="recentChatSort"]')&&sButton().textContent==='S'&&days.matches('.recent-days-button')&&rules.dataset.action==='open-recent-rules'&&divider.matches('.recent-calendar-divider')&&divider.previousElementSibling.dataset.action==='toggle-recent-pinned','toolbar order is Pin, divider, rules, calendar, S, P and filter');
     const organized=['groups','blocks'].includes(mode),statusOrder=organized?['Mode-b1','Mode-b2','Mode-a1','Mode-a2']:['Mode-a1','Mode-b1','Mode-a2','Mode-b2'];
     check(idsNow().join(',')===statusOrder.join(','),'S status order is applied inside projects or globally in '+mode);
     check(mode==='groups'?!!qs('.recent-project-heading')&&!qs('.project-recent-list .global-chat-project'):!qs('.recent-project-heading')&&!!qs('.project-recent-list .global-chat-project')===(mode!=='hidden'),'project column and collapsible headings match '+mode);
@@ -525,13 +572,13 @@ const scenario=async()=>{
     await click(sButton());check(state.recentChatSort==='status-asc'&&sButton().classList.contains('active')&&idsNow().join(',')===statusOrder.join(','),'S returns to original status/time order in '+mode);
     await click(sButton());check(JSON.stringify(state.recentChatOrder)===JSON.stringify(manual),'returning to manual preserves saved chat ranks in '+mode);await click(sButton());
     if(mode==='groups'){await click(heading('Beta'));check(total('Beta')==='2'&&heading('Beta').getAttribute('aria-expanded')==='false','project group counts survive manual folding');}
-    await click(pButton());check(JSON.stringify(state.recentProjectOrder)===JSON.stringify(projectOrder)&&JSON.stringify(state.recentExcludedProjectIds)===JSON.stringify(filter),'P never changes saved project order or independent filter');
+    await click(pButton());check(state.recentProjectMode===(mode==='groups'?'hidden':'groups')&&JSON.stringify(state.recentProjectOrder)===JSON.stringify(projectOrder)&&JSON.stringify(state.recentExcludedProjectIds)===JSON.stringify(filter),'P toggles only the public modes and preserves order and filter');
   }
-  check(state.recentProjectMode==='groups'&&heading('Beta').getAttribute('aria-expanded')==='false','full four-mode cycle retains manual group folding');
+  check(state.recentProjectMode==='groups'&&heading('Beta').getAttribute('aria-expanded')==='false','switching back to groups retains manual group folding');
   state.recentProjectMode='flat';state.recentProjectColumnVisible=true;state.recentStatus='unread';render(true);chats[0].codexUnread=false;chats[0].attentionAt=0;render(true);
-  const retainedIds=idsNow(),retainedNodes=all('.project-recent-list .chat-row'),selectedBefore=[state.projectId,state.selectedChatId];await click(pButton());
-  check(state.recentProjectMode==='hidden'&&idsNow().join(',')===retainedIds.join(',')&&retainedNodes.every((node,index)=>node===all('.project-recent-list .chat-row')[index])&&JSON.stringify(selectedBefore)===JSON.stringify([state.projectId,state.selectedChatId]),'third to fourth P mode changes only project-column visibility, retaining read rows, nodes, order and selection');
-  check(!qs('.project-recent-list .global-chat-project, .project-recent-list .dynamic-project-separator')&&getComputedStyle(qs('.project-recent-list .chat-row')).gridTemplateColumns.split(' ').length===3+Number(qs('.project-recent-list .chat-row').classList.contains('with-preview')),'hidden global mode removes its project DOM and dedicated column');
+  const retainedIds=idsNow(),retainedNodes=all('.project-recent-list .chat-row'),selectedBefore=[state.projectId,state.selectedChatId];state.recentProjectMode='hidden';render(true);
+  check(idsNow().join(',')===retainedIds.join(',')&&retainedNodes.every((node,index)=>node===all('.project-recent-list .chat-row')[index])&&JSON.stringify(selectedBefore)===JSON.stringify([state.projectId,state.selectedChatId]),'internal visibility transition retains read rows, nodes, order and selection');
+  check(!qs('.project-recent-list .global-chat-project, .project-recent-list .dynamic-project-separator')&&getComputedStyle(qs('.project-recent-list .chat-row')).gridTemplateColumns.split(' ').length===1+Number(qs('.project-recent-list .chat-row').classList.contains('with-preview')),'flat global mode keeps only one conversation content column');
   state.recentProjectMode='flat';state.recentProjectColumnVisible=true;render(true);check(idsNow().join(',')===retainedIds.join(',')&&!qs('.dynamic-project-separator'),'reverse visibility-only transition also keeps interleaved global order');
   state.recentProjectMode='blocks';state.recentProjectColumnVisible=true;state.recentStatus='all';state.recentChatSort='custom';render(true);
   const direct=qs('.project-recent-list [data-chat="Mode-b2"]'),scheduledBefore=scheduled.length;fire(direct,'pointerover');fire(direct,'pointerenter');direct.classList.add('drag-ready');check(getComputedStyle(direct).cursor==='default'&&scheduled.length===scheduledBefore,'hover and old drag-ready styling never show grab or add a cursor timer');direct.classList.remove('drag-ready');
@@ -567,11 +614,11 @@ const scenario=async()=>{
   check(adjacentGroups.slice(0,-1).every(group=>getComputedStyle(group.lastElementChild).borderBottomColor==='rgba(0, 0, 0, 0)'),'the previous last chat border does not double the project divider');
   for(const width of [320,420])for(const font of [12,16]){
     document.defaultView.frameElement.style.width=width+'px';state.fontRow=font;render(true);
-    for(const mode of ['groups','blocks','flat','hidden']){
-      check(state.recentProjectMode===mode&&getComputedStyle(pButton()).width==='24px','four-state P retains fixed width at '+width+'/'+font+'/'+mode);
+    for(const mode of ['groups','hidden']){
+      check(state.recentProjectMode===mode&&getComputedStyle(pButton()).width==='24px','two-state P retains fixed width at '+width+'/'+font+'/'+mode);
       if(mode==='groups'){
         check(qs('.recent-project-heading').getBoundingClientRect().height===qs('.project-recent-list .chat-row').getBoundingClientRect().height,'project headings match the chat row height at '+width+'/'+font);
-        check(all('.recent-project-heading').every(button=>fixedArrow(button)&&button.querySelector('.icon').getBoundingClientRect().width===16),'project heading arrows keep their size and non-scaling 1.7px stroke at '+width+'/'+font);
+        check(all('.recent-project-heading').every(button=>button.querySelector('[data-tree-arrow="project"]')?.getBoundingClientRect().width===16),'project headings use the project dovetail at '+width+'/'+font);
       }
       if(!pButton().hidden)check(pButton().getBoundingClientRect().width===24,'visible P uses one stable click box');
       await click(pButton());
@@ -702,7 +749,7 @@ const scenario=async()=>{
     state.recentProjectMode=mode;state.recentProjectColumnVisible=['blocks','flat'].includes(mode);state.recentExcludedProjectIds=filtered?excludeOtherProjects('Alpha'):[];render(true);
     const s=sButton().querySelector('.recent-control-letter'),p=pButton().querySelector('.recent-control-letter'),ss=getComputedStyle(s),ps=getComputedStyle(p),tools=qs('.recent-project-tools');
     check(ss.fontFamily===ps.fontFamily&&ss.fontSize===ps.fontSize&&ss.fontWeight===ps.fontWeight&&Math.abs(letterCenter(s)-letterCenter(p))<.1,'S and P use the same letter metrics and vertical center: '+mode+'/'+filtered);
-    check(getComputedStyle(tools).backgroundImage==='none'&&underline(pButton())===(mode!=='hidden')&&underline(funnel())===filtered&&underline(sButton()),'S/P/filter activation underlines are independent: '+mode+'/'+filtered);
+    check(getComputedStyle(tools).backgroundImage==='none'&&underline(pButton())===(mode==='groups')&&underline(funnel())===filtered&&underline(sButton()),'S/P/filter activation underlines are independent: '+mode+'/'+filtered);
     check(Math.abs(funnel().getBoundingClientRect().left-pButton().getBoundingClientRect().right-1)<.1&&Math.abs(pButton().getBoundingClientRect().left-sButton().getBoundingClientRect().right-1)<.1&&pButton().getBoundingClientRect().width===24&&funnel().getBoundingClientRect().width===20&&sButton().getBoundingClientRect().width===20,'C/P/filter keep separate 20/24/20px boxes and 1px gaps');
     for(const button of [sButton(),pButton(),funnel()])if(underline(button)){const style=getComputedStyle(button,'::after');check(style.width==='14px'&&Math.abs(parseFloat(style.left)+parseFloat(getComputedStyle(button).borderLeftWidth)-button.getBoundingClientRect().width/2)<.1&&style.transform==='matrix(1, 0, 0, 1, -7, 0)','each activation underline stays 14px and centered independently: '+JSON.stringify({button:button.outerHTML,width:style.width,left:style.left,transform:style.transform,box:button.getBoundingClientRect().width}));}
     fire(pButton(),'pointerdown',{button:0,clientX:0,clientY:0});pButton().focus();await click(pButton());
@@ -866,7 +913,6 @@ const scenario=async()=>{
     projectTree=(...args)=>{catalogTreeCalls++;return originalTree(...args);};nativeInvoke=async command=>command==='get_catalog_snapshot'?catalog:null;nativeSourceSignature='';await selectionLoad();projectTree=originalTree;
     check(catalogTreeCalls===0&&qs('.project-structure .tree')===tree&&qs('.project-chat-list')===lower&&qs('.project-recent-list [data-chat="Target-C"]').classList.contains('selected'),'read acknowledgement catalog patches status without regenerating the tree or restoring an old highlight');
     check(qs('.project-chat-list [data-chat="Browse-A"]').classList.contains('selected'),'lower A stays selected after late read/catalog refresh');
-    await click(qs('[data-action="toggle-project-recent-link"]'));check(state.selectedChatId==='Target-C'&&state.projectId==='Target','enabling linking navigates to the dynamic highlight, not the old lower selection');
   }
   const closedQueue=queueLinkedFocus;let hiddenTargets=[];
   queueLinkedFocus=(container,kind,id)=>{if(state.projectsCollapsed&&(kind==='project'||state.projectChatLayout==='inline'))hiddenTargets.push({container,kind,id});closedQueue(container,kind,id);};
@@ -878,7 +924,7 @@ const scenario=async()=>{
     await click(qs('.project-recent-list [data-chat="Closed-B"]'));
     check(state.projectsCollapsed&&qs('.project-structure').classList.contains('section-collapsed')&&!qs('.project-structure .tree')&&closedCalls.join(',')==='Closed-B'&&qs('.project-recent-list [data-chat="Closed-B"]').classList.contains('selected'),'linked dynamic click opens Codex and highlights B without reopening closed Projects: '+layout+'/'+mode);
     check(layout==='inline'?!qs('.project-chat-structure')&&!qs('.inline-project-chats'):qs('.project-chat-structure [data-chat="Closed-B"].selected')?.getBoundingClientRect().height>0,'closed inline P/C stays hidden while a visible independent Chats still follows');
-    await click(qs('[data-action="toggle-project-recent-link"]'));await click(qs('[data-action="toggle-project-recent-link"]'));check(state.projectRecentLinked&&state.projectsCollapsed,'enabling linking preserves the closed panel');
+    check(!qs('[data-action="toggle-project-recent-link"]')&&state.projectRecentLinked&&state.projectsCollapsed,'always-on linking preserves the closed panel');
     await click(qs('.project-recent-list [data-chat="Closed-A"]'));await click(qs('.project-recent-list [data-chat="Closed-B"]'));await chatNavigation.back();
     check(state.projectsCollapsed&&closedCalls.at(-1)==='Closed-A'&&!hiddenTargets.length,'history linking preserves closure and never queues focus/scroll into hidden panels');
     nativeInvoke=async command=>command==='get_chat_activity'?{projects:[],chats:[{...chats[0],codexUnread:false}]}:null;pendingFullRefresh=pendingCatalogRefresh=pendingHistoryRefresh=false;pendingActivityIds.clear();pendingHistoryIds.clear();pendingActivityIds.add('Closed-A');await flushSourceRefresh();
@@ -929,7 +975,7 @@ const scenario=async()=>{
   check(treeCalls===0&&listCalls===0&&recentCalls===0&&fitCalls===0,'time and speed-only source values generate no pane, tree, list or header measurement');
   before={...live};live.working=false;live.executionStatus='completed';live.codexUnread=true;refreshSourceChatViews([{before,chat:live}]);
   check(treeCalls===0&&listCalls===0&&recentCalls===1&&fitCalls===0,'status-only source update generates dynamic results but neither structural lists nor toolbar measurements');
-  check(qs('.project-row[data-project="PerfB"]')===staticRow&&liveRows.every(row=>row.isConnected)&&all('.project-chat-list [data-chat="Perf-live"]').every(row=>row.querySelector('.chat-status-slot .attention')),'status patch retains structural nodes and updates normal/PIN chat copies');
+  check(qs('.project-row[data-project="PerfB"]')===staticRow&&liveRows.every(row=>row.isConnected)&&all('.project-chat-list [data-chat="Perf-live"]').every(row=>row.querySelector('.structure-work-status .attention')),'status patch retains structural nodes and updates normal/PIN chat copies');
   check(all('.project-row[data-project="PerfA"]').every(row=>row.querySelector('.project-count-badge.unread'))&&qs('[data-drag-folder="PerfFolder"] .project-count-badge.unread'),'status counts update project copies and folded-capable ancestor headers');
   const inputSearch=qs('[data-action="toggle-main-search"]');await click(inputSearch);const retainedInput=qs('[data-input="main-query"]');retainedInput.value='Perf';retainedInput.focus();retainedInput.setSelectionRange(1,4,'backward');state.mainSearchQuery='Perf';render(true,['.main-search-results']);
   check(document.activeElement===retainedInput&&retainedInput.selectionStart===1&&retainedInput.selectionEnd===4&&retainedInput.selectionDirection==='backward'&&qs('.project-structure .tree')===treeScroll,'scoped result updates retain focus, full selection direction and unrelated scroll container');
@@ -939,10 +985,10 @@ const scenario=async()=>{
     const first=()=>qs('.project-recent-list .chat-row'),titleLeft=()=>first().querySelector('.chat-title').getBoundingClientRect().left,withoutBar=titleLeft(),projectLeft=first().querySelector('.global-chat-project')?.getBoundingClientRect().left;
     state.showDateBars=true;render(true);const row=first(),bar=row.querySelector('.chat-status-bar'),project=row.querySelector('.global-chat-project');
     check(bar.parentElement.matches('.chat-title-line')&&bar.nextElementSibling.matches('.chat-star-button'),'date stripe is inside the title group immediately before Star: '+mode+'/'+width);
-    check(Math.abs(titleLeft()-withoutBar-7)<1&&(!project||Math.abs(project.getBoundingClientRect().left-projectLeft)<1),'date stripe adds only its own 2px track and 5px gap, leaving project column fixed: '+mode+'/'+width);
+    check(Math.abs(titleLeft()-withoutBar-(row.classList.contains('recent-tree-row')?4:5))<1&&(!project||Math.abs(project.getBoundingClientRect().left-projectLeft)<1),'date stripe adds only its own track and gap, leaving project column fixed: '+mode+'/'+width);
     const projectHandle=qs('[data-resize="project-recent-project"]');
     check(!qs('[data-resize="project-recent-time"]'),'time width is automatic in every mode');
-    if(project)check(Math.abs(cx(projectHandle)-(project.getBoundingClientRect().right+bar.getBoundingClientRect().left)/2)<1,'project drag handle sits between project and stripe');
+    if(project)check(Math.abs(cx(projectHandle)-(project.getBoundingClientRect().right+row.querySelector('.chat-title-line').getBoundingClientRect().left)/2)<1,'project drag handle sits between project and conversation line');
     else check(getComputedStyle(projectHandle).display==='none','hidden project mode has no project drag handle');
     check(!qs('.recent-project-heading .chat-status-bar'),'project group heading never gains a chat stripe');
     state.showDateBars=false;render(true);check(!first().querySelector('.chat-status-bar')&&Math.abs(titleLeft()-withoutBar)<1,'turning stripes off returns the complete title width: '+mode+'/'+width);
@@ -1172,8 +1218,8 @@ const scenario=async()=>{
   Object.assign(state,{showRecentPinned:false,projectRecentHeight:285,recentProjectMode:'groups',recentChatSort:'custom',recentProjectOrder:['PinB','PinA'],recentPinnedProjectOrder:['PinA','PinB'],recentChatOrder:bulkRows.filter(chat=>!chat.codexPinned).map(chat=>chat.id),recentPinnedChatOrder:bulkRows.filter(chat=>chat.codexPinned).map(chat=>chat.id),showDateBars:true});
   recentCollapsedProjects.clear();recentStatusOrder.clear();recentStatusView={key:'',ids:[]};recentReadHolds.clear();
   document.defaultView.frameElement.style.width='320px';render();
-  const calendarDivider=activityPinButton().nextElementSibling,calendar=calendarDivider.nextElementSibling;
-  check(!activityPinButton().hidden&&!calendar.hidden&&calendarDivider.matches('.recent-calendar-divider')&&calendarDivider.getBoundingClientRect().width===1&&calendar.dataset.dayScope==='global'&&calendar.nextElementSibling===sButton()&&sButton().textContent==='C'&&getComputedStyle(activityPinButton().parentElement).gap==='1px','320px toolbar presents Pin, divider, Calendar, C, P and funnel compactly');
+  const calendarDivider=activityPinButton().nextElementSibling,rules=calendarDivider.nextElementSibling,calendar=rules.nextElementSibling;
+  check(!activityPinButton().hidden&&!calendar.hidden&&calendarDivider.matches('.recent-calendar-divider')&&calendarDivider.getBoundingClientRect().width===1&&rules.dataset.action==='open-recent-rules'&&calendar.dataset.dayScope==='global'&&calendar.nextElementSibling===sButton()&&sButton().textContent==='S'&&getComputedStyle(activityPinButton().parentElement).gap==='1px','320px toolbar keeps rules directly to the left of the calendar');
   await click(activityPinButton());
   const pinDays=()=>qs('.recent-pin-header [data-day-scope="pinned"]');
   const pinClose=()=>qs('.recent-pin-header .recent-pin-close');
@@ -1274,14 +1320,14 @@ const scenario=async()=>{
       dragProjectOver(target,y);finishProjectDrop(target,y);suppressChatOpen=false;
       check(blocksIn(lower)[1].firstElementChild.dataset.chat===moved.dataset.chat&&blockIds(lower)==='BlockB,BlockA','manual conversation order only changes within its current block');
     }
-    for(let step=0;step<3;step++)await click(pButton());
+    await click(pButton());
     check(state.recentProjectMode==='groups'&&groupIds().join(',')==='BlockB,BlockA','P grouped mode inherits the block order');
     await click(heading('BlockA'));const closed=heading('BlockA'),target=heading('BlockB'),y=target.getBoundingClientRect().top+1;
     dragProjectHandle(closed);dragProjectOver(target,y);finishProjectDrop(target,y);suppressChatOpen=false;
     check(groupIds().join(',')==='BlockA,BlockB'&&heading('BlockA').getAttribute('aria-expanded')==='false','collapsed group header still drags while staying collapsed');
     const savedBlockOrder=JSON.parse(localStorage.getItem(PREFERENCES_KEY));
     state.recentProjectOrder=savedBlockOrder.recentProjectOrder;state.recentPinnedProjectOrder=savedBlockOrder.recentPinnedProjectOrder;
-    await click(pButton());
+    state.recentProjectMode='blocks';render(true);
     check(blockIds(lower)==='BlockA,BlockB'&&state.recentPinnedChatOrder.join(',')===savedPins.join(',')&&JSON.stringify(chats.map(({id,projectId,codexPinned})=>[id,projectId,codexPinned]))===affiliations,'lower project order is independent of Pin order, project and Pin state');
   }
   nativeInvoke=blockDragInvoke;
@@ -1576,7 +1622,8 @@ const scenario=async()=>{
   for(const layout of ['inline','separate'])for(const mode of ['groups','blocks','flat','hidden'])for(const width of [320,650]){
     state.projectChatLayout=layout;state.recentProjectMode=mode;document.defaultView.frameElement.style.width=width+'px';cacheTier('tier-fast','tier-turn','priority');render();
     const copies=()=>all('.project-recent-list [data-chat="tier-fast"]');
-    check(copies().length===2&&copies().every(row=>row.querySelectorAll('.chat-speed-tier use').length===1&&row.querySelector('.chat-title').textContent===tierTitle)&&!qs('.project-chat-list [data-chat="tier-fast"] .chat-speed-tier')&&all('.project-chat-list [data-chat="tier-fast"]').length>1,'Fast mark appears in both dynamic copies but never in the structure: '+layout+'/'+mode+'/'+width);
+    const copiesInStructure=all('.project-chat-list [data-chat="tier-fast"]');
+    check(copies().length===2&&copiesInStructure.length>1&&[...copies(),...copiesInStructure].every(row=>row.querySelectorAll('.chat-speed-tier use').length===1&&row.querySelector('.chat-title').textContent===tierTitle),'Fast mark appears in both dynamic and structural copies: '+layout+'/'+mode+'/'+width);
     for(const row of copies()) {const title=row.querySelector('.chat-title'),mark=row.querySelector('.chat-speed-tier'),line=mark.parentElement;check(mark.getBoundingClientRect().right<=line.getBoundingClientRect().right+1&&title.scrollWidth>title.clientWidth&&getComputedStyle(title).textOverflow==='ellipsis'&&mark.getBoundingClientRect().width>0,'long title truncates text while retaining its lightning mark');}
     const stableRows=copies(),fastWidth=stableRows[0].querySelector('.chat-speed-tier').getBoundingClientRect().width;
     const updateTier=tier=>{cacheTier('tier-fast','tier-turn',tier);render(true,['.project-recent-panel']);};
@@ -1589,7 +1636,7 @@ const scenario=async()=>{
     chats[0].title=tierTitle;
   }
   const tierLuminance=hex=>{const channels=hex.trim().replace('#','').match(/../g).map(v=>parseInt(v,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722;};
-  for(const theme of ['dark','light']){state.theme=theme;render();const expected=theme==='dark'?'rgb(242, 213, 123)':'rgb(145, 98, 0)',ink=tierLuminance(theme==='dark'?'#f2d57b':'#916200'),style=getComputedStyle(document.documentElement);check(all('.chat-speed-tier').length===2&&all('.chat-speed-tier').every(mark=>getComputedStyle(mark).color===expected&&getComputedStyle(mark.querySelector('.icon')).strokeWidth==='1.6px'),'both dynamic copies use the yellow thin-line tier mark: '+theme);for(const background of ['--drawer','--selected']){const bg=tierLuminance(style.getPropertyValue(background)),contrast=(Math.max(ink,bg)+.05)/(Math.min(ink,bg)+.05);check(contrast>=3,'tier mark contrast stays readable on normal/selected background: '+theme+'/'+background+' '+contrast);}}state.theme='dark';
+  for(const theme of ['dark','light']){state.theme=theme;render();const expected=theme==='dark'?'rgb(242, 213, 123)':'rgb(145, 98, 0)',ink=tierLuminance(theme==='dark'?'#f2d57b':'#916200'),style=getComputedStyle(document.documentElement);check(all('[data-chat="tier-fast"] .chat-speed-tier').length>=4&&all('[data-chat="tier-fast"] .chat-speed-tier').every(mark=>getComputedStyle(mark).color===expected&&getComputedStyle(mark.querySelector('.icon')).strokeWidth==='1.6px'),'both dynamic copies use the yellow thin-line tier mark: '+theme);for(const background of ['--drawer','--selected']){const bg=tierLuminance(style.getPropertyValue(background)),contrast=(Math.max(ink,bg)+.05)/(Math.min(ink,bg)+.05);check(contrast>=3,'tier mark contrast stays readable on normal/selected background: '+theme+'/'+background+' '+contrast);}}state.theme='dark';
   document.defaultView.frameElement.style.width='420px';
   tierGeometryStyle.remove();
   const priorTitleInvoke=nativeInvoke,priorTierReady=recentTiersReady,priorTitleTimeout=setTimeout,priorTitleClear=clearTimeout;
@@ -1623,14 +1670,32 @@ const scenario=async()=>{
   totalsReads[0].resolve({threadId:tipId,turnCount:18,totalTokens:1240000,outputTokens:48000,cacheHitRate:.963,apiUsd:1.28});
   await waitTip();
   const expectedTitle=('[fast] '+tierTitle).slice(0,56)+'…\n18轮 · 总1.24M / 出48K · 缓存96.3% · API≈$1.28';
-  const isDynamicTitle=node=>Boolean(node.closest('.project-recent-list'));
   for(const layout of ['inline','separate']){
     state.projectChatLayout=layout;render();
     check(titleNodes(tipId).length>=3&&titleNodes(tipId).every(node=>node.title===expectedTitle&&node.textContent===tierTitle),'all copies show only title and usage regardless of where the model appears: '+layout);
-    check(titleNodes(tipId).every(node=>node.parentElement.querySelector('.chat-turn-model')?.textContent===(isDynamicTitle(node)?'5.4 · h':undefined)),'dynamic copies alone show the model and lowercase abbreviation: '+layout);
+    check(titleNodes(tipId).every(node=>{
+      const model=node.parentElement.querySelector('.chat-turn-model');
+      if(!node.closest('.project-recent-list'))return !model;
+      const style=getComputedStyle(model),status=getComputedStyle(node.parentElement.querySelector('.chat-work-cell'));
+      return model.textContent==='5.4·h'&&style.fontSize===status.fontSize&&style.fontWeight==='400'&&style.textAlign==='right';
+    }),'only dynamic copies show the compact model in the status size and regular weight: '+layout);
   }
-  state.showChatModels=false;render();
+  const displayOption=async key=>{
+    await click(qs('[data-action="open-chat-display"]'));
+    const item=qs('#context-menu [data-key="'+key+'"]');
+    check(item?.getAttribute('role')==='menuitemcheckbox'&&item.getAttribute('aria-checked')===String(state[key]),'display menu reports the saved switch: '+key);
+    await click(item);
+  };
+  await displayOption('showChatModels');
   check(titleNodes(tipId).every(node=>!node.parentElement.querySelector('.chat-turn-model')&&node.title===expectedTitle),'disabling the suffix leaves the same two-line tip in every view');
+  for(const [key,selector] of [['showChatStars','.chat-star-button'],['showDateBars','.chat-status-bar']]){
+    const original=state[key];
+    if(!original)await displayOption(key);
+    check(titleNodes(tipId).every(node=>!!node.parentElement.querySelector(selector)),'enabling '+key+' applies to all conversation copies');
+    await displayOption(key);
+    check(titleNodes(tipId).every(node=>!node.parentElement.querySelector(selector)),'disabling '+key+' removes it across all copies');
+    if(original)await displayOption(key);
+  }
   const tipChat=chats.find(chat=>chat.id===tipId),originalTipTitle=tipChat.title;
   tipChat.title='很长的对话标题'.repeat(20)+'😀';
   updateChatTitleTips(tipChat);
@@ -1823,7 +1888,7 @@ const scenario=async()=>{
   const modelLabel=()=>qs('.project-recent-list [data-chat="startup-active"] .chat-turn-model')?.textContent;
   tierReply([['startup-active','startup-active-turn','priority',{model:'GPT-6.2-sol',effort:'xhigh'}]]);await new Promise(resolve=>document.defaultView.setTimeout(resolve,0));const tierMs=performance.now()-start;
   check(qs('.project-recent-list .chat-speed-tier')&&!qs('.project-chat-list .chat-speed-tier'),'only the dynamic copy gains the lightning');
-  check(modelLabel()==='6.2-sol · xh','visible chat receives the model and abbreviated effort without hovering');
+  check(modelLabel()==='6.2-S·x','visible chat receives the model and abbreviated effort without hovering');
   const startupFrame=document.defaultView.frameElement,startupWidth=startupFrame.style.width;
   startupFrame.style.width='320px';
   const label=qs('.project-recent-list [data-chat="startup-active"] .chat-turn-model');
@@ -1845,16 +1910,16 @@ const scenario=async()=>{
   await changeTurn('current-turn');
   check(tierName()==='Fast'&&tierRequests.length===3,'a newer turn keeps the badge while waiting for the already pending lookup');
   tierReply([['startup-active','delayed-turn','default',{model:'gpt-obsolete',effort:'low'}]]);await new Promise(resolve=>document.defaultView.setTimeout(resolve,0));
-  check(tierName()==='Fast'&&modelLabel()==='6.2-sol · xh'&&tierRequests.length===4&&tierRequests[3].join()==='startup-active','a stale reply changes neither the model nor the badge and automatically requests the current turn');
+  check(tierName()==='Fast'&&modelLabel()==='6.2-S·x'&&tierRequests.length===4&&tierRequests[3].join()==='startup-active','a stale reply changes neither the model nor the badge and automatically requests the current turn');
   tierReply([['startup-active','current-turn','ultrafast',{model:'gpt-6.2-astra',effort:'high'}]]);await new Promise(resolve=>document.defaultView.setTimeout(resolve,0));
   check(tierMark()?.querySelector('use')?.getAttribute('href')==='#i-lightning-double'&&tierRequests.length===4,'the current turn renders the correct lightning once');
   activityRows[0]={...activityRows[0],generation:{turnId:'current-turn',at:startupNow+53,config:{model:'gpt-6.2-astra',effort:'high'}}};
   queueSourceRefresh({threads:['startup-active']});await flushSourceRefresh();
-  check(modelLabel()==='6.2-astra · h'&&modelReads.filter(turn=>turn==='current-turn').length===1,'configuration recorded at +53ms updates from activity without another model read');
+  check(modelLabel()==='6.2-A·h'&&modelReads.filter(turn=>turn==='current-turn').length===1,'configuration recorded at +53ms updates from activity without another model read');
   activityRows[0]={...activityRows[0],serviceTier:'priority',model:'unsent'};
   queueSourceRefresh({threads:['startup-active']});
   await flushSourceRefresh();
-  check(tierMark()?.getAttribute('aria-label')==='Ultrafast'&&modelLabel()==='6.2-astra · h'&&tierRequests.length===4,'changing settings without sending keeps the confirmed model, effort and lightning');
+  check(tierMark()?.getAttribute('aria-label')==='Ultrafast'&&modelLabel()==='6.2-A·h'&&tierRequests.length===4,'changing settings without sending keeps the confirmed model, effort and lightning');
   await changeTurn('next-fast-turn');
   check(tierName()==='Ultrafast'&&tierRequests.length===5,'the new turn keeps Ultrafast until there is a confirmed tier');
   tierReply([['startup-active','next-fast-turn',null]]);
@@ -1863,14 +1928,14 @@ const scenario=async()=>{
   activityRows[0]={...activityRows[0],metricsRevision:'output-in-between'};
   queueSourceRefresh({threads:['startup-active']});
   await flushSourceRefresh();
-  check(tierRequests.length===6&&modelLabel()==='6.2-astra · h'&&modelReads.filter(turn=>turn==='next-fast-turn').length===1,'ordinary output leaves the last model untouched and does not repeat an unresolved model read');
+  check(tierRequests.length===6&&modelLabel()==='6.2-A·h'&&modelReads.filter(turn=>turn==='next-fast-turn').length===1,'ordinary output leaves the last model untouched and does not repeat an unresolved model read');
   activityRows[0]={...activityRows[0],generation:{turnId:'next-fast-turn',at:startupNow+52000,config:{model:'gpt-6.1-sol',effort:'xhigh'}}};
   queueSourceRefresh({threads:['startup-active']});await flushSourceRefresh();
-  check(modelLabel()==='6.1-sol · xh'&&modelReads.filter(turn=>turn==='next-fast-turn').length===1,'configuration recorded at +52s updates while the tier lookup is still pending');
+  check(modelLabel()==='6.1-S·x'&&modelReads.filter(turn=>turn==='next-fast-turn').length===1,'configuration recorded at +52s updates while the tier lookup is still pending');
   tierReply([['startup-active','next-fast-turn','priority',{model:'gpt-6.1-sol'}]]);
   await new Promise(resolve=>document.defaultView.setTimeout(resolve,0));
   check(tierMark()?.getAttribute('aria-label')==='Fast','the newly sent turn displays its own tier');
-  check(modelLabel()==='6.1-sol · xh','lightning changes never replace the confirmed model or effort');
+  check(modelLabel()==='6.1-S·x','lightning changes never replace the confirmed model or effort');
   for(const unavailable of ['empty','error']){
     const previous=tierRequests.length;
     await changeTurn(unavailable+'-turn');
@@ -2003,7 +2068,7 @@ const scenario=async()=>{
   for(const pinned of [false,true])for(const mode of ['groups','blocks','flat','hidden']){
     speedA.codexPinned=pinned;state.recentProjectMode=mode;render();
     const titleLine=line(speedA.id),label=titleLine.querySelector('.chat-title'),suffix=label.nextElementSibling,flash=suffix?.nextElementSibling;
-    check(suffix?.textContent==='|2'&&flash?.matches('.chat-speed-tier')&&label.title.split('\n')[0]===chatTitleTip(speedA)&&!qs('.project-chat-list .chat-agent-count'),'only the dynamic title has |2 between its title and lightning: '+pinned+'/'+mode);
+    check(suffix?.textContent==='|2'&&flash?.matches('.chat-speed-tier')&&label.title.split('\n')[0]===chatTitleTip(speedA)&&all('.project-chat-list [data-chat="'+speedA.id+'"]').every(row=>row.querySelector('.chat-agent-count')?.textContent==='|2'),'dynamic and structural titles share the agent count: '+pinned+'/'+mode);
     check(label.scrollWidth>label.clientWidth&&flash.getBoundingClientRect().right<=titleLine.getBoundingClientRect().right+1&&parseFloat(getComputedStyle(suffix).fontSize)<parseFloat(getComputedStyle(label).fontSize),'long titles leave room for both the smaller suffix and lightning at 320px');
   }
   speedA.working=false;speedB.working=false;
@@ -2139,8 +2204,8 @@ const scenario=async()=>{
     await pick(a);
     await setParent(recent,c,b);await setParent(recent,d,c);
     check(mutations===3&&opens===0&&state.selectedChatId===a&&Object.entries(committed).length===3,'real right-click/picker events update shared relations only');
-    check(depth(structure,b)==='1'&&depth(structure,c)===undefined,'Chats initially reveals only the selected parent and its direct children');
-    await click(button(structure,b));await click(button(structure,c));
+    check(depth(structure,b)===undefined,'selecting a parent does not automatically reveal its children');
+    await click(button(structure,a));await click(button(structure,b));await click(button(structure,c));
     const recentDepths=[a,b,c,d].map(id=>depth(recent,id)).join(','),structureDepths=[a,b,c,d].map(id=>depth(structure,id)).join(',');
     check(recentDepths==='0,1,2,3'&&structureDepths==='0,1,2,3','four levels agree in dynamic and Chats');
     const parentChat=chats.find(chat=>chat.id===a), leafChat=chats.find(chat=>chat.id===d), parentRow=row(recent,a);
@@ -2163,7 +2228,9 @@ const scenario=async()=>{
     const originalTimeWidth=state.projectRecentTimeWidth,originalProjectWidth=state.projectRecentProjectWidth,originalFont=state.fontRow;
     state.projectRecentTimeWidth=47;state.projectRecentProjectWidth=82;
     const elapsed=executionClockNow-64_000, ordinaryWork=treeChat('ordinary-work','普通对话','',{working:true,executionStartedAt:elapsed});
-    chats.push(ordinaryWork);
+    const siblingLeaf=treeChat('same-depth-leaf','同层叶子','');
+    chats.push(ordinaryWork,siblingLeaf);
+    state.chatParents.set(siblingLeaf.id,a);
     Object.assign(chats.find(chat=>chat.id===d),{turnId:'branch-turn',executionStartedAt:elapsed,waitingForInput:false});recentTierCache.set(d,{turn:'branch-turn',tier:'priority'});
     for (const allChats of [false,true]) for (const pinned of [false,true]) for (const mode of ['flat','blocks','groups','hidden']) for (const font of [12,16]) for(const bars of [false,true]) {
       state.allChatsOpen=allChats;
@@ -2176,26 +2243,32 @@ const scenario=async()=>{
       const parent=row(area,a), middle=row(area,b), leaf=row(area,d), gx=(row,key)=>row.querySelector(key).getBoundingClientRect().left;
       const plain=row(area,ordinaryWork.id);
       plain.style.contentVisibility=leaf.style.contentVisibility='visible';
-      const inlineWork=mode==='hidden',work=leaf.querySelector(inlineWork?'.recent-branch-work':'.recent-work-lead'), star=leaf.querySelector('.chat-star-button');
-      check(gx(parent,'.recent-tree-slot')===gx(middle,'.recent-tree-slot')&&!!middle.querySelector('.recent-tree-slot button')&&!leaf.querySelector('.recent-tree-slot button'),'arrow slots align for roots, intermediate branches and leaves '+pinned+'/'+mode);
+      const aligned=mode==='groups'||mode==='hidden',work=leaf.querySelector('.recent-work-lead'), star=leaf.querySelector('.chat-star-button');
+      const arrowDelta=gx(middle,'.recent-tree-slot')-gx(parent,'.recent-tree-slot');
+      check(arrowDelta===(aligned?12:0)&&!!middle.querySelector('.recent-tree-slot button')&&!leaf.querySelector('.recent-tree-slot button'),'arrow slots follow the whole conversation line only in visible P modes '+pinned+'/'+mode);
       if(!allChats&&!pinned&&mode==='groups'&&!bars){
         const slot=parent.querySelector('.recent-tree-slot'),arrow=slot.querySelector('.icon');
-        check(slot.getBoundingClientRect().width===Math.max(14,font+2)&&arrow.getBoundingClientRect().width===font&&fixedArrow(slot.querySelector('button')),'conversation arrow keeps its size and column width with a non-scaling 1.7px stroke: '+font);
+        check(slot.getBoundingClientRect().width===font&&arrow.getBoundingClientRect().width===font&&fixedArrow(slot.querySelector('button'))&&fixedArrow(middle.querySelector('.chat-branch-disclosure')),'root and child use the same arrow and size: '+font);
       }
-      check(!leaf.querySelector('.global-chat-project')?.textContent&&(inlineWork?!middle.querySelector('.recent-work-lead').textContent:gx(parent,'.recent-work-lead')===gx(leaf,'.recent-work-lead')),'mounted rows keep the project column empty and align visible time cells '+pinned+'/'+mode);
-      if(!inlineWork)check([middle,leaf].every(item=>Math.abs(item.querySelector('.recent-work-lead').getBoundingClientRect().left-parent.querySelector('.recent-work-lead').getBoundingClientRect().left)<1)&&!leaf.querySelector('.recent-branch-work'),'dates, status and duration align with the parent first column '+allChats+'/'+pinned+'/'+mode);
+      check(!leaf.querySelector('.global-chat-project')?.textContent&&(aligned?work.previousElementSibling?.matches('.recent-tree-slot'):!work.previousElementSibling),'mounted rows omit project text and place status directly after the arrow slot '+pinned+'/'+mode);
       const stripe=leaf.querySelector('.chat-status-bar');
-      check(bars?stripe.parentElement===star.parentElement&&stripe.nextElementSibling===star&&stripe.getBoundingClientRect().right<=star.getBoundingClientRect().left&&work.getBoundingClientRect().right<=stripe.getBoundingClientRect().left:!stripe,'child stripe travels with Star after the actual work cell and vanishes when disabled '+allChats+'/'+pinned+'/'+mode+'/'+bars);
-      if(!inlineWork)check(leaf.querySelector('.chat-title').getBoundingClientRect().left>middle.querySelector('.chat-title').getBoundingClientRect().left&&middle.querySelector('.chat-title').getBoundingClientRect().left>parent.querySelector('.chat-title').getBoundingClientRect().left,'successive tree depth indents only the title group '+allChats+'/'+pinned+'/'+mode);
-      check(leaf.querySelectorAll('.chat-work-cell').length===1&&middle.querySelectorAll('.chat-work-cell').length===1&&!!middle.querySelector('.chat-work-day')&&!!work.querySelector('.chat-work-status.timed')&&work.getBoundingClientRect().right<=star.getBoundingClientRect().left,'date or working status appears exactly once before Star '+pinned+'/'+mode);
+      check(bars?stripe.parentElement===star.parentElement&&stripe.nextElementSibling===star&&stripe.getBoundingClientRect().right<=star.getBoundingClientRect().left:!stripe,'child stripe travels directly before Star and vanishes when disabled '+allChats+'/'+pinned+'/'+mode+'/'+bars);
+      check(leaf.querySelector('.chat-title').getBoundingClientRect().left>middle.querySelector('.chat-title').getBoundingClientRect().left&&middle.querySelector('.chat-title').getBoundingClientRect().left>parent.querySelector('.chat-title').getBoundingClientRect().left,'successive tree depth indents the title '+allChats+'/'+pinned+'/'+mode);
+      if(aligned&&bars){
+        const sibling=row(area,siblingLeaf.id);
+        check(middle.querySelector('.chat-branch-disclosure')&&sibling.querySelector('.chat-branch-spacer:empty')&&
+          Math.abs(gx(middle,'.chat-status-bar')-gx(sibling,'.chat-status-bar'))<1,
+          'same-depth branch and leaf align stripes '+allChats+'/'+pinned+'/'+mode);
+      }
+      check(leaf.querySelectorAll('.chat-work-cell').length===1&&middle.querySelectorAll('.chat-work-cell').length===1&&!!middle.querySelector('.chat-work-day')&&!!work.querySelector('.chat-work-status.timed')&&work.getBoundingClientRect().right<=star.getBoundingClientRect().left,'date or working status appears exactly once before the title '+pinned+'/'+mode);
       const time=work.querySelector('.chat-work-time'), range=document.createRange();range.selectNodeContents(time);
       const statusBox=work.querySelector('.chat-work-status').getBoundingClientRect(), timeBox=time.getBoundingClientRect();
       const plainCell=plain.querySelector('.chat-work-cell'), childCell=work.querySelector('.chat-work-cell');
       const cellStyle=getComputedStyle(childCell),plainStyle=getComputedStyle(plainCell);
       const differences=['display','gridTemplateRows','font','color','padding'].filter(property=>cellStyle[property]!==plainStyle[property]);
       const sameMarkup=childCell.isEqualNode(plainCell);
-      check(sameMarkup&&!differences.length&&parseFloat(cellStyle.width)<=parseFloat(plainStyle.width)&&(!inlineWork||cellStyle.width===plainStyle.width),'mounted and ordinary working cells share markup, font and grid: '+JSON.stringify({pinned,mode,font,sameMarkup,differences,width:cellStyle.width,plainWidth:plainStyle.width,rows:[cellStyle.gridTemplateRows,plainStyle.gridTemplateRows]}));
-      check(statusBox.bottom<=timeBox.top&&Math.abs(cx(time)-cx(work.querySelector('.chat-work-status')))<1&&star.getBoundingClientRect().left>=work.getBoundingClientRect().right,'mounted status is centered over time and stays clear of Star');
+      check(sameMarkup&&!differences.length&&cellStyle.width===plainStyle.width,'mounted and ordinary working cells share markup, font and width: '+JSON.stringify({pinned,mode,font,sameMarkup,differences,width:cellStyle.width,plainWidth:plainStyle.width}));
+      check(statusBox.bottom<=timeBox.top&&Math.abs(cx(time)-cx(work.querySelector('.chat-work-status')))<1,'mounted status is centered over elapsed time');
       check([middle,leaf].every(row=>row.getBoundingClientRect().height===parent.getBoundingClientRect().height),'all mounted depths use the normal row height at '+pinned+'/'+mode+'/'+font);
       check(time.textContent.trim()&&range.getBoundingClientRect().right<=work.getBoundingClientRect().right+1,'the actual running duration fits in the mounted row '+pinned+'/'+mode+' text='+JSON.stringify(time.textContent)+' timeRight='+range.getBoundingClientRect().right+' workRight='+work.getBoundingClientRect().right+' workWidth='+work.getBoundingClientRect().width+' timeDisplay='+getComputedStyle(time).display+' lineWidth='+leaf.querySelector('.chat-title-line').getBoundingClientRect().width);
       const mark=leaf.querySelector('.chat-speed-tier'), title=leaf.querySelector('.chat-title');
@@ -2210,7 +2283,8 @@ const scenario=async()=>{
       hasWeight(row(scope,a),'.chat-title','600')&&hasWeight(row(scope,d),'.chat-title','400')&&
       hasWeight(row(scope,d),'.chat-work-time','400')),'mounted title and time stay regular in both list copies with bold enabled');
     state.allChatsOpen=false;
-    chats=chats.filter(chat=>chat!==ordinaryWork);
+    chats=chats.filter(chat=>chat!==ordinaryWork&&chat!==siblingLeaf);
+    state.chatParents.delete(siblingLeaf.id);
     chats.find(chat=>chat.id===d).waitingForInput=true;
     for (const chat of chats)chat.codexPinned=false;
     state.recentProjectMode='flat';state.showRecentPinned=false;state.showDateBars=showBars;state.fontRow=originalFont;
@@ -2242,13 +2316,13 @@ const scenario=async()=>{
       const order=level=>all(scope+' .project-chat-list > [data-chat-depth="'+level+'"]').map(item=>item.dataset.chat).join(',');
       check(order(0).startsWith(e+','+a)&&order(1).startsWith(recencySibling.id+','+b),'Chats starts each sibling list by subtree update '+layout);
       const badgeInPlace=()=>{
-        const parent=row(scope,a),star=parent.querySelector('.chat-star-button'),title=parent.querySelector('.chat-title');
-        const badge=title.nextElementSibling,gap=badge?.getBoundingClientRect().left-title.getBoundingClientRect().right;
-        return star.previousElementSibling?.matches('.chat-status-slot')&&star.previousElementSibling.firstElementChild
+        const parent=row(scope,a),title=parent.querySelector('.chat-title');
+        const badge=parent.querySelector('.chat-branch-badges'),gap=badge?.getBoundingClientRect().left-badge?.previousElementSibling.getBoundingClientRect().right;
+        return !!parent.querySelector('.chat-branch-disclosure + .recent-work-lead .chat-work-status')
           &&badge?.matches('.chat-branch-badges')&&badge.querySelector('.waiting-input .project-badge-value')?.textContent==='1'
           &&!badge.querySelector('.working .project-badge-value')&&gap>=0&&gap<=8;
       };
-      check(badgeInPlace(),'parent own status precedes Star and descendant badge sits beside title '+layout);
+      check(badgeInPlace(),'parent own status follows the arrow and descendant badge sits beside the title '+layout);
       await click(button(scope,a));
       check(button(scope,a).getAttribute('aria-expanded')==='false'&&badgeInPlace()&&order(0).startsWith(e+','+a),'closing the branch retains its badge and sort position '+layout);
       const current=chats.find(chat=>chat.id===d), newer={...current,activityAt:base+6000,timelineAt:base+6000};
@@ -2368,9 +2442,10 @@ const scenario=async()=>{
       const copies=all(scope+' [data-chat="'+d+'"]');
       const statusChat=chats.find(chat=>chat.id===c);
       statusChat.working=true;render(true);
-      const line=row(scope,c).querySelector('.chat-title-line'), status=line.querySelector('.chat-status-slot'),star=line.querySelector('.chat-star-button');
-      check(line.querySelector('.chat-branch-disclosure').nextElementSibling===status&&status.nextElementSibling===star&&Math.abs(star.getBoundingClientRect().left-status.getBoundingClientRect().right-4)<1,'structure disclosure precedes status and star with the 4px gap '+layout);
-      check(row(scope,b).querySelector('.chat-status-slot').getClientRects().length===0&&!!row(scope,b).querySelector('.chat-branch-disclosure')&&copies.every(row=>!row.querySelector('.chat-branch-disclosure')),'idle branch and active leaf have only their available controls '+layout);
+      const line=row(scope,c).querySelector('.chat-title-line'), status=line.querySelector('.recent-work-lead'),star=line.querySelector('.chat-star-button');
+      const stripe=line.querySelector('.chat-status-bar');
+      check(line.querySelector('.chat-branch-disclosure').nextElementSibling===status&&status.nextElementSibling===(stripe||star)&&(!stripe||stripe.nextElementSibling===star),'structure starts with arrow, status, optional stripe and Star '+layout);
+      check(!!row(scope,b).querySelector('.chat-work-day')&&!!row(scope,b).querySelector('.chat-branch-disclosure')&&copies.every(row=>!row.querySelector('.chat-branch-disclosure')),'idle branch shows its date and active leaf has no disclosure button '+layout);
       statusChat.working=false;
     }
     state.projectChatLayout='inline';render(true);
@@ -2425,7 +2500,7 @@ const scenario=async()=>{
       Object.assign(chats.find(chat=>chat.id===d),{title:'执行｜codex更新带来的问题',waitingForInput:false,executionStartedAt:executionClockNow-528_000});
       state.theme='dark';state.recentProjectMode='groups';state.recentProjectOrder=[other,p,stockTool.id];
       state.projectRecentTimeWidth=47;state.projectRecentHeight=380;state.projectStructureHeight=110;state.projectChatLayout='separate';
-      render(true);window.captureRecentTree(document.documentElement.outerHTML);
+      render(true);window.captureRecentTree(document.documentElement.outerHTML,'tree-layout');
     }
     document.defaultView.frameElement.style.width='420px';
     state.chatParents=new Map();state.collapsedChatBranches.clear();nativeInvoke=oldInvoke;chatTreeRevision=oldRevision;recentTierCache.delete(a);recentTierCache.delete(d);
@@ -2794,11 +2869,10 @@ const scenario=async()=>{
       state.chatProjectFilter=null;
     }
     const projectMenu=()=>{menuFor(project(p).querySelector('.project-row'));return qs('#context-menu');};
-    let pm=projectMenu();check(pm.firstElementChild.classList.contains('context-project-actions')&&pm.firstElementChild.children.length===2&&pm.textContent.includes('打开路径')&&pm.textContent.includes('项目文件夹'),'project menu starts with independent Star and Pin icons and keeps grouped folder/path actions');
+    let pm=projectMenu();check(pm.firstElementChild.dataset.menuAction==='codex-project-pin'&&pm.children[1].dataset.menuAction==='new'&&!pm.querySelector('[data-menu-action="toggle-project-star"]')&&pm.textContent.includes('打开路径')&&pm.textContent.includes('项目文件夹'),'project menu starts with Pin and New chat and keeps grouped folder/path actions');
     const wasStarred=projectStarred(byProject(p)),wasPinned=!!byProject(p).codexPinned;
-    await click(pm.querySelector('[data-menu-action="toggle-project-star"]'));check(projectStarred(byProject(p))!==wasStarred&&!!byProject(p).codexPinned===wasPinned,'project Star changes only the actual project Star');
-    pm=projectMenu();await click(pm.querySelector('[data-menu-action="codex-project-pin"]'));check(!!byProject(p).codexPinned!==wasPinned&&projectStarred(byProject(p))!==wasStarred,'project Pin uses its independent native action');
-    pm=projectMenu();await click(pm.querySelector('[data-menu-action="toggle-project-star"]'));pm=projectMenu();await click(pm.querySelector('[data-menu-action="codex-project-pin"]'));calls.length=0;
+    await click(pm.querySelector('[data-menu-action="codex-project-pin"]'));check(!!byProject(p).codexPinned!==wasPinned&&projectStarred(byProject(p))===wasStarred,'project Pin uses its independent native action');
+    pm=projectMenu();await click(pm.querySelector('[data-menu-action="codex-project-pin"]'));calls.length=0;
     state.projectChatLayout='inline';render();await click(qs('[data-action="toggle-all-chats"]'));await click(qs('[data-action="toggle-main-search"]'));
     state.mainSearchScope='chat';const query=qs('[data-input="main-query"]');query.value='Outside recent window';fire(query,'input');
     check(!!qs('.search-result[data-id="all-only"]'),'unified search remains usable from all chats');
@@ -2864,7 +2938,15 @@ const scenario=async()=>{
     check(normalCount()===2&&idsNow().sort().join(',')==='all-child,all-current,all-parent'&&upper().querySelector('[data-chat="all-pin"]'),'the lower date-qualified tree and upper all-date Pin coexist');
     await click(qs('.recent-regular-list [data-recent-project="'+p+'"]'));check(recentCollapsedProjects.has(p),'normal view fixture stores a manual folded group');
     await click(qs('[data-action="toggle-all-chats"]'));
-    check(state.chatDays===3&&!qs('[data-day-scope="global"], [data-day-scope="project"], [data-action="open-recent-rules"], [data-action="toggle-project-recent-link"], [data-action="toggle-chats-archive"], [data-action="new-chat"]:not(.recent-project-new)')&&qs('.recent-project-new'),'all chats keeps original days, no lower date controls, and only project-specific creation');
+    const allCalendar=qs('[data-day-scope="global"]');
+    check(state.chatDays===3&&allCalendar.textContent.trim()==='0'&&allCalendar.previousElementSibling.matches('[data-action="open-recent-rules"]:disabled')&&qs('.recent-project-new'),'all chats shares the toolbar with disabled rules and an independent 0-day calendar');
+    await click(allCalendar);
+    let allDaysInput=qs('.recent-days-editor input[name="prompt-value"]');
+    allDaysInput.value='1';fire(allDaysInput,'input');await click(qs('.recent-days-editor [value="submit"]'));
+    check(state.chatDays===3&&state.allChatsDates.chatDays===1&&!projectRecentBaseChats().some(chat=>chat.id==='all-pin'),'a saved all-chats range filters that view without updating the dynamic range');
+    await click(qs('[data-day-scope="global"]'));
+    allDaysInput=qs('.recent-days-editor input[name="prompt-value"]');
+    allDaysInput.value='0';fire(allDaysInput,'input');await click(qs('.recent-days-editor [value="submit"]'));
     await click(qs('.recent-regular-list [data-recent-project="'+p+'"]'));
     const expected=['all-current','all-excluded','all-keyword','all-parent','all-child','all-pin','all-current-excluded'].sort();
     for(const mode of ['groups','blocks','flat','hidden'])for(const sort of ['status-asc','custom']){
@@ -2902,11 +2984,11 @@ const scenario=async()=>{
     const controls=()=>JSON.stringify(recentControls(state)),normal=controls(),flags=JSON.stringify(chats.map(chat=>[chat.id,chat.starred,chat.codexPinned]));
     const button=name=>qs('.project-recent-panel [data-action="'+name+'"]'),pick=id=>qs('[data-picker="recent-project"] [data-action="pick-project"][data-value="'+id+'"]');
     await click(qs('[data-action="toggle-all-chats"]'));
-    check(state.recentChatSort==='status-asc'&&state.recentProjectMode==='flat'&&state.recentStatus==='all'&&!state.recentStarOnly&&!state.showRecentPinned&&!state.recentExcludedProjectIds.length&&button('toggle-recent-chat-sort').classList.contains('active'),'first all-chats visit has its own status-sort/project-column defaults instead of inheriting dynamic buttons');
+    check(state.recentChatSort==='status-asc'&&state.recentProjectMode==='hidden'&&state.recentStatus==='all'&&!state.recentStarOnly&&!state.showRecentPinned&&!state.recentExcludedProjectIds.length&&button('toggle-recent-chat-sort').classList.contains('active'),'first all-chats visit defaults to flat without project columns and keeps independent controls');
     await click(button('toggle-recent-chat-sort'));await click(button('toggle-recent-project-column'));await click(button('toggle-recent-pinned'));await click(button('toggle-recent-star'));await click(qs('[data-status="read"]'));
     await click(qs('[data-picker="recent-project"] > button'));await click(pick(p));
     const allControls=controls(),stored=JSON.parse(localStorage.getItem(PREFERENCES_KEY));
-    check(state.recentChatSort==='custom'&&state.recentProjectMode==='hidden'&&state.recentStatus==='read'&&state.recentStarOnly&&state.showRecentPinned&&state.recentExcludedProjectIds.join(',')===p,'production toolbar buttons update only the all-chats choices');
+    check(state.recentChatSort==='custom'&&state.recentProjectMode==='groups'&&state.recentStatus==='read'&&state.recentStarOnly&&state.showRecentPinned&&state.recentExcludedProjectIds.join(',')===p,'production toolbar buttons update only the all-chats choices');
     check(JSON.stringify(recentControls(stored))===normal&&JSON.stringify(stored.allChatsControls)===allControls,'saving or shutting down in all chats writes both independent records without overwriting the dynamic view');
     const exported=configurationDocument();validateConfiguration({version:1,data:documentToStorage(exported)});
     check(JSON.stringify(recentControls(exported.layout))===normal&&JSON.stringify(exported.layout.allChatsControls)===allControls,'configuration export/import preserves both control records while all chats is active');
@@ -2957,6 +3039,7 @@ const scenario=async()=>{
     menuFor(heading(p));
     const hideProject=qs('#context-menu > [data-menu-action="recent-project-hide"]');
     check(hideProject?.textContent==='隐藏项目'&&hideProject.dataset.projectid===p&&hideProject.nextElementSibling.dataset.menuAction==='recent-project-days','group menu puts Hide project before Project days');
+    check(hideProject.nextElementSibling.nextElementSibling?.dataset.menuAction==='directory'&&hideProject.nextElementSibling.nextElementSibling.dataset.id===p&&hideProject.nextElementSibling.nextElementSibling.querySelector('use')?.getAttribute('href')==='#i-folder-open','group menu opens the matching project path with a folder icon');
     check(hideProject.firstChild.matches('svg')&&hideProject.firstChild.innerHTML===qs('.recent-filter-icon').innerHTML,'Hide project starts with the same funnel as the activity toolbar');
     check(hideProject.firstChild.getBoundingClientRect().width===hideProject.nextElementSibling.querySelector('svg').getBoundingClientRect().width,'the funnel and calendar occupy equal menu space');
     await click(hideProject);
@@ -3221,7 +3304,7 @@ const scenario=async()=>{
     const id='two-line-time',projectId='StatusTime';projects=[makeProject(projectId)];
     let raw={id,title:'两行状态',projectId,codexPinned:true,codexUnread:true,working:false,executionStatus:'completed',activityAt:end,lastActivityAt:end,turnId:'finished',turnStartedAt:start,turnEndedAt:end,executionMs:162_000,activitySynced:true};
     chats=[nativeChat(raw,0)];
-    Object.assign(state,{allChatsOpen:false,showRecentPinned:true,chatDays:0,pinnedChatDays:0,recentProjectDays:{},recentStatus:'all',recentStarOnly:false,recentExcludedProjectIds:[],recentKeywordRules:[],recentProjectMode:'flat',projectRecentLinked:false,projectRecentHeight:350,selectedChatId:''});
+    Object.assign(state,{allChatsOpen:false,showRecentPinned:true,chatDays:0,pinnedChatDays:0,recentProjectDays:{},recentStatus:'all',recentStarOnly:false,recentExcludedProjectIds:[],recentKeywordRules:[],recentProjectMode:'hidden',projectRecentLinked:false,projectRecentHeight:350,selectedChatId:''});
     recentCollapsedProjects.clear();recentPinnedCollapsed=false;state.chatParents.clear();state.selectedChatIds.clear();state.recentExcludedChatIds.clear();
     const opened=[];
     nativeInvoke=async(command,args)=>{if(command==='open_chat')opened.push(args.threadId);return command==='get_chat_activity'?{chats:[raw],projects:[]}:null;};
@@ -3261,16 +3344,16 @@ const scenario=async()=>{
         style.fontFamily.includes('Mono')&&Math.abs((bounds.top+bounds.bottom)-(label.top+label.bottom))<1;
     });
     check(completionFits()&&styledTimes(),'at 320px and 16px font the full semibold completion time is centered and the title is semibold');
-    for(const [day,label] of [[5,'昨天'],[6,'前天'],[7,'3天前']]){
+    for(const [day,label] of [[5,'1D'],[6,'2D'],[7,'3D']]){
       now=new Date(2026,11,day,0,0).getTime();refreshRecentWindow();
       check(tops(label)&&times(null)&&completionFits()&&styledTimes(),'the full semibold relative completion date remains centered: '+label);
     }
     const wideTime=copies()[0].getBoundingClientRect().width;
     state.projectRecentTimeWidth=32;render();
-    check(copies().every(cell=>cell.getBoundingClientRect().width===wideTime)&&completionFits(),'old saved widths no longer clamp the automatic time column');
+    check(copies().every(cell=>Math.abs(cell.getBoundingClientRect().width-wideTime)<1)&&completionFits(),'old saved widths do not change either 6ch status slot');
     state.fontRow=11.5;render();check(copies()[0].getBoundingClientRect().width<wideTime&&completionFits(),'the time column adapts to a smaller list font');
     const recentNow=now;now=new Date(2027,0,15,0,0).getTime();setLanguage('en');state.fontRow=20;render();
-    check(tops('2026-12-04')&&completionFits()&&copies()[0].getBoundingClientRect().width>wideTime,'maximum font and English year labels fit the same automatic column');
+    check(tops('42D')&&completionFits()&&copies()[0].getBoundingClientRect().width>wideTime,'the actual day difference crosses the year boundary and fits at the larger font');
     now=recentNow;setLanguage('zh');
     state.fontRow=16;
     state.projectRecentTimeWidth=0;render();

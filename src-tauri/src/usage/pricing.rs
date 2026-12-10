@@ -186,7 +186,7 @@ mod tests {
                     price(Some("flex"), 272_000, None),
                     price(Some("batch"), 272_000, None)
                 );
-                assert!(price(Some("ultrafast"), 272_000, Some(0)).is_none());
+                assert!((price(Some("ultrafast"), 272_000, Some(0)).unwrap() - 6.0 * standard).abs() < 1e-10);
             } else {
                 assert!(price(Some("flex"), 272_000, None).is_none());
                 assert!(price(Some("ultrafast"), 272_000, None).is_none());
@@ -208,9 +208,9 @@ mod tests {
     fn legacy_tier_exceptions_use_the_listed_price() {
         let fast = |model, input| estimate(Some(model), Some("priority"), input, 0, 0, None, None);
         assert_eq!(fast("gpt-5.5", 100_000), Some(1.25));
-        assert!(fast("gpt-5.5", 272_001).is_none());
-        assert!(fast("gpt-5.4", 272_001).is_none());
-        assert!(fast("gpt-5.4-nano", 1).is_none());
+        assert_eq!(fast("gpt-5.5", 272_001), Some(5.44002));
+        assert_eq!(fast("gpt-5.4", 272_001), Some(2.72001));
+        assert!((fast("gpt-5.4-nano", 1).unwrap() - 0.0000004).abs() < 1e-12);
         for tier in ["flex", "batch"] {
             assert_eq!(
                 estimate(Some("gpt-5.4"), Some(tier), 100_000, 100_000, 0, None, None),
@@ -361,6 +361,6 @@ mod official;
 
 #[cfg(test)]
 pub(crate) use history::apply_test_prices;
-pub(crate) use history::{book, start, Book, Dependencies};
+pub(crate) use history::{book, start, invalidate, Book, Dependencies};
 
 use serde::{Deserialize, Serialize};

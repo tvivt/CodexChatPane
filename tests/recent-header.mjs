@@ -16,7 +16,7 @@ const projectButtons=[control(18),calendar,control(16),control(14)];
 const star=control(20);
 const filters=[star,...status];
 const controls=[control(24),...projectButtons,...filters,control(20),control(20),control(20)];
-const menu={replaceChildren(){},append(){}};
+const menu={items:[],replaceChildren(){this.items=[];},append(item){this.items.push(item);}};
 const more={hidden:true,open:false,querySelector:()=>menu,getBoundingClientRect:()=>({width:20})};
 const project={classList:classes(),contains:button=>projectButtons.includes(button)};
 const group={childElementCount:filters.length,contains:button=>filters.includes(button),getBoundingClientRect:()=>({width:filters.reduce((sum,button)=>sum+button.getBoundingClientRect().width,10)})};
@@ -36,26 +36,35 @@ const context=vm.createContext({header,Math,parseFloat,Number,
   WINDOW_WIDTH_MIN:320,WINDOW_HEIGHT_MIN:300,recentWindowMinimum:undefined,recentStatusOptions:status,
   recentCountLayoutWidth:0,recentCountDigits:{},
   getComputedStyle:element=>element===header?{paddingLeft:'2',paddingRight:'2'}:{marginLeft:'0',marginRight:'0'},
-  document:{createElement:()=>({append(){},setAttribute(){}})},
+  document:{createElement:()=>({append(item){this.label=item.textContent;},setAttribute(){}})},
 });
 vm.runInContext(fit,context);
 const run=()=>vm.runInContext('fitRecentHeader(header)',context);
 const widths=()=>Object.fromEntries(status.map(button=>[button.dataset.status,button.style.values['--recent-count-width']]));
-const defaults={all:'3ch',error:'2ch',waiting:'2ch',unread:'2ch',working:'2ch',read:'2ch'};
+const defaults={all:'2ch',error:'2ch',waiting:'2ch',unread:'2ch',working:'2ch',read:'2ch'};
 status[0].count.textContent='99';status[5].count.textContent='99';run();
-assert.deepEqual(widths(),defaults,'all reserves three digits; every other count reserves two');
-assert.equal(minimums.at(-1),874,'window minimum includes the Star control, dividers and count slots');
+assert.deepEqual(widths(),defaults,'all counts reserve two digits');
+assert.equal(minimums.at(-1),843,'window minimum excludes the overflowable calendar');
 status[1].count.textContent='100';run();
 assert.deepEqual(widths(),{...defaults,error:'3ch'});
-assert.equal(minimums.at(-1),880,'only the changed counter increases the required width');
+assert.equal(minimums.at(-1),849,'only the changed counter increases the required width');
 status[1].count.textContent='99';run();
 assert.equal(widths().error,'2ch','returning below 100 releases the extra digit without resizing');
 status[0].count.textContent='100';run();
 assert.equal(widths().all,'3ch');assert.equal(widths().read,'2ch');
 status[0].count.textContent='1000';run();assert.equal(widths().all,'4ch');
 status[0].count.textContent='99';status[5].count.textContent='100';run();
-assert.equal(widths().all,'3ch');assert.equal(widths().read,'3ch');
+assert.equal(widths().all,'2ch');assert.equal(widths().read,'3ch');
 assert.ok(controls.some(button=>button.hidden),'narrow headers overflow optional actions');
 assert.ok(filters.every(button=>!button.hidden),'Star and status controls remain visible');
-assert.ok(!calendar.hidden,'global calendar stays visible during overflow');
+assert.ok(calendar.hidden,'global calendar moves into overflow');
+controls.forEach((button,index)=>{button.title=`control-${index}`;});
+const optional=controls.filter(button=>!filters.includes(button));
+context.window.innerWidth=320;header.clientWidth=320;run();
+const hiddenAt320=optional.filter(button=>button.hidden);
+assert.ok(hiddenAt320.length>0&&hiddenAt320.length<optional.length,'320px overflows only the controls that do not fit');
+assert.deepEqual(menu.items.map(item=>item.label),optional.slice(-hiddenAt320.length).reverse().map(button=>button.title),'partial overflow collects trailing controls in reverse order');
+context.window.innerWidth=250;header.clientWidth=250;run();
+assert.ok(optional.every(button=>button.hidden),'ultra-narrow width moves every optional control into overflow');
+assert.deepEqual(menu.items.map(item=>item.label),optional.reverse().map(button=>button.title),'menu follows the order in which controls are collected');
 console.log('Recent header: independent 99/100 widths, shrink-back, minimum width and narrow overflow passed');

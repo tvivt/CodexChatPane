@@ -1,13 +1,13 @@
 use crate::{is_thread_id, source};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-pub(crate) const FILE: &str = "chat-tree.sqlite";
+pub(crate) const FILE: &str = "pane.sqlite";
 type Parents = BTreeMap<String, String>;
 
 #[derive(Debug, Serialize)]
@@ -37,12 +37,8 @@ pub(crate) struct View {
     parents: Parents,
 }
 
-fn path(home: &Path) -> PathBuf {
-    home.join(".codex-chat-pane").join(FILE)
-}
-
 fn read(connection: &Connection) -> rusqlite::Result<View> {
-    let revision = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let revision = connection.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key='chat_tree_revision'",[],|row|row.get(0))?;
     if revision == 0 {
         return Ok(View::default());
     }
@@ -55,22 +51,18 @@ fn read(connection: &Connection) -> rusqlite::Result<View> {
 }
 
 pub(crate) fn view(home: &Path) -> Result<View, Error> {
-    let path = path(home);
-    if !path.is_file() {
-        return Ok(View::default());
-    }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut db = crate::storage::db::open(home).map_err(|e|Error::new("storage_unavailable",e))?;
     let tx = db.transaction()?;
     let result = read(&tx)?;
     tx.commit()?;
     Ok(result)
 }
 
-fn write(home: &Path, edit: impl FnOnce(&View) -> Result<Parents, Error>) -> Result<View, Error> {
-    let path = path(home);
-    std::fs::create_dir_all(path.parent().unwrap())
-        .map_err(|error| Error::new("storage_unavailable", error.to_string()))?;
-    let mut db = Connection::open(path)?;
+fn write(
+    home: &Path,
+    edit: impl FnOnce(&View) -> Result<Parents, Error>,
+) -> Result<View, Error> {
+    let mut db = crate::storage::db::open(home).map_err(|e|Error::new("storage_unavailable",e))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "CREATE TABLE IF NOT EXISTS chat_parents(child TEXT PRIMARY KEY, parent TEXT NOT NULL)",
@@ -92,7 +84,7 @@ fn write(home: &Path, edit: impl FnOnce(&View) -> Result<Parents, Error>) -> Res
             }
         }
         result.revision += 1;
-        tx.pragma_update(None, "user_version", result.revision)?;
+        tx.execute("UPDATE meta SET value=?1 WHERE key='chat_tree_revision'",[result.revision.to_string()])?;
     }
     tx.commit()?;
     Ok(result)
@@ -140,10 +132,7 @@ pub(crate) fn change(
     let mut changed = Vec::new();
     let view = write(home, |view| {
         if matches!(operation, Operation::Dissolve { revision, .. } if revision != view.revision) {
-            return Err(Error::new(
-                "tree_changed",
-                "The chat tree changed. Reopen the menu.",
-            ));
+            return Err(Error::new("tree_changed", "The chat tree changed. Reopen the menu."));
         }
         let parents = &view.parents;
         let mut edits = Parents::new();
@@ -344,95 +333,34 @@ mod tests {
         let source = Connection::open(home.join("state_5.sqlite")).unwrap();
         source.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY,title TEXT,name TEXT,created_at INTEGER,updated_at INTEGER,archived INTEGER,rollout_path TEXT,source TEXT,thread_source TEXT,cwd TEXT,project_id TEXT)").unwrap();
         for (id, project, archived) in [
-            ("top", "project", 0),
-            ("root", "project", 0),
-            ("branch", "project", 0),
-            ("leaf", "project", 1),
-            ("loose", "project", 0),
-            ("external", "other", 0),
+            ("top", "project", 0), ("root", "project", 0), ("branch", "project", 0),
+            ("leaf", "project", 1), ("loose", "project", 0), ("external", "other", 0),
         ] {
-            source
-                .execute(
-                    "INSERT INTO threads VALUES (?1,?1,NULL,1,1,?2,'','vscode','user','',?3)",
-                    params![id, archived, project],
-                )
-                .unwrap();
+            source.execute("INSERT INTO threads VALUES (?1,?1,NULL,1,1,?2,'','vscode','user','',?3)",
+                params![id, archived, project]).unwrap();
         }
         drop(source);
-        std::fs::write(
-            home.join(".codex-global-state.json"),
-            r#"{"local-projects":{"project":{"name":"Project"},"other":{"name":"Other"}}}"#,
-        )
-        .unwrap();
+        std::fs::write(home.join(".codex-global-state.json"), r#"{"local-projects":{"project":{"name":"Project"},"other":{"name":"Other"}}}"#).unwrap();
         let ids = |values: &[&str]| values.iter().map(|id| id.to_string()).collect();
-        let apply = |values: &[&str], operation| {
-            change(home, ids(values), operation).map(|(view, _, _)| view)
-        };
+        let apply = |values: &[&str], operation| change(home, ids(values), operation).map(|(view, _, _)| view);
         for (child, parent) in [("leaf", "branch"), ("branch", "root"), ("root", "top")] {
             apply(&[child], Operation::Attach(parent, false)).unwrap();
         }
 
-        assert_eq!(
-            apply(&["branch", "loose"], Operation::Attach("root", true))
-                .err()
-                .unwrap()
-                .code,
-            "target_current_parent"
-        );
-        assert_eq!(
-            apply(&["root"], Operation::Attach("branch", true))
-                .err()
-                .unwrap()
-                .code,
-            "cycle"
-        );
-        assert_eq!(
-            apply(&["root"], Operation::Attach("external", true))
-                .err()
-                .unwrap()
-                .code,
-            "different_project"
-        );
+        assert_eq!(apply(&["branch", "loose"], Operation::Attach("root", true)).err().unwrap().code, "target_current_parent");
+        assert_eq!(apply(&["root"], Operation::Attach("branch", true)).err().unwrap().code, "cycle");
+        assert_eq!(apply(&["root"], Operation::Attach("external", true)).err().unwrap().code, "different_project");
         let moved = apply(&["branch", "leaf", "loose"], Operation::Attach("top", true)).unwrap();
         assert_eq!(moved.parents["branch"], "top");
         assert_eq!(moved.parents["loose"], "top");
         assert_eq!(moved.parents["leaf"], "branch");
-        assert_eq!(
-            apply(
-                &["top"],
-                Operation::Dissolve {
-                    all: true,
-                    revision: moved.revision - 1
-                }
-            )
-            .err()
-            .unwrap()
-            .code,
-            "tree_changed"
-        );
+        assert_eq!(apply(&["top"], Operation::Dissolve { all: true, revision: moved.revision-1 }).err().unwrap().code, "tree_changed");
         assert_eq!(view(home).unwrap().parents, moved.parents);
-        let direct = apply(
-            &["top", "branch"],
-            Operation::Dissolve {
-                all: false,
-                revision: moved.revision,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            direct.parents,
-            Parents::from([("leaf".into(), "branch".into())])
-        );
+        let direct = apply(&["top", "branch"], Operation::Dissolve { all: false, revision: moved.revision }).unwrap();
+        assert_eq!(direct.parents, Parents::from([("leaf".into(), "branch".into())]));
         apply(&["root"], Operation::Attach("top", false)).unwrap();
         let anchored = apply(&["branch"], Operation::Attach("root", false)).unwrap();
-        let all = apply(
-            &["root"],
-            Operation::Dissolve {
-                all: true,
-                revision: anchored.revision,
-            },
-        )
-        .unwrap();
+        let all = apply(&["root"], Operation::Dissolve { all: true, revision: anchored.revision }).unwrap();
         assert_eq!(all.parents, Parents::from([("root".into(), "top".into())]));
         assert_eq!(view(home).unwrap().parents, all.parents);
     }

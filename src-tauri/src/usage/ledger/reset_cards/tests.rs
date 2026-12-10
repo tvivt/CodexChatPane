@@ -106,31 +106,25 @@ fn server_used_closes_the_period_and_first_use_starts_the_next_preserving_dismis
 
 #[test]
 fn notice_keeps_its_seen_state_when_card_time_replaces_an_estimate() {
-    let dir = fixture();
-    let home = dir.path();
-    rusqlite::Connection::open(home.join("state_5.sqlite"))
-        .unwrap()
-        .execute_batch("CREATE TABLE threads(created_at INTEGER)")
-        .unwrap();
-    let values = samples(false);
-    ledger::start_notice_tracking(home, "account").unwrap();
-    insert_samples(home, &values);
-    let event = ledger::notices(home).unwrap().cycles.pop().unwrap();
-    let id = event.notice_id.unwrap();
-    assert_eq!(event.reset_type.as_deref(), Some("early"));
-    assert!(event.reset_time_estimated && !event.acknowledged);
-    ledger::mark_notices_seen(home, "account", std::slice::from_ref(&id)).unwrap();
-    refresh_with(home, &values[3].value, values[3].at, |_, _| {
-        Ok(page("used", None))
-    })
-    .unwrap();
-    let history = ledger::notices(home).unwrap();
-    assert_eq!(history.cycles.len(), 1);
-    let card = &history.cycles[0];
-    assert_eq!(card.notice_id.as_ref(), Some(&id));
-    assert_eq!(card.reset_type.as_deref(), Some("card"));
-    assert_eq!(card.ended_at, Some(at("2026-10-29T15:35:13.355956Z")));
-    assert!(!card.reset_time_estimated && card.acknowledged);
+    let dir=fixture();
+    let home=dir.path();
+    rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap().execute_batch("CREATE TABLE threads(created_at INTEGER)").unwrap();
+    let values=samples(false);
+    ledger::start_notice_tracking(home,"account").unwrap();
+    insert_samples(home,&values);
+    let event=ledger::notices(home).unwrap().cycles.pop().unwrap();
+    let id=event.notice_id.unwrap();
+    assert_eq!(event.reset_type.as_deref(),Some("early"));
+    assert!(event.reset_time_estimated&&!event.acknowledged);
+    ledger::mark_notices_seen(home,"account",std::slice::from_ref(&id)).unwrap();
+    refresh_with(home,&values[3].value,values[3].at,|_,_|Ok(page("used",None))).unwrap();
+    let history=ledger::notices(home).unwrap();
+    assert_eq!(history.cycles.len(),1);
+    let card=&history.cycles[0];
+    assert_eq!(card.notice_id.as_ref(),Some(&id));
+    assert_eq!(card.reset_type.as_deref(),Some("card"));
+    assert_eq!(card.ended_at,Some(at("2026-10-29T15:35:13.355956Z")));
+    assert!(!card.reset_time_estimated&&card.acknowledged);
 }
 
 #[test]
@@ -191,13 +185,7 @@ fn live_precise_card_periods() {
     let dir = tempfile::tempdir().unwrap();
     let db = database(dir.path()).unwrap();
     let live = recognizer::resolve(&db, &account, "real-live", &samples, None, &cards).unwrap();
-    super::super::logs::merge(
-        &source,
-        samples.last().map(|s| s.until),
-        &mut samples,
-        false,
-    )
-    .unwrap();
+    super::super::logs::merge(&source, samples.last().map(|s| s.until), &mut samples, false).unwrap();
     for pass in 1..=2 {
         let history =
             recognizer::resolve(&db, &account, "real-history", &samples, Some(&live), &cards)

@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -9,7 +9,9 @@ use std::{
 struct Account {
     id: String,
     auth: Option<(u64, std::time::SystemTime)>,
+    generation:u64,
 }
+static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 
 fn auth_stamp(home: &Path) -> Result<Option<(u64, std::time::SystemTime)>, String> {
     match std::fs::metadata(home.join("auth.json")) {
@@ -49,74 +51,50 @@ pub(crate) fn share(key: String, work: impl FnOnce() -> Result<(), String>) -> R
 pub fn confirm(home: &Path, account: Option<&str>) -> Result<(), String> {
     let mut accounts = accounts().lock().map_err(|_| "账号状态锁已损坏")?;
     if let Some(account) = account.filter(|s| !s.is_empty()) {
+        let auth=auth_stamp(home)?;
+        if accounts.get(home).is_some_and(|old|old.id==account&&old.auth==auth){return Ok(());}
         accounts.insert(
             home.to_path_buf(),
             Account {
                 id: account.into(),
-                auth: auth_stamp(home)?,
+                auth,
+                generation:NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed),
             },
         );
     } else {
         accounts.remove(home);
     }
+    super::live_memory::clear(home);
     Ok(())
 }
 
-#[cfg(windows)]
-fn machine() -> Result<String, String> {
-    use std::ffi::c_void;
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegGetValueW(
-            key: *mut c_void,
-            subkey: *const u16,
-            value: *const u16,
-            flags: u32,
-            kind: *mut u32,
-            data: *mut c_void,
-            size: *mut u32,
-        ) -> i32;
-    }
-    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\0"
-        .encode_utf16()
-        .collect();
-    let value: Vec<u16> = "MachineGuid\0".encode_utf16().collect();
-    let mut data = [0u16; 128];
-    let mut size = (data.len() * 2) as u32;
-    let status = unsafe {
-        RegGetValueW(
-            0x80000002u32 as i32 as isize as *mut c_void,
-            subkey.as_ptr(),
-            value.as_ptr(),
-            0x10002,
-            std::ptr::null_mut(),
-            data.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return Err(format!("无法读取机器标识：{status}"));
-    }
-    let end = data.iter().position(|v| *v == 0).unwrap_or(data.len());
-    if end == 0 {
-        return Err("机器标识为空".into());
-    }
-    String::from_utf16(&data[..end]).map_err(|e| e.to_string())
+pub(crate) fn replace_data<T>(home:&Path,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    let mut accounts=accounts().lock().map_err(|_|"账号状态锁已损坏")?;
+    let auth=auth_stamp(home)?;
+    let result=work()?;
+    let account=accounts.entry(home.into()).or_insert(Account{id:String::new(),auth,generation:0});
+    account.generation=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    super::live_memory::clear(home);
+    Ok(result)
 }
 
-#[cfg(not(windows))]
-fn machine() -> Result<String, String> {
-    std::fs::read_to_string("/etc/machine-id").map_err(|e| e.to_string())
+pub(crate) fn cache_identity(home:&Path)->Result<String,String>{
+    let account=accounts().lock().map_err(|_|"账号状态锁已损坏")?.entry(home.into()).or_insert(Account{id:String::new(),auth:auth_stamp(home)?,generation:NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)}).clone();
+    if account.id.is_empty(){Ok(format!("unconfirmed|{}|{:?}",account.generation,auth_stamp(home)?))}else{identity_for(home,&account)}
 }
 
 pub fn identity(home: &Path) -> Result<String, String> {
-    static MACHINE: OnceLock<Result<String, String>> = OnceLock::new();
     let account = accounts()
         .lock()
         .map_err(|_| "账号状态锁已损坏")?
         .get(home)
         .cloned()
         .ok_or("尚未确认当前账号，消耗缓存暂不可用")?;
+    identity_for(home,&account)
+}
+
+fn identity_for(home:&Path,account:&Account)->Result<String,String>{
+    if account.id.is_empty(){return Err("尚未确认当前账号，消耗缓存暂不可用".into());}
     if account.auth != auth_stamp(home)? {
         return Err("登录资料已变化，等待重新确认当前账号".into());
     }
@@ -124,19 +102,24 @@ pub fn identity(home: &Path) -> Result<String, String> {
     let catalog = std::fs::metadata(home.join("state_5.sqlite"))
         .ok()
         .and_then(|m| m.created().ok());
-    // A copied cache must not survive a machine, account or source-catalog replacement.
+    // Local cache identity is separate from the portable account partition on disk.
     Ok(format!(
-        "v2|{}|{}|{catalog:?}|{}",
-        MACHINE
-            .get_or_init(machine)
-            .as_ref()
-            .map_err(Clone::clone)?,
+        "{}|{catalog:?}|{:?}|{}|{}",
         path.display(),
+        account.auth,
+        account.generation,
         account.id
     ))
 }
 
-pub(super) fn account(home: &Path) -> Result<String, String> {
+pub(crate) fn with_current<T>(home:&Path,expected:&str,work:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    let accounts=accounts().lock().map_err(|_|"账号状态锁已损坏")?;
+    let account=accounts.get(home).ok_or("尚未确认当前账号")?;
+    if identity_for(home,account)?!=expected{return Err("账号或日志来源已切换，请重新读取".into());}
+    work()
+}
+
+pub(crate) fn account(home: &Path) -> Result<String, String> {
     identity(home)?;
     accounts()
         .lock()
@@ -147,62 +130,9 @@ pub(super) fn account(home: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn database(home: &Path) -> Result<Connection, String> {
-    let identity = identity(home)?;
-    let hash = identity.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
-    let directory = home.join(".codex-chat-pane");
-    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let mut db = super::open_database(&directory.join(format!("usage-cache-{hash:016x}.sqlite")))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS cache_identity(value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS usage_reports(key TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS usage_title_totals(thread_id TEXT PRIMARY KEY,signature TEXT NOT NULL,data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS usage_indexed_ranges(key TEXT PRIMARY KEY,from_at INTEGER,to_at INTEGER);
-        CREATE TABLE IF NOT EXISTS usage_days(day INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS usage_metadata(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
-        INSERT OR IGNORE INTO usage_metadata VALUES(1,0);
-        CREATE TRIGGER IF NOT EXISTS usage_insert AFTER INSERT ON usage_requests BEGIN
-          INSERT INTO usage_days VALUES(COALESCE(NEW.at/86400000,-1),1) ON CONFLICT(day) DO UPDATE SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS usage_delete AFTER DELETE ON usage_requests BEGIN
-          INSERT INTO usage_days VALUES(COALESCE(OLD.at/86400000,-1),1) ON CONFLICT(day) DO UPDATE SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS usage_update AFTER UPDATE ON usage_requests BEGIN
-          INSERT INTO usage_days VALUES(COALESCE(OLD.at/86400000,-1),1) ON CONFLICT(day) DO UPDATE SET revision=revision+1;
-          INSERT INTO usage_days VALUES(COALESCE(NEW.at/86400000,-1),1) ON CONFLICT(day) DO UPDATE SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS metadata_insert AFTER INSERT ON usage_threads BEGIN
-          UPDATE usage_metadata SET revision=revision+1; END;
-        CREATE TRIGGER IF NOT EXISTS metadata_update AFTER UPDATE ON usage_threads
-          WHEN NEW.title IS NOT OLD.title OR NEW.project_id IS NOT OLD.project_id OR NEW.project IS NOT OLD.project
-            OR NEW.parent IS NOT OLD.parent OR NEW.error IS NOT OLD.error BEGIN
-          UPDATE usage_metadata SET revision=revision+1; END;") .map_err(|e| e.to_string())?;
-    let saved: Option<String> = db
-        .query_row("SELECT value FROM cache_identity LIMIT 1", [], |r| r.get(0))
-        .optional()
-        .map_err(|e| e.to_string())?;
-    if saved.as_ref().is_some_and(|s| s != &identity) {
-        return Err("消耗缓存身份不匹配".into());
-    }
-    if saved.is_none() {
-        db.execute("INSERT INTO cache_identity VALUES(?1)", params![identity])
-            .map_err(|e| e.to_string())?;
-    }
-    if db
-        .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())?
-        < 3
-    {
-        let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        if tx
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?
-            < 3
-        {
-            // Rebuild consumption lazily with cumulative request identities; quota evidence and dismissals stay intact.
-            tx.execute_batch("DELETE FROM usage_requests; UPDATE usage_threads SET signature=''; DELETE FROM usage_reports; DELETE FROM usage_indexed_ranges; PRAGMA user_version=3;").map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-    }
+    let account=account(home)?;
+    let db=crate::storage::db::open(home)?;
+    crate::storage::scope::bind(&db,&account,&identity(home)?)?;
     Ok(db)
 }
 
@@ -246,82 +176,45 @@ mod tests {
         }
     }
     #[test]
-    fn old_request_cache_expires_once_without_touching_quota_evidence() {
-        for old_version in [0, 1, 2] {
-            let dir = tempfile::tempdir().unwrap();
-            confirm(dir.path(), Some("account")).unwrap();
-            let db = database(dir.path()).unwrap();
-            db.execute_batch("INSERT INTO usage_threads VALUES('main','old-signature','Title','','Project',NULL,NULL);
-            INSERT INTO usage_requests VALUES('main','legacy-duplicate',1,'{}');
-            INSERT INTO usage_reports VALUES('old','old','{}');
-            INSERT INTO usage_indexed_ranges VALUES('all',NULL,NULL);
-            INSERT INTO quota_ack VALUES('123');
-            INSERT INTO quota_samples VALUES(1,1,1,'account','{}');
-            ").unwrap();
-            db.pragma_update(None, "user_version", old_version).unwrap();
-            drop(db);
-            let db = database(dir.path()).unwrap();
-            for table in ["usage_requests", "usage_reports", "usage_indexed_ranges"] {
-                assert_eq!(
-                    db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                        .get::<_, i64>(0))
-                        .unwrap(),
-                    0
-                );
-            }
-            assert_eq!(
-                db.query_row("SELECT signature FROM usage_threads", [], |r| r
-                    .get::<_, String>(0))
-                    .unwrap(),
-                ""
-            );
-            for table in ["quota_samples", "quota_ack"] {
-                assert_eq!(
-                    db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                        .get::<_, i64>(0))
-                        .unwrap(),
-                    1
-                );
-            }
-            db.execute(
-                "INSERT INTO usage_requests VALUES('main','rebuilt',1,'{}')",
-                [],
-            )
-            .unwrap();
-            drop(db);
-            assert_eq!(
-                database(dir.path())
-                    .unwrap()
-                    .query_row("SELECT COUNT(*) FROM usage_requests", [], |r| r
-                        .get::<_, i64>(0))
-                    .unwrap(),
-                1
-            );
-        }
+    fn portable_requests_and_quota_evidence_survive_reopening() {
+        let dir=tempfile::tempdir().unwrap();confirm(dir.path(),Some("account")).unwrap();
+        let db=database(dir.path()).unwrap();
+        db.execute_batch("INSERT INTO scoped_usage_requests VALUES('main','one',1,'{\"input\":10,\"cached\":5,\"output\":2}'); INSERT INTO quota_ack VALUES('123'); INSERT INTO quota_samples VALUES(1,1,1,'account','{}');").unwrap();
+        drop(db);
+        let db=database(dir.path()).unwrap();
+        for table in ["scoped_usage_requests","quota_ack","quota_samples"] {assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),1);}
     }
 
     #[test]
-    fn copied_cache_with_another_machine_identity_is_rejected() {
+    fn imports_invalidate_both_confirmed_and_unconfirmed_inflight_results(){
+        let dir=tempfile::tempdir().unwrap();let unconfirmed=cache_identity(dir.path()).unwrap();
+        replace_data(dir.path(),||Ok(())).unwrap();assert_ne!(cache_identity(dir.path()).unwrap(),unconfirmed);assert!(identity(dir.path()).is_err());
+        confirm(dir.path(),Some("a")).unwrap();let old=identity(dir.path()).unwrap();
+        replace_data(dir.path(),||Ok(())).unwrap();assert!(with_current::<()>(dir.path(),&old,||panic!("stale write must not execute")).is_err());
+    }
+
+    #[test]
+    fn copied_data_is_portable_and_does_not_contain_a_machine_lock() {
         let dir = tempfile::tempdir().unwrap();
         confirm(dir.path(), Some("account")).unwrap();
         let db = database(dir.path()).unwrap();
-        let original = identity(dir.path()).unwrap();
-        let parts: Vec<_> = original.split('|').collect();
-        let other = original.replacen(parts[1], "another-machine", 1);
-        db.execute("UPDATE cache_identity SET value=?1", [other])
-            .unwrap();
+        db.execute("INSERT INTO scoped_usage_threads VALUES('one','','Title','','',NULL,NULL)",[]).unwrap();
         drop(db);
-        assert!(database(dir.path()).is_err());
+        crate::storage::db::checkpoint(dir.path()).unwrap();
+        let other=tempfile::tempdir().unwrap();std::fs::create_dir_all(crate::storage::paths::data_dir(other.path())).unwrap();
+        std::fs::copy(crate::storage::paths::db_path(dir.path()),crate::storage::paths::db_path(other.path())).unwrap();
+        confirm(other.path(),Some("account")).unwrap();
+        assert_eq!(database(other.path()).unwrap().query_row("SELECT count(*) FROM scoped_usage_threads",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
     #[test]
-    fn account_and_source_changes_isolate_persistent_files() {
+    fn account_changes_isolate_rows_and_invalidate_local_generation() {
         let dir = tempfile::tempdir().unwrap();
         assert!(database(dir.path()).is_err());
         confirm(dir.path(), Some("a")).unwrap();
         database(dir.path())
             .unwrap()
             .execute(
-                "INSERT INTO usage_threads VALUES('a','','A','','',NULL,NULL)",
+                "INSERT INTO scoped_usage_threads VALUES('a','','A','','',NULL,NULL)",
                 [],
             )
             .unwrap();
@@ -330,7 +223,7 @@ mod tests {
         assert_eq!(
             database(dir.path())
                 .unwrap()
-                .query_row("SELECT count(*) FROM usage_threads", [], |r| r
+                .query_row("SELECT count(*) FROM scoped_usage_threads", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
             0
@@ -345,11 +238,11 @@ mod tests {
         confirm(dir.path(), None).unwrap();
         assert!(database(dir.path()).is_err());
         confirm(dir.path(), Some("a")).unwrap();
-        assert_eq!(identity(dir.path()).unwrap(), first);
+        assert_ne!(identity(dir.path()).unwrap(), first);
         assert_eq!(
             database(dir.path())
                 .unwrap()
-                .query_row("SELECT count(*) FROM usage_threads", [], |r| r
+                .query_row("SELECT count(*) FROM scoped_usage_threads", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
             1
@@ -359,10 +252,10 @@ mod tests {
         assert_eq!(
             database(dir.path())
                 .unwrap()
-                .query_row("SELECT count(*) FROM usage_threads", [], |r| r
+                .query_row("SELECT count(*) FROM scoped_usage_threads", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),
-            0
+            1
         );
     }
 }

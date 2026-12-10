@@ -54,7 +54,9 @@ export function chatForest(rows, parents) {
   const roots = [];
   for (const node of nodes.values()) {
     const parent = nodes.get(parents.get(node.chat.id)), project = chatTreeProject(node.chat);
-    if (parent && project && project === chatTreeProject(parent.chat)) {
+    const attached = parent && node.chat.attachedParentId === parent.chat.id &&
+      node.chat.projectId === parent.chat.projectId;
+    if (parent && (attached || project && project === chatTreeProject(parent.chat))) {
       node.parent = parent;
       parent.children.push(node);
     } else roots.push(node);

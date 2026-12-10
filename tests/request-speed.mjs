@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {aggregateRequestSpeed,countActiveSpeedAgents,currentRequestSpeed} from '../src/request-speed.js';
+import {aggregateRequestSpeed,countActiveSpeedAgents,currentRequestSpeed,tooltipRequestSpeeds} from '../src/request-speed.js';
 const now=100_000,chats=['a','b'].map(id=>({id,turnId:id+'-turn',working:true,generation:{turnId:id+'-turn',phase:'waiting',since:now-10000}}));
 const originalNow=Date.now;Date.now=()=>now;
 const sampleSpeed=135000/5090;
@@ -9,6 +9,9 @@ const snapshot=(chat,speed)=>{
 };
 const data=new Map(chats.map((chat,i)=>[chat.id,snapshot(chat,i?12:sampleSpeed)]));
 assert.equal(currentRequestSpeed(chats[0],data.get('a')),sampleSpeed,'latest settled request, not the turn average');
+assert.deepEqual(tooltipRequestSpeeds({requestSpeed:20,tokenSpeed:30,recentRequestSpeed:40},{latestRequestSpeed:10,latestTokenSpeed:15}),[20,30],'tooltip uses both speeds from the latest request');
+assert.deepEqual(tooltipRequestSpeeds({requestSpeed:20,tokenSpeed:null},{latestRequestSpeed:10,latestTokenSpeed:15}),[10,15],'an incomplete latest request falls back as a pair');
+assert.deepEqual(tooltipRequestSpeeds(null,{latestRequestSpeed:10,latestTokenSpeed:null}),[null,null],'a missing fallback remains unknown');
 assert.equal(Math.round(aggregateRequestSpeed([chats[0]],data).speed),27,'the sample has both single and aggregate speed 27 t/s');
 assert.equal(aggregateRequestSpeed(chats,data).speed,sampleSpeed+12);
 Date.now=()=>now+60000;

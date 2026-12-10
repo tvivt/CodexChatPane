@@ -87,15 +87,10 @@ impl State {
             return;
         }
         if record.kind == "turn_context" {
-            let Some(turn) = p.turn_id.as_ref() else {
-                return;
-            };
+            let Some(turn) = p.turn_id.as_ref() else { return; };
             if &self.value.turn_id != turn {
                 self.value.turn_id.clone_from(turn);
-                self.value.config = SpeedConfig {
-                    service_tier: self.tier.clone(),
-                    ..Default::default()
-                };
+                self.value.config = SpeedConfig { service_tier: self.tier.clone(), ..Default::default() };
             }
             let config = &mut self.value.config;
             let same_model = config.model.is_none() || p.model.is_none() || config.model == p.model;
@@ -118,50 +113,20 @@ mod tests {
     }
     #[test]
     fn opening_model_is_stable_and_late_context_fills_the_new_turn() {
-        let mut state = State::new("main");
-        apply(&mut state, "session_meta", json!({"id":"main"}), 0);
-        apply(
-            &mut state,
-            "turn_context",
-            json!({"turn_id":"old","model":"first","effort":"high"}),
-            1,
-        );
-        apply(
-            &mut state,
-            "turn_context",
-            json!({"turn_id":"old","model":"later","effort":"low"}),
-            2,
-        );
-        assert_eq!(state.value.config.model.as_deref(), Some("first"));
-        assert_eq!(state.value.config.effort.as_deref(), Some("high"));
-        apply(
-            &mut state,
-            "event_msg",
-            json!({"type":"thread_settings_applied","thread_settings":{"model":"unsent"}}),
-            3,
-        );
-        apply(
-            &mut state,
-            "event_msg",
-            json!({"type":"task_started","turn_id":"new"}),
-            4,
-        );
-        apply(
-            &mut state,
-            "response_item",
-            json!({"type":"function_call_output"}),
-            55,
-        );
-        assert_eq!(state.value.turn_id, "old");
-        apply(
-            &mut state,
-            "turn_context",
-            json!({"turn_id":"new","model":"second","effort":"xhigh"}),
-            56,
-        );
-        assert_eq!(state.value.turn_id, "new");
-        assert_eq!(state.value.config.model.as_deref(), Some("second"));
-        assert_eq!(state.value.config.effort.as_deref(), Some("xhigh"));
+        let mut state=State::new("main");
+        apply(&mut state,"session_meta",json!({"id":"main"}),0);
+        apply(&mut state,"turn_context",json!({"turn_id":"old","model":"first","effort":"high"}),1);
+        apply(&mut state,"turn_context",json!({"turn_id":"old","model":"later","effort":"low"}),2);
+        assert_eq!(state.value.config.model.as_deref(),Some("first"));
+        assert_eq!(state.value.config.effort.as_deref(),Some("high"));
+        apply(&mut state,"event_msg",json!({"type":"thread_settings_applied","thread_settings":{"model":"unsent"}}),3);
+        apply(&mut state,"event_msg",json!({"type":"task_started","turn_id":"new"}),4);
+        apply(&mut state,"response_item",json!({"type":"function_call_output"}),55);
+        assert_eq!(state.value.turn_id,"old");
+        apply(&mut state,"turn_context",json!({"turn_id":"new","model":"second","effort":"xhigh"}),56);
+        assert_eq!(state.value.turn_id,"new");
+        assert_eq!(state.value.config.model.as_deref(),Some("second"));
+        assert_eq!(state.value.config.effort.as_deref(),Some("xhigh"));
     }
     #[test]
     fn tools_and_late_lifecycle_events_do_not_replace_the_speed_configuration() {

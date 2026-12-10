@@ -23,20 +23,15 @@ impl AppServerInstance {
     }
 
     pub(crate) fn start_second_ms(self) -> i64 {
-        if self.has_precise_start() {
-            self.started_at / 1000 * 1000
-        } else {
-            self.started_at.saturating_mul(1000)
-        }
+        if self.has_precise_start() { self.started_at / 1000 * 1000 } else { self.started_at.saturating_mul(1000) }
     }
 
     pub(crate) fn same_process(self, other: Self) -> bool {
-        self.pid == other.pid
-            && if self.has_precise_start() && other.has_precise_start() {
-                self.started_at == other.started_at
-            } else {
-                self.start_second_ms() == other.start_second_ms()
-            }
+        self.pid == other.pid && if self.has_precise_start() && other.has_precise_start() {
+            self.started_at == other.started_at
+        } else {
+            self.start_second_ms() == other.start_second_ms()
+        }
     }
 }
 
@@ -62,20 +57,13 @@ pub(crate) struct ProbeFailure {
 
 impl ProbeFailure {
     pub(crate) fn at(step: &'static str) -> Self {
-        Self {
-            step,
-            pid: None,
-            desktop: None,
-            system: None,
-        }
+        Self { step, pid: None, desktop: None, system: None }
     }
 
     #[cfg(windows)]
     fn win32(step: &'static str) -> Self {
         Self {
-            system: io::Error::last_os_error()
-                .raw_os_error()
-                .map(|code| ("win32", code)),
+            system: io::Error::last_os_error().raw_os_error().map(|code| ("win32", code)),
             ..Self::at(step)
         }
     }
@@ -90,12 +78,8 @@ impl ProbeFailure {
 impl std::fmt::Display for ProbeFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "step={}", self.step)?;
-        if let Some(pid) = self.pid {
-            write!(f, " pid={pid}")?;
-        }
-        if let Some((kind, code)) = self.system {
-            write!(f, " {kind}={code}")?;
-        }
+        if let Some(pid) = self.pid { write!(f, " pid={pid}")?; }
+        if let Some((kind, code)) = self.system { write!(f, " {kind}={code}")?; }
         Ok(())
     }
 }
@@ -443,10 +427,13 @@ impl Reader {
 
 #[cfg(windows)]
 mod windows;
-#[cfg(all(test, windows))]
-pub(crate) use windows::select_app_server;
+
+#[cfg(any(windows, test))]
+pub(crate) mod selection;
 #[cfg(windows)]
 pub(crate) use windows::{app_server, app_server_for, follow_owner};
+#[cfg(all(test, windows))]
+pub(crate) use windows::select_app_server;
 
 #[cfg(test)]
 mod tests {

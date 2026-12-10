@@ -1,33 +1,82 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
+$env:CARGO_HOME = Join-Path $projectRoot '.runtime/cargo-home'
+$env:CARGO_TARGET_DIR = Join-Path $projectRoot '.runtime/app-target'
+$env:CARGO_INCREMENTAL = '1'
+$cacheDirectory = Join-Path $projectRoot '.runtime/build-cache'
+New-Item -ItemType Directory -Path $cacheDirectory -Force | Out-Null
 
-$version = (Get-Content -LiteralPath (Join-Path $projectRoot 'package.json') -Raw | ConvertFrom-Json).version
-$tauriVersion = (Get-Content -LiteralPath (Join-Path $projectRoot 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json).version
-if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -ne $tauriVersion) { throw 'Release versions must match' }
-if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag must match v$version" }
+function Get-BuildHash([string[]]$Paths) {
+    $entries = foreach ($path in $Paths) {
+        if (Test-Path -LiteralPath $path -PathType Container) {
+            Get-ChildItem -LiteralPath $path -File -Recurse -Force
+        } elseif (Test-Path -LiteralPath $path -PathType Leaf) {
+            Get-Item -LiteralPath $path -Force
+        }
+    }
+    $manifest = ($entries | Sort-Object FullName -Unique | ForEach-Object {
+        $_.FullName + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }) -join "`n"
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest)))).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
+}
 
-& npm.cmd ci
-if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
-& node tests/frontend.mjs
-if ($LASTEXITCODE -ne 0) { throw "Frontend checks failed: $LASTEXITCODE" }
-& node tests/metadata-refresh.mjs
-if ($LASTEXITCODE -ne 0) { throw "Metadata refresh checks failed: $LASTEXITCODE" }
-& node tests/dynamic.mjs
-if ($LASTEXITCODE -ne 0) { throw "Dynamic checks failed: $LASTEXITCODE" }
-& cargo fmt --manifest-path src-tauri/Cargo.toml --check
-if ($LASTEXITCODE -ne 0) { throw "Rust format check failed: $LASTEXITCODE" }
-& cargo test --manifest-path src-tauri/Cargo.toml --locked
-if ($LASTEXITCODE -ne 0) { throw "Rust tests failed: $LASTEXITCODE" }
-& npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw "Frontend build failed: $LASTEXITCODE" }
-& cargo build --manifest-path src-tauri/Cargo.toml --bin CodexChatPane --features custom-protocol --release --locked
+function Test-BuildStamp([string]$Name, [string]$Hash) {
+    $path = Join-Path $cacheDirectory $Name
+    return (Test-Path -LiteralPath $path -PathType Leaf) -and ([IO.File]::ReadAllText($path) -eq $Hash)
+}
+
+$dependencyFiles = @('package.json', 'package-lock.json', '.npmrc')
+$dependencyHash = Get-BuildHash $dependencyFiles
+$installDependencies = !(Test-BuildStamp 'dependencies.sha256' $dependencyHash) -or
+    !(Test-Path -LiteralPath 'node_modules/.package-lock.json') -or
+    !(Test-Path -LiteralPath 'node_modules/vite/bin/vite.js')
+if ($installDependencies) {
+    Write-Host '[build] Install dependencies (manifest changed or dependencies missing)'
+    [IO.File]::WriteAllText((Join-Path $cacheDirectory 'dependencies.sha256'), '')
+    & npm.cmd ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed: $LASTEXITCODE" }
+    [IO.File]::WriteAllText((Join-Path $cacheDirectory 'dependencies.sha256'), $dependencyHash)
+} else {
+    Write-Host '[build] Dependencies unchanged; reuse node_modules'
+}
+
+$frontendFiles = @('index.html', 'src', 'public') + $dependencyFiles +
+    @(Get-ChildItem -LiteralPath $projectRoot -File -Force | Where-Object {
+        $_.Name -like 'vite.config.*' -or $_.Name -like '.env*'
+    } | ForEach-Object { $_.FullName })
+$frontendHash = Get-BuildHash $frontendFiles
+$outputHash = Get-BuildHash @('dist')
+if ($installDependencies -or !(Test-BuildStamp 'frontend.sha256' $frontendHash) -or
+    !(Test-BuildStamp 'frontend-output.sha256' $outputHash) -or !(Test-Path -LiteralPath 'dist/index.html')) {
+    Write-Host '[build] Frontend'
+    & npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed: $LASTEXITCODE" }
+    if (!(Test-Path -LiteralPath 'dist/index.html')) { throw 'Frontend build did not produce dist/index.html' }
+    [IO.File]::WriteAllText((Join-Path $cacheDirectory 'frontend.sha256'), $frontendHash)
+    [IO.File]::WriteAllText((Join-Path $cacheDirectory 'frontend-output.sha256'), (Get-BuildHash @('dist')))
+} else {
+    Write-Host '[build] Frontend unchanged; reuse dist'
+}
+$env:CODEX_CHAT_PANE_FRONTEND_BUILD = (Get-FileHash -LiteralPath 'dist/index.html' -Algorithm SHA256).Hash
+
+Write-Host '[build] Standalone desktop app (shared dependency cache, isolated output)'
+& cargo build --manifest-path src-tauri/Cargo.toml --bins --features custom-protocol --release --locked --offline
 if ($LASTEXITCODE -ne 0) { throw "Rust build failed: $LASTEXITCODE" }
 
-$output = Join-Path $projectRoot 'src-tauri/target/release/CodexChatPane.exe'
-if (!(Test-Path -LiteralPath $output)) { throw "Missing release executable: $output" }
-$releaseDirectory = Join-Path $projectRoot 'release'
-New-Item -ItemType Directory -Path $releaseDirectory -Force | Out-Null
-$releaseExe = Join-Path $releaseDirectory "CodexChatPane-v$version.exe"
-Copy-Item -LiteralPath $output -Destination $releaseExe -Force
-Write-Host "[build] Ready: $releaseExe"
+$outputDirectory = Join-Path $projectRoot '.runtime/bin'
+New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+foreach ($binary in @('CodexChatPane.exe', 'CodexChatPaneCli.exe')) {
+    $builtApp = Join-Path $env:CARGO_TARGET_DIR "release/$binary"
+    $outputApp = Join-Path $outputDirectory $binary
+    if (!(Test-Path -LiteralPath $outputApp) -or
+        (Get-FileHash -LiteralPath $builtApp).Hash -ne (Get-FileHash -LiteralPath $outputApp).Hash) {
+        Copy-Item -LiteralPath $builtApp -Destination $outputApp -Force
+    }
+}
+Write-Host '[build] Ready: .runtime/bin/CodexChatPane.exe and CodexChatPaneCli.exe'

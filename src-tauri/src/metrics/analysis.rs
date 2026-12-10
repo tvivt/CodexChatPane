@@ -1,8 +1,11 @@
 use super::*;
 use crate::{
     rollout_log::{self, Stamp},
-    usage::{context, costs::rounds, ledger::logs},
+    usage::{costs::rounds, ledger::logs},
 };
+#[cfg(test)]
+use crate::usage::context;
+#[cfg(test)]
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
@@ -114,15 +117,13 @@ fn record(line: &str) -> Result<Option<Value>, serde_json::Error> {
     if head.kind == "compacted" {
         return serde_json::to_value(head).map(Some);
     }
-    let boundary = matches!(
-        event,
-        "task_started" | "task_complete" | "turn_aborted" | "item_started"
-    ) || head
-        .payload
-        .phase
-        .as_deref()
-        .or(head.payload.channel.as_deref())
-        == Some("final")
+    let boundary = matches!(event, "task_started" | "task_complete" | "turn_aborted" | "item_started")
+        || head
+            .payload
+            .phase
+            .as_deref()
+            .or(head.payload.channel.as_deref())
+            == Some("final")
         || head
             .payload
             .item
@@ -157,8 +158,9 @@ fn guard(path: &Path, end: u64, len: u64) -> Result<u64, String> {
     Ok(hash(&bytes))
 }
 
+#[cfg(test)]
 fn database(db: &Connection) -> Result<(), String> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS usage_log_analysis(thread_id TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS usage_log_sources(thread_id TEXT PRIMARY KEY,data TEXT NOT NULL);").map_err(|e|e.to_string())
+    let _=db; Ok(())
 }
 
 pub(crate) fn cached_signature(
@@ -166,16 +168,9 @@ pub(crate) fn cached_signature(
     id: &str,
     path: &Path,
 ) -> Option<crate::usage::costs::Signature> {
-    let db = context::database(home).ok()?;
-    database(&db).ok()?;
-    let data: String = db
-        .query_row(
-            "SELECT data FROM usage_log_sources WHERE thread_id=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .ok()?;
-    let mut source: Sources = serde_json::from_str(&data).ok()?;
+    let identity=crate::usage::live_memory::context(home).ok()?;
+    let data=crate::usage::live_memory::cursor_get(&format!("{VERSION}|{identity}|{id}"))?;
+    let mut source: Sources = serde_json::from_slice(&data).ok()?;
     if source.version != VERSION {
         return None;
     }
@@ -217,11 +212,12 @@ pub(crate) fn cached_signature(
             .collect(),
     )
 }
+#[cfg(test)]
 fn cached(db: &Connection, id: &str) -> Result<Option<Cursor>, String> {
     database(db)?;
     let value: Option<String> = db
         .query_row(
-            "SELECT data FROM usage_log_analysis WHERE thread_id=?1",
+            "SELECT data FROM scoped_usage_log_analysis WHERE thread_id=?1",
             [id],
             |r| r.get(0),
         )
@@ -233,24 +229,32 @@ fn cached(db: &Connection, id: &str) -> Result<Option<Cursor>, String> {
 }
 
 pub(crate) fn read(home: &Path, id: &str) -> Result<(ChatMetrics, rounds::Details), String> {
-    let Some(db) = context::database(home).ok() else {
-        return read_in(home, id, None);
-    };
-    let identity = context::identity(home)?;
+    crate::usage::jobs::run(format!("chat|{}|{id}",crate::usage::live_memory::context(home)?),60,||read_shared(home,id))
+}
+fn read_shared(home: &Path,id:&str)->Result<(ChatMetrics,rounds::Details),String>{
+    let identity = crate::usage::live_memory::context(home)?;
     let (path, _) = catalog(home, id)?;
     let stamp = rollout_log::open(Path::new(&path))
         .ok()
         .map(|log| log.stamp);
-    context::share(format!("{VERSION}|{identity}|{id}|{stamp:?}"), || {
-        load(home, id, Some(&db)).map(|_| ())
+    let base=format!("{VERSION}|{identity}|{id}");
+    let body=crate::usage::live_memory::run(format!("{base}|{stamp:?}"),||{
+        let old=crate::usage::live_memory::cursor_get(&base).and_then(|bytes|serde_json::from_slice::<Cursor>(&bytes).ok());
+        let cursor=load_cursor(home,id,old)?;
+        let active=cursor.parser.turns.values().any(|turn|turn.turn.status=="inProgress");
+        let cursor_bytes=if active{Some(serde_json::to_vec(&cursor).map_err(|e|e.to_string())?)}else{None};
+        let result=finish(home,id,cursor)?;
+        if crate::usage::live_memory::context(home)?!=identity{return Err("账号或日志来源已切换，请重新读取".into());}
+        if let Some(bytes)=cursor_bytes{crate::usage::live_memory::cursor_put(base.clone(),bytes);}
+        Ok(result)
     })?;
-    if context::identity(home)? != identity {
+    if crate::usage::live_memory::context(home)? != identity {
         return Err("账号或日志来源已切换，请重新读取".into());
     }
-    let cursor = cached(&db, id)?.ok_or("用量分析缓存未完成")?;
-    finish(home, id, cursor)
+    Ok((*body).clone())
 }
 
+#[cfg(test)]
 pub(super) fn read_in(
     home: &Path,
     id: &str,
@@ -259,12 +263,18 @@ pub(super) fn read_in(
     finish(home, id, load(home, id, db)?)
 }
 
+#[cfg(test)]
 fn load(home: &Path, id: &str, db: Option<&Connection>) -> Result<Cursor, String> {
-    let (path, _) = catalog(home, id)?;
-    let mut old = match db {
+    let old = match db {
         Some(db) => cached(db, id)?,
         None => None,
     };
+    let cursor=load_cursor(home,id,old)?;
+    if let Some(db)=db{db.execute("INSERT OR REPLACE INTO scoped_usage_log_analysis VALUES(?1,?2)",params![id,serde_json::to_string(&cursor).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;}
+    Ok(cursor)
+}
+fn load_cursor(home:&Path,id:&str,mut old:Option<Cursor>)->Result<Cursor,String>{
+    let (path,_) = catalog(home,id)?;
     let latest = rollout_log::open(Path::new(&path)).ok();
     let same_root = old
         .as_ref()
@@ -423,54 +433,6 @@ fn load(home: &Path, id: &str, db: Option<&Connection>) -> Result<Cursor, String
     } else {
         guard(&last.path, cursor.offset, cursor.offset.min(128))?
     };
-    if let Some(db) = db {
-        database(db)?;
-        db.execute(
-            "INSERT OR REPLACE INTO usage_log_analysis VALUES(?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&cursor).map_err(|e| e.to_string())?
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        let sources = Sources {
-            version: VERSION.into(),
-            segments: cursor.segments.clone(),
-            offset: cursor.offset,
-            header_len: cursor.header_len,
-            header_hash: cursor.header_hash,
-            tail_hash: cursor.tail_hash,
-        };
-        db.execute(
-            "INSERT OR REPLACE INTO usage_log_sources VALUES(?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&sources).map_err(|e| e.to_string())?
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        if !cursor.pending_tail && !cursor.bad_records {
-            let signature = cursor
-                .segments
-                .iter()
-                .map(|s| {
-                    (
-                        s.path.to_string_lossy().to_string(),
-                        format!("usage-v6:{:?}", s.stamp),
-                    )
-                })
-                .collect::<Vec<_>>();
-            // Quota discovery can reuse this necessary scan, but never starts Token analysis itself.
-            if context::identity(home).is_ok() {
-                logs::reuse(
-                    home,
-                    id,
-                    &serde_json::to_string(&signature).map_err(|e| e.to_string())?,
-                    &cursor.quota.rows,
-                )?;
-            }
-        }
-    }
     Ok(cursor)
 }
 
@@ -557,7 +519,7 @@ mod tests {
                 }
                 let checkpoint: i64 = db
                     .query_row(
-                        "SELECT length(data) FROM usage_log_analysis WHERE thread_id=?1",
+                        "SELECT length(data) FROM scoped_usage_log_analysis WHERE thread_id=?1",
                         [id],
                         |r| r.get(0),
                     )
@@ -605,7 +567,7 @@ mod tests {
         check();
         let initial: String = db
             .query_row(
-                "SELECT data FROM usage_log_analysis WHERE thread_id='main'",
+                "SELECT data FROM scoped_usage_log_analysis WHERE thread_id='main'",
                 [],
                 |r| r.get(0),
             )
@@ -676,7 +638,7 @@ mod tests {
         check();
         let saved: String = db
             .query_row(
-                "SELECT data FROM usage_log_analysis WHERE thread_id='main'",
+                "SELECT data FROM scoped_usage_log_analysis WHERE thread_id='main'",
                 [],
                 |r| r.get(0),
             )

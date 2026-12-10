@@ -1,5 +1,4 @@
 import {t,language} from './i18n.js';
-import {createUsagePreloader} from './usage-preload.js';
 
 const usageEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const usageNumber = value => Number.isFinite(value) ? value.toLocaleString() : '—';
@@ -45,27 +44,36 @@ function usageTrendTip(point) {
   return `${usageTime(point.at).slice(0,10)} · ${t('合计')} ${usageMoney(total)}\n${usageTotalsTip(total)}${incomplete?'\n'+t('含未计价请求，金额不完整'):''}\n${models.join('\n')}`;
 }
 
-export function resetCardsTip(limits, now = Date.now()) {
-  const cards = limits?.reset_credits;
+export function resetCardUrgency(expiresAt, now = Date.now()) {
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return '';
+  const days = (expiresAt - now) / 86400000;
+  return days <= 3 ? 'urgent' : days <= 7 ? 'warning' : '';
+}
+export function resetCardsTip(source, now = Date.now()) {
+  const saved = Array.isArray(source);
+  const cards = saved ? source : source?.reset_credits;
   if (!cards) return `${t('重置卡')}：${t('未知')}`;
-  const lines = [`${t('重置卡')}：${cards.availableCount} ${t('张')}`];
-  if (cards.credits == null) return lines.concat(t('到期时间未知')).join('\n');
+  const available = saved ? cards.filter(c => c.status === 'available') : cards.credits?.filter(c => c.status === 'available') || [];
+  const count = saved ? available.length : cards.availableCount;
+  const lines = [`${t('重置卡')}：${count} ${t('张')}`];
+  if (!saved && cards.credits == null) return lines.concat(t('到期时间未知')).join('\n');
   const expirations = new Map();
-  for (const card of cards.credits.filter(c => c.status === 'available')) {
-    const at = Number.isFinite(card.expiresAt) ? card.expiresAt*1000 : null;
+  for (const card of available) {
+    const raw = card.expiresAt;
+    const at = Number.isFinite(raw) && raw > 0 ? saved ? raw : raw * 1000 : null;
     expirations.set(at,(expirations.get(at)||0)+1);
   }
   for (const [at,count] of [...expirations].sort((a,b)=>(a[0]??Infinity)-(b[0]??Infinity))) {
     const when = at == null ? t('到期时间未知') : `${usageTime(at)} (${at <= now ? t('已到期') : '-'+usageCountdown(at,now)})`;
     lines.push(`${t('到期')}：${when} · ${count} ${t('张')}`);
   }
-  if (cards.availableCount > cards.credits.filter(c => c.status === 'available').length) lines.push(t('部分卡片到期时间未知'));
+  if (!saved && cards.availableCount > available.length) lines.push(t('部分卡片到期时间未知'));
   return lines.join('\n');
 }
 
 function quotaNoticeEvents(cycles) {
   const events = new Map();
-  for (const c of cycles.filter(c => c.endedAt==null&&c.minutes===10080 || Number.isFinite(c.endedAt) && ['early','card','natural','natural_pending'].includes(c.resetType))) {
+  for (const c of cycles.filter(c => c.minutes===10080 && (c.endedAt==null || Number.isFinite(c.endedAt) && ['early','card','natural','natural_pending'].includes(c.resetType)))) {
     const id=c.endedAt==null?c.id:c.noticeId||c.id, previous=events.get(id);
     if (!previous || c.minutes > previous.minutes) events.set(id,{...c,id});
   }
@@ -107,8 +115,9 @@ function quotaNoticeTotalsTip(totals) {
 function quotaModelList(entry) {
   const data=entry?.data,totals=data?.totals;
   const pending=data||entry?.error||entry?.unavailable?'—':'…';
+  const unpriced=data?.unpricedModels?.length ? `<div class="quota-notice-unpriced">${usageEscape(t('未计价'))}：${data.unpricedModels.map(item=>usageEscape(item.label+' · '+({priority:'Fast',fast:'Fast',ultrafast:'Ultrafast',default:t('标准'),standard:t('标准'),auto:t('标准')}[item.key]||item.key))).join('、')}</div>` : '';
   const rows=data ? usageSortedRows(data.rows).map(row=>`<div class="quota-notice-model"><div class="quota-notice-model-head"><span class="quota-notice-model-name" title="${usageEscape(row.label)}">${usageEscape(row.label.replace(/^gpt-/i,''))}</span><span title="${usageEscape(quotaNoticeTotalsTip(row.totals))}">${quotaNoticeTokens(row.totals)}</span><span>${usagePercent(row.totals)}</span><span title="${usageEscape(t('输入＋输出 Token 占比'))}">${quotaModelShare(row.totals,totals)}</span><span title="${usageEscape(t('API 等价金额，非订阅扣款'))}">${usageEscape(usageMoney(row.totals).replace(/^≈/,''))}</span></div></div>`).join('') : '';
-  return `<div class="quota-notice-models"><div class="quota-notice-model-head quota-notice-columns"><span>${usageEscape(t('模型'))}</span><span>Token</span><span>${usageEscape(t('缓存率'))}</span><span>${usageEscape(t('Token 占比'))}</span><span>${usageEscape(t('API 估价'))}</span></div>${rows}<div class="quota-notice-model quota-notice-total" title="${usageEscape(entry?.error||data?.warnings?.join('\n')||'')}"><div class="quota-notice-model-head"><span class="quota-notice-model-name">${usageEscape(t('合计'))}</span><span title="${usageEscape(quotaNoticeTotalsTip(totals))}">${totals?quotaNoticeTokens(totals):pending}</span><span>${usagePercent(totals)}</span><span>${quotaModelShare(totals,totals)}</span><span>${totals?usageEscape(usageMoney(totals).replace(/^≈/,'')):pending}</span></div></div></div>`;
+  return `<div class="quota-notice-models"><div class="quota-notice-model-head quota-notice-columns"><span>${usageEscape(t('模型'))}</span><span>Token</span><span>${usageEscape(t('缓存率'))}</span><span>${usageEscape(t('Token 占比'))}</span><span>${usageEscape(t('API 估价'))}</span></div>${rows}<div class="quota-notice-model quota-notice-total" title="${usageEscape(entry?.error||data?.warnings?.join('\n')||'')}"><div class="quota-notice-model-head"><span class="quota-notice-model-name">${usageEscape(t('合计'))}</span><span title="${usageEscape(quotaNoticeTotalsTip(totals))}">${totals?quotaNoticeTokens(totals):pending}</span><span>${usagePercent(totals)}</span><span>${quotaModelShare(totals,totals)}</span><span>${totals?usageEscape(usageMoney(totals).replace(/^≈/,'')):pending}</span></div></div>${unpriced}</div>`;
 }
 export function quotaNoticeMarkup(cycles, reports = new Map(), selected) {
   const events=quotaNoticeEvents(cycles), index=selected===undefined?events.length-1:events.findIndex(c=>c.id===selected), c=events[index];
@@ -117,7 +126,8 @@ export function quotaNoticeMarkup(cycles, reports = new Map(), selected) {
   const timestamp=ongoing?t('进行中'):c?quotaNoticeTime(c.endedAt,true):'';
   const arrow=(action,char,label,disabled)=>`<button type="button" data-quota-action="${action}" aria-label="${usageEscape(t(label))}" title="${usageEscape(t(label))}" ${disabled?'disabled':''}>${char}</button>`;
   const duration=quotaCycleDuration(c?.startedAt,c?c.endedAt??Date.now():null);
-  const head=`<header class="quota-notice-head">${arrow('prev','‹','上一条',index<=0)}<div class="quota-notice-heading"><span class="quota-notice-date"><time>${usageEscape(timestamp)}</time>${c?` (${duration})`:''}</span>${c?'':`<strong>${usageEscape(label)}</strong>`}</div>${arrow('next','›','下一条',index<0||index>=events.length-1)}<button type="button" data-quota-dismiss="${usageEscape(c?.id||'')}" aria-label="${usageEscape(t('关闭'))}">×</button></header>`;
+  const refresh=ongoing?`<button type="button" class="quota-notice-refresh" data-quota-action="refresh-current" aria-label="${usageEscape(t('重算当前周期'))}" title="${usageEscape(t('重算当前周期'))}"${reports.get(c.id)?.loading?' disabled':''}>↻</button>`:'';
+  const head=`<header class="quota-notice-head">${arrow('prev','‹','上一条',index<=0)}<div class="quota-notice-heading"><span class="quota-notice-date"><time>${usageEscape(timestamp)}</time>${c?` (${duration})`:''}</span>${refresh}${c?'':`<strong>${usageEscape(label)}</strong>`}</div>${arrow('next','›','下一条',index<0||index>=events.length-1)}<button type="button" data-quota-dismiss="${usageEscape(c?.id||'')}" aria-label="${usageEscape(t('关闭'))}">×</button></header>`;
   const footer=`<footer class="quota-notice-footer"><button type="button" data-quota-action="details">${usageEscape(t('详情'))}</button></footer>`;
   if (!c) return `<section>${head}${footer}</section>`;
   const remaining=c.remainingKnown!==false&&Number.isFinite(c.remaining)?`${Math.round(c.remaining)}%`:'—';
@@ -128,6 +138,8 @@ export function createQuotaNoticeView({invoke, element}) {
   let events=[],account=null,selected=null,generation=0,refreshVersion=0,consumption=Promise.resolve();
   let selectionVersion=0, seenWrites=Promise.resolve();
   const reports=new Map(), persisted=new Set();
+  const retryTimers=new Map(),failures=new Map();
+  let startupLoaded=false;
   let preview=null;
   function render() {
     const notice=element();
@@ -139,17 +151,20 @@ export function createQuotaNoticeView({invoke, element}) {
     notice.hidden=!notice.innerHTML;
     if(focus)notice.querySelector(`[data-quota-action="${focus}"]:enabled`)?.focus();
   }
-  function update(refreshCurrent = false) {
-    const c=events.find(c=>c.id===selected);
+  function update(refreshCurrent = false,target=selected) {
+    const c=events.find(c=>c.id===target);
     if (c) {
-      const to=c.endedAt??null,from=to===null?c.startedAt:c.startedAt??c.observedStart,key=JSON.stringify([from,to]);
+      const failure=failures.get(c.id);
+      if(failure&&(failure.count>=3||failure.next>Date.now())){render();return;}
+      const to=c.endedAt??null,from=c.startedAt,key=JSON.stringify([from,to]);
       const prior=reports.get(c.id);
+      if(prior?.loading&&prior.key===key){render();return;}
       if (!prior || prior.key!==key || prior.error || refreshCurrent&&to===null) {
         const [priorFrom,priorTo]=prior?JSON.parse(prior.key):[null,null];
         const reusable=prior?.key===key||to===null&&Number.isFinite(from)&&priorTo===null&&Number.isFinite(priorFrom)&&from<=priorFrom;
-        const entry={key,data:reusable?prior?.data:undefined},context=generation;
+        const entry={key,data:reusable?prior?.data:undefined,loading:true},context=generation;
         reports.set(c.id,entry);
-        if (!Number.isFinite(from)||to!==null&&from>=to) entry.unavailable=true;
+        if (!Number.isFinite(from)||to!==null&&from>=to) {entry.unavailable=true;entry.loading=false;}
         else consumption=consumption.then(async()=>{
           if(context!==generation||reports.get(c.id)!==entry)return;
           try {
@@ -157,12 +172,13 @@ export function createQuotaNoticeView({invoke, element}) {
             const cached=await invoke('get_usage_consumption',{query,refresh:false});
             if(context!==generation||reports.get(c.id)!==entry)return;
             if(cached.indexed||cached.totals?.requests){entry.data=cached;render();}
+            if(to!==null&&cached.indexed){failures.delete(c.id);return;}
             if(to!==null&&prior?.key&&prior.key!==key){if(!entry.data)entry.unavailable=true;render();return;}
             const data=await invoke('get_usage_consumption',{query,refresh:true});
-            if(context===generation&&reports.get(c.id)===entry){if(data.indexed===false&&!data.totals?.requests)entry.unavailable=true;else entry.data=data;render();}
+            if(context===generation&&reports.get(c.id)===entry){failures.delete(c.id);if(data.indexed===false&&!data.totals?.requests)entry.unavailable=true;else entry.data=data;render();}
           } catch(error) {
-            if(context===generation&&reports.get(c.id)===entry){entry.error=String(error);render();}
-          }
+            if(context===generation&&reports.get(c.id)===entry){entry.error=String(error);const count=(failures.get(c.id)?.count||0)+1,delay=count===1?600000:1800000;failures.set(c.id,{count,next:Date.now()+delay});if(count<3){clearTimeout(retryTimers.get(c.id));retryTimers.set(c.id,setTimeout(()=>{if(context===generation)update(true,c.id);},delay));}render();}
+          } finally {entry.loading=false;}
         });
       }
     }
@@ -187,7 +203,7 @@ export function createQuotaNoticeView({invoke, element}) {
     selected=c?.id||'';
     update(true);
   }
-  function clearAccount() {generation++;consumption=Promise.resolve();seenWrites=Promise.resolve();account=null;events=[];selected=null;reports.clear();persisted.clear();}
+  function clearAccount() {generation++;consumption=Promise.resolve();seenWrites=Promise.resolve();account=null;events=[];selected=null;reports.clear();persisted.clear();startupLoaded=false;for(const timer of retryTimers.values())clearTimeout(timer);retryTimers.clear();failures.clear();}
   return {
     invalidate() {refreshVersion++;clearAccount();render();},
     open() {return present(events.at(-1));},
@@ -196,6 +212,11 @@ export function createQuotaNoticeView({invoke, element}) {
       if(preview)return;
       const index=events.findIndex(c=>c.id===selected), c=events[index+direction];
       if(index>=0&&c)return present(c);
+    },
+    refreshCurrent() {
+      if(preview)return;
+      const c=events.find(c=>c.id===selected);
+      if(c&&c.endedAt==null){clearTimeout(retryTimers.get(c.id));retryTimers.delete(c.id);failures.delete(c.id);update(true,c.id);}
     },
     pricesChanged() {
       const context = generation;
@@ -223,6 +244,8 @@ export function createQuotaNoticeView({invoke, element}) {
       if(version!==refreshVersion||context!==generation)return;
       if(history.account!==account){const open=account===null&&selected!==null;clearAccount();account=history.account;if(open)selected='';}
       events=quotaNoticeEvents(history.current?[...history.cycles,history.current]:history.cycles);
+      if(!startupLoaded&&history.current){startupLoaded=true;update(true,history.current.id);}
+      for(const cycle of events)if(cycle.endedAt!=null&&!cycle.acknowledged&&!reports.has(cycle.id))update(false,cycle.id);
       const ids=new Set(events.map(c=>c.id));
       for(const id of reports.keys())if(!ids.has(id))reports.delete(id);
       const pending=auto?events.filter(unseen):[];
@@ -234,7 +257,7 @@ export function createQuotaNoticeView({invoke, element}) {
         if(events.some(c=>c.id===newest))selected=newest;
       }
       if(selected!==null&&!events.some(c=>c.id===selected))await present(events.at(-1));
-      else update(true);
+      else update(false);
     }
   };
 }
@@ -286,7 +309,7 @@ export function usageCycleRanges(cycles, selection) {
   const weekly=cycles.filter(c=>c.minutes===10080);
   const current=weekly.find(c=>c.endedAt==null);
   const chosen=weekly.filter(c=>selection.includes('all')||selection.includes(c.id)||selection.includes('current')&&c===current);
-  const ranges=chosen.map(c=>({from:c.startedAt??c.observedStart,to:c.endedAt??null})).filter(r=>Number.isFinite(r.from)&&(r.to==null||Number.isFinite(r.to)&&r.to>r.from)).sort((a,b)=>a.from-b.from);
+  const ranges=chosen.map(c=>({from:c.startedAt,to:c.endedAt??null})).filter(r=>Number.isFinite(r.from)&&(r.to==null||Number.isFinite(r.to)&&r.to>r.from)).sort((a,b)=>a.from-b.from);
   const merged=[];
   for(const range of ranges){
     const last=merged.at(-1);
@@ -307,19 +330,23 @@ export function usageCalendarRange(unit, anchor) {
   return {from:start.getTime(),to:end.getTime()};
 }
 
-export function createUsageView({invoke,nativeWindow}) {
+export function createUsageView({invoke,nativeWindow,patch}) {
   const dialog=document.getElementById('usage-dialog');
   let history={cycles:[]},tab='resets',mode='cycles',selection=['current'],unit='day',anchor=usageDate(new Date()),group='project';
   let draft=null,search='',filters={},sort='costUsd',direction=-1,report=null,busy=false,error='',progress='',generation=0,contextGeneration=0,searchTimer;
   const loaded=[],indexing=new Map();
+  const retryRanges=new Map();
   const expanded=new Set(),roundReports=new Map(),expandedGroups=new Set();
   let trendMetric='tokens',showAllModels=false;
+  const loadingHeights={overview:96,trend:140,table:180};
+  const loadingBlock=kind=>busy?`<div class="usage-loading-block" style="min-height:${loadingHeights[kind]}px" ${kind==='trend'?'aria-hidden="true"':'role="status"'}>${kind==='table'?usageEscape(t('正在读取…')):''}</div>`:'';
   const expandedCycles=new Set(),cycleReports=new Map();
+  let cardData=null,cardError='';
+  const expandedFive=new Set();
   const visibleResetCycles=new Set();
   let resetObserver=null,resetTotalsContext=-1,historyLoading=false,historyJobs=0,historyLimit=5,active=false,indexRevision=0;
   const historyReads=new Map();
   let choices={projects:[],models:[]};
-  const updates=createUsagePreloader({enabled:()=>active&&!document.hidden&&(tab==='resets'?visibleResetCycles.size>0||expandedCycles.size>0:Boolean(report)),update:refreshChanged});
   const cycles=()=>history.cycles.filter(c=>c.minutes===10080).sort((a,b)=>a.endedAt==null?-1:b.endedAt==null?1:b.endedAt-a.endedAt);
   const shownCycles=()=>cycles().filter(c=>c.endedAt==null).concat(cycles().filter(c=>c.endedAt!=null).slice(0,historyLimit));
   const cycleItems=()=>shownCycles().map(c=>({key:c.endedAt==null?'current':c.id,cycle:c}));
@@ -347,14 +374,14 @@ export function createUsageView({invoke,nativeWindow}) {
     return `<div class="usage-filter-lines"><div class="usage-filter-line"><span>${usageEscape(t('项目'))}</span><div class="usage-button-row">${controls('filter',projects,filters.projectId??'__all__','projectId')}</div></div><div class="usage-filter-line"><span>${usageEscape(t('来源'))}</span><div class="usage-button-row">${controls('filter',[['__all__',t('全部')],['main',t('主对话')],['subagent',t('子代理')]],filters.agent??'__all__','agent')}<span class="usage-control-divider"></span>${controls('filter',[['__all__',t('全部档位')],['true','Fast']],filters.fastOnly?'true':'__all__','fastOnly')}</div>${Object.keys(filters).length||search?usageAction('clear','清除筛选'):''}</div></div>`;
   }
   function overview(){
-    if(!report)return '';
+    if(!report)return loadingBlock('overview');
     if(report.indexed===false&&!report.totals.requests)return `<p class="metrics-warning">${usageEscape(t('用量未记录'))}${report.warnings?.length?' · '+usageEscape(report.warnings.join('；')):''}</p>`;
     const models=[...(report.modelTotals||[])].sort((a,b)=>b.totals.costUsd-a.totals.costUsd||a.model.localeCompare(b.model,'en'));
     const row=(label,v,total=false)=>`<tr title="${usageEscape(usageTotalsTip(v))}"${total?' class="usage-overview-total"':''}><th scope="row">${label}</th><td>${usageCostMarkup(v)}</td><td>${usageNumber(v.input)} / ${usageNumber(v.output)}</td><td>${usagePercent(v)}</td><td>${usageNumber(v.requests)}${total?` / ${usageNumber(v.conversations)}`:''}</td></tr>`;
     return `<section class="usage-overview"><div class="usage-table-scroll"><table class="usage-table usage-overview-table"><thead><tr>${['模型','API 等价金额','输入 / 输出 token','缓存命中率','请求 / 对话'].map(label=>`<th>${usageEscape(t(label))}</th>`).join('')}</tr></thead><tbody>${row(usageEscape(t('合计')),report.totals,true)}${(showAllModels?models:models.slice(0,5)).map(m=>row(usageModelMarkup(m.model),m.totals)).join('')}</tbody></table></div>${models.length>5?usageAction('overview-models',showAllModels?'收起其他模型':'展开其他模型',`aria-expanded="${showAllModels}"`):''}</section>`;
   }
   function trend(){
-    if(!report)return '';
+    if(!report)return loadingBlock('trend');
     const points=usageTrendPoints(report,range());if(!points.length)return '';
     const amount=v=>trendMetric==='tokens'?v.input+v.output:v.costUsd;
     const max=Math.max(...points.map(p=>amount(p.totals)),trendMetric==='tokens'?1:.000001);
@@ -367,6 +394,7 @@ export function createUsageView({invoke,nativeWindow}) {
     }).join('')}</div><div class="usage-axis">${points.map((p,i)=>labels.has(i)?`<span style="left:${points.length===1?0:i/(points.length-1)*100}%">${usageEscape(usageTime(p.at).slice(0,10))}</span>`:'').join('')}</div>${report.totals.unpricedRequests?`<small class="usage-footnote">${usageEscape(t('含未计价请求，金额不完整'))}</small>`:''}</section>`;
   }
   function table(){
+    if(!report&&busy)return loadingBlock('table');
     if(!report?.rows?.length)return usageEmpty(busy?'正在读取…':report?.indexed===false?'用量未记录':'所选范围没有消耗记录');
     const columns=[['label',({project:'项目',day:'日期',model:'模型',chat:'对话标题'})[group]],[group==='chat'?'project':'conversations',group==='chat'?'项目':'对话数'],['requests','请求数'],['input','输入 token'],['cached','缓存率'],['output','输出 token'],['costUsd','API 等价金额']];
     return `<div class="usage-table-scroll" data-usage-scroll="summary"><table class="usage-table usage-summary-table" data-group="${group}"><thead><tr>${columns.map(([key,label])=>`<th aria-sort="${sort===key?(direction<0?'descending':'ascending'):'none'}">${usageAction('sort',t(label)+(sort===key?(direction<0?' ↓':' ↑'):''),`data-key="${key}"`,true)}</th>`).join('')}</tr></thead><tbody>${usageSortedRows(report.rows,sort,direction).map(row=>{
@@ -436,11 +464,39 @@ export function createUsageView({invoke,nativeWindow}) {
     const at=c.endedAt;
     const estimated=c.resetType==='natural_pending';
     const fields=[['首次使用',usageTime(c.startedAt)],['重置方式',c.endedAt==null?t('进行中'):usageReset(c.resetType||'unknown')],[estimated?'预计结束':'结束时间',at==null?t('进行中'):usageTime(at)],[estimated?'预计周期':'重置周期',quotaCycleDuration(c.startedAt,at)],['原定重置',usageTime(c.scheduledReset)],['耗尽时间',usageTime(c.exhaustedAt)],['已观察消耗',c.remainingKnown===false?'—':`${Number(c.observedConsumed).toFixed(1)} ${t('百分点')}`],['记录覆盖',t(c.incomplete?'记录不完整':'已记录周期内变化')]];
-    return `<div class="usage-reset-detail"><div class="usage-reset-meta">${fields.map(([label,value])=>`<span>${usageEscape(t(label))} ${usageEscape(value)}</span>`).join('')}</div>${resetModelTable(cycleReports.get(resetCycleKey(c)))}${usageAction('cycle','查看本周期消耗',`data-id="${usageEscape(resetCycleKey(c))}"`)}</div>`;
+    return `<div class="usage-reset-detail"><div class="usage-reset-meta">${fields.map(([label,value])=>`<span>${usageEscape(t(label))} ${usageEscape(value)}</span>`).join('')}</div>${resetModelTable(cycleReports.get(resetCycleKey(c)))}${fiveHourDetails(c)}${usageAction('cycle','查看本周期消耗',`data-id="${usageEscape(resetCycleKey(c))}"`)}</div>`;
+  }
+  function fiveHourDetails(week){
+    if(!Number.isFinite(week.startedAt))return '';
+    const windows=history.cycles.filter(c=>c.minutes===300&&Number.isFinite(c.startedAt)&&(c.endedAt??Date.now())>week.startedAt&&c.startedAt<(week.endedAt??Infinity));
+    return `<section class="usage-five-hours"><h4>${usageEscape(t('5h 周期明细'))}</h4>${windows.length?windows.map(c=>{
+      const key=`five:${week.id}:${c.id}`,open=expandedFive.has(key);
+      const from=Math.max(week.startedAt,c.startedAt),to=Math.min(week.endedAt??Infinity,c.endedAt??Infinity);
+      return `<div>${usageAction('expand-five',`${usageTime(from)} ～ ${Number.isFinite(to)?usageTime(to):t('进行中')}`,`data-id="${usageEscape(key)}" data-from="${from}" data-to="${Number.isFinite(to)?to:''}" aria-expanded="${open}"`,true)}${open?resetModelTable(cycleReports.get(key)):''}</div>`;
+    }).join(''):usageEmpty('暂无重置记录')}</section>`;
+  }
+  function cardsMarkup(){
+    if(cardError)return `<p role="alert">${usageEscape(cardError)}</p>`;
+    if(!cardData)return usageEmpty('正在读取…');
+    const cards=cardData.cards||[];
+    const rows=cards.map(c=>{
+      const expiry=Number.isFinite(c.expiresAt)&&c.expiresAt>0?usageTime(c.expiresAt):t('未知');
+      const urgency=c.status==='available'?resetCardUrgency(c.expiresAt):'';
+      const alert=urgency?` <span class="quota-card-alert ${urgency}" role="img" aria-label="${usageEscape(t(urgency==='urgent'?'3 天内到期':'7 天内到期'))}">${urgency==='urgent'?'❗':'⚠'}</span>`:'';
+      const received=Number.isFinite(c.grantedAt)&&c.grantedAt>0?usageEscape(usageTime(c.grantedAt)):t('未知');
+      return `<tr><td class="usage-card-id" title="${usageEscape(c.id)}">${usageEscape(c.id)}</td><td>${usageEscape(expiry)}${alert}</td><td>${usageEscape(t(c.status==='used'?'已使用':'未使用'))}</td><td>${received}</td></tr>`;
+    }).join('');
+    return `<h3>${usageEscape(t('重置卡'))}</h3><div class="usage-table-scroll"><table class="usage-table"><thead><tr>${['ID','到期时间','是否使用','收到时间'].map(x=>`<th>${usageEscape(t(x))}</th>`).join('')}</tr></thead><tbody>${rows||`<tr><td colspan="4">${usageEscape(t('暂无重置卡'))}</td></tr>`}</tbody></table></div>`;
+  }
+  async function loadCards(){
+    const context=contextGeneration;cardError='';render();
+    try{const data=await invoke('get_reset_cards');if(context===contextGeneration)cardData=data;}
+    catch(e){if(context===contextGeneration)cardError=String(e);}
+    if(context===contextGeneration)render();
   }
   function resets(){
-    const cards=resetCardsTip(history.limits),rows=shownCycles();
-    return `<div class="usage-reset-summary"><div><strong>${usageEscape(t('W 额度重置历史'))}</strong><small>${usageEscape(t('开始记录'))} ${usageEscape(usageTime(history.observedSince))}</small></div><details><summary>${usageEscape(cards.split('\n')[0])}</summary><p class="usage-card-expirations">${usageEscape(cards.split('\n').slice(1).join('\n')||t('到期时间未知'))}</p></details></div>${history.warnings?.length?`<p class="usage-footnote">${usageEscape(history.warnings.map(t).join('；'))}</p>`:''}${rows.length?`<div class="usage-table-scroll" data-usage-scroll="resets"><table class="usage-table usage-reset-table"><thead><tr>${['额度周期','重置方式','最后剩余','总 Token','API 等价','详情'].map(l=>`<th>${usageEscape(t(l))}</th>`).join('')}</tr></thead><tbody>${rows.map(c=>{
+    const cards=resetCardsTip(cardData?.cards??history.limits),rows=shownCycles();
+    return `<div class="usage-reset-summary"><div><strong>${usageEscape(t('Week 额度重置历史'))}</strong><small>${usageEscape(t('开始记录'))} ${usageEscape(usageTime(history.observedSince))}</small></div><details><summary>${usageEscape(cards.split('\n')[0])}</summary><p class="usage-card-expirations">${usageEscape(cards.split('\n').slice(1).join('\n')||t('到期时间未知'))}</p></details></div>${history.warnings?.length?`<p class="usage-footnote">${usageEscape(history.warnings.map(t).join('；'))}</p>`:''}${rows.length?`<div class="usage-table-scroll" data-usage-scroll="resets"><table class="usage-table usage-reset-table"><thead><tr>${['额度周期','重置方式','最后剩余','总 Token','API 等价','详情'].map(l=>`<th>${usageEscape(t(l))}</th>`).join('')}</tr></thead><tbody>${rows.map(c=>{
       const id=resetCycleKey(c),open=expandedCycles.has(id),entry=cycleReports.get(id),totals=entry?.totals||entry?.data?.totals;
       const tokens=totals?quotaNoticeTokens(totals):entry?.error?'—':'…';
       const method=c.endedAt==null?t('进行中'):c.resetType?usageReset(c.resetType):t('未知');
@@ -459,11 +515,28 @@ export function createUsageView({invoke,nativeWindow}) {
   async function ensureIndexed(interval,refresh=false,threadIds=null){
     const context=contextGeneration,revision=indexRevision,key=JSON.stringify([interval,threadIds]);
     if(!refresh&&usageRangeCovered(loaded,interval))return;
+    const failure=retryRanges.get(key);
+    if(failure&&(failure.count>=3||failure.next>Date.now()))throw Error(t('统计读取等待重试'));
     let pending=indexing.get(key);
     if(!pending){pending=invoke('get_usage_consumption',{query:{...interval,group:'project',limit:1,...(threadIds?{threadIds}:{})},refresh:true});indexing.set(key,pending);}
     try{
       const indexed=await pending;
+      if(failure)clearTimeout(failure.timer);retryRanges.delete(key);
       if(context===contextGeneration&&revision===indexRevision){if(!threadIds&&indexed.indexed!==false)loaded.push(interval);if(indexed.indexed!==false||indexed.totals?.requests)rememberCycleTotals(interval,indexed.totals);}
+    }catch(error){
+      if(context===contextGeneration){
+        const count=(failure?.count||0)+1,delay=count===1?600000:1800000;
+        const entry={count,next:Date.now()+delay};retryRanges.set(key,entry);
+        if(count<3){entry.timer=setTimeout(()=>{
+          if(context!==contextGeneration)return;
+          void ensureIndexed(interval,true,threadIds).then(async()=>{
+            if(context!==contextGeneration)return;
+            if(active&&tab==='consumption')await load(false);
+            else if(active&&tab==='resets')for(const c of cycles())if(c.startedAt===interval.from&&c.endedAt===interval.to){cycleReports.delete(resetCycleKey(c));await loadResetDetails(resetCycleKey(c),false,expandedCycles.has(resetCycleKey(c)),null,true);}
+          }).catch(()=>{});
+        },delay);entry.timer?.unref?.();}
+      }
+      throw error;
     }finally{if(indexing.get(key)===pending)indexing.delete(key);}
   }
   async function loadResetDetails(id,refresh=false,details=true,threadIds=null,priceOnly=false){
@@ -472,7 +545,7 @@ export function createUsageView({invoke,nativeWindow}) {
     const existing=cycleReports.get(id);
     if(existing?.loading){await existing.pending;if((details||refresh||priceOnly)&&active&&tab==='resets'&&contextGeneration===existing.context)await loadResetDetails(id,refresh,details,threadIds,priceOnly);return;}
     if(!priceOnly&&!refresh&&(details?existing?.data:existing?.totals))return;
-    const from=cycle.startedAt??cycle.observedStart,to=cycle.endedAt;
+    const from=cycle.startedAt,to=cycle.endedAt;
     if(!Number.isFinite(from)||to!=null&&(!Number.isFinite(to)||from>=to)){cycleReports.set(id,{error:t('时间范围无效')});render();return;}
     const entry={loading:true,data:existing?.data,totals:existing?.data?.totals||existing?.totals,context:contextGeneration};cycleReports.set(id,entry);
     const context=contextGeneration,version=generation,interval={from,to};
@@ -515,7 +588,6 @@ export function createUsageView({invoke,nativeWindow}) {
     resetObserver=new IntersectionObserver(entries=>{
       for(const entry of entries){const id=entry.target.dataset.usageCycle;if(entry.isIntersecting)visibleResetCycles.add(id);else visibleResetCycles.delete(id);}
       void loadVisibleResetTotals();
-      updates.resume();
     },{root});
     dialog.querySelectorAll('[data-usage-cycle]').forEach(row=>resetObserver.observe(row));
   }
@@ -527,13 +599,13 @@ export function createUsageView({invoke,nativeWindow}) {
     const estimatedRange=mode==='cycles'&&cycles().some(c=>c.resetType==='natural_pending'&&(selection.includes('all')||selection.includes(c.id)));
     const rangeText=(!selected?t('尚无可用的 W 周期'):selected.from==null?t('全部本地历史'):`${usageTime(selected.from)} ～ ${selected.to==null?t('现在'):usageTime(selected.to)}`)+(estimatedRange?` · ${t('含待确认周期，按预计截止统计')}`:'');
     const dateControls=mode==='calendar'&&unit!=='all'?`${usageAction('previous','‹',`aria-label="${usageEscape(t('上一时间段'))}"`)}<input type="${unit==='month'?'month':'date'}" data-usage-input="anchor" value="${usageEscape(unit==='month'?anchor.slice(0,7):anchor)}" aria-label="${usageEscape(t('日期'))}">${usageAction('next','›',`aria-label="${usageEscape(t('下一时间段'))}"`)}`:'';
-    dialog.innerHTML=`<header data-window-drag><span>${usageEscape(t('额度与消耗'))}</span><span class="toolbar-spacer"></span>${usageAction('minimize','−',`aria-label="${usageEscape(t('最小化'))}"`)}${usageAction('maximize','□',`aria-label="${usageEscape(t('最大化'))}"`)}${usageAction('close','×',`aria-label="${usageEscape(t('关闭'))}"`)}</header><div class="usage-shell"><nav class="usage-tabs">${usageAction('resets','重置记录',`aria-pressed="${tab==='resets'}"`)}${usageAction('consumption','消耗详情',`aria-pressed="${tab==='consumption'}"`)}<span class="toolbar-spacer"></span>${usageAction('refresh','刷新',busy?'disabled':'')}</nav>${error?`<p class="metrics-warning" role="alert">${usageEscape(error)}</p>`:''}${tab==='resets'?`<main class="usage-content">${resets()}</main>`:`<div class="usage-toolbar"><div class="usage-button-row">${controls('mode',[['cycles',t('重置周期')],['calendar',t('自然时间')]],mode)}</div>${mode==='cycles'?`<div class="usage-range">${usageAction('cycle-picker',selectionLabel()+' ▾',`aria-expanded="${Boolean(draft)}"`)}${cyclePicker()}</div>`:`<div class="usage-calendar-controls"><div class="usage-button-row">${controls('unit',[...unitChoices,['all',t('全部')]],unit)}</div>${dateControls}</div>`}<span class="toolbar-spacer"></span><input class="usage-search" type="search" data-usage-input="search" placeholder="${usageEscape(t('搜索对话、项目、模型'))}" aria-label="${usageEscape(t('搜索对话、项目、模型'))}" value="${usageEscape(search)}"></div><div class="usage-range-caption">${usageEscape(rangeText)}${mode==='cycles'&&selection.length>1&&!selection.includes('all')?' · '+usageEscape(t('仅统计所选周期，跳过未选周期')):''}</div>${filtersMarkup()}<main class="usage-content" aria-busy="${busy}">${overview()}${trend()}<section class="usage-data"><div class="usage-section-head"><h3>${usageEscape(t('消耗汇总'))}</h3><div class="usage-button-row">${controls('group',[['project',t('按项目')],['chat',t('按对话')],['day',t('按日期')]],group)}</div><small id="usage-progress" role="status">${usageEscape(busy?progress:t('本地缓存 · 按需读取'))}</small></div>${table()}</section>${report?`<footer class="usage-footnote">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(usagePriceDate(report))}${report.totals.unpricedRequests?` · ${usageNumber(report.totals.unpricedRequests)} ${usageEscape(t('次请求未计价'))}`:''}${report.undatedRequests?` · ${usageNumber(report.undatedRequests)} ${usageEscape(t('条无时间记录仅在全部历史中统计'))}`:''}${mode==='cycles'?`<p>${usageEscape(t('周期统计限于已记录的时间边界；更早或缺口中的消耗可按自然时间查看。'))}</p>`:''}${report.warnings?.length?`<details><summary>${usageEscape(t('记录覆盖说明'))} (${usageNumber(report.warnings.length)})</summary>${report.warnings.map(w=>`<p>${usageEscape(w)}</p>`).join('')}</details>`:''}</footer>`:''}</main>`}</div>`;
+    const markup=`<header data-window-drag><span>${usageEscape(t('额度与消耗'))}</span><span class="toolbar-spacer"></span>${usageAction('minimize','−',`aria-label="${usageEscape(t('最小化'))}"`)}${usageAction('maximize','□',`aria-label="${usageEscape(t('最大化'))}"`)}${usageAction('close','×',`aria-label="${usageEscape(t('关闭'))}"`)}</header><div class="usage-shell"><nav class="usage-tabs">${usageAction('resets','重置记录',`aria-pressed="${tab==='resets'}"`)}${usageAction('consumption','消耗详情',`aria-pressed="${tab==='consumption'}"`)}${usageAction('cards','重置卡',`aria-pressed="${tab==='cards'}"`)}<span class="toolbar-spacer"></span>${usageAction('refresh','刷新',busy?'disabled':'')}</nav>${error?`<p class="metrics-warning" role="alert">${usageEscape(error)}</p>`:''}${tab==='cards'?`<main class="usage-content">${cardsMarkup()}</main>`:tab==='resets'?`<main class="usage-content">${resets()}</main>`:`<div class="usage-toolbar"><div class="usage-button-row">${controls('mode',[['cycles',t('重置周期')],['calendar',t('自然时间')]],mode)}</div>${mode==='cycles'?`<div class="usage-range">${usageAction('cycle-picker',selectionLabel()+' ▾',`aria-expanded="${Boolean(draft)}"`)}${cyclePicker()}</div>`:`<div class="usage-calendar-controls"><div class="usage-button-row">${controls('unit',[...unitChoices,['all',t('全部')]],unit)}</div>${dateControls}</div>`}<span class="toolbar-spacer"></span><input class="usage-search" type="search" data-usage-input="search" placeholder="${usageEscape(t('搜索对话、项目、模型'))}" aria-label="${usageEscape(t('搜索对话、项目、模型'))}" value="${usageEscape(search)}"></div><div class="usage-range-caption">${usageEscape(rangeText)}${mode==='cycles'&&selection.length>1&&!selection.includes('all')?' · '+usageEscape(t('仅统计所选周期，跳过未选周期')):''}</div>${filtersMarkup()}<main class="usage-content" aria-busy="${busy}">${overview()}${trend()}<section class="usage-data"><div class="usage-section-head"><h3>${usageEscape(t('消耗汇总'))}</h3><div class="usage-button-row">${controls('group',[['project',t('按项目')],['chat',t('按对话')],['day',t('按日期')]],group)}</div><small id="usage-progress" role="status">${usageEscape(busy?progress:t('本地缓存 · 按需读取'))}</small></div>${table()}</section>${report?`<footer class="usage-footnote">${usageEscape(t('API 等价金额，非订阅扣款'))} · ${usageEscape(t('价目表'))} ${usageEscape(usagePriceDate(report))}${report.totals.unpricedRequests?` · ${usageNumber(report.totals.unpricedRequests)} ${usageEscape(t('次请求未计价'))}`:''}${report.undatedRequests?` · ${usageNumber(report.undatedRequests)} ${usageEscape(t('条无时间记录仅在全部历史中统计'))}`:''}${mode==='cycles'?`<p>${usageEscape(t('周期统计限于已记录的时间边界；更早或缺口中的消耗可按自然时间查看。'))}</p>`:''}${report.warnings?.length?`<details><summary>${usageEscape(t('记录覆盖说明'))} (${usageNumber(report.warnings.length)})</summary>${report.warnings.map(w=>`<p>${usageEscape(w)}</p>`).join('')}</details>`:''}</footer>`:''}</main>`}</div>`;
+    if(patch){const next=dialog.cloneNode(false);next.innerHTML=markup;patch(dialog,next);}else dialog.innerHTML=markup;
     const content=dialog.querySelector?.('.usage-content');if(content)content.scrollTop=scroll;
     const tableElement=dialog.querySelector?.('[data-usage-scroll]');if(tableElement)tableElement.scrollTop=tableScroll;
     const picker=dialog.querySelector?.('.usage-cycle-list');if(picker)picker.scrollTop=pickerScroll;
     if(focus){const input=dialog.querySelector?.(`[data-usage-input="${focus}"]`);input?.focus({preventScroll:true});if(input?.type==='search'&&caret!=null)input.setSelectionRange(caret,caret);}
     observeResetTotals();
-    updates.resume();
   }
   async function readHistory(importLogs=false,before=null){
     const version=contextGeneration;
@@ -570,6 +642,9 @@ export function createUsageView({invoke,nativeWindow}) {
   }
   let repriceAfterLoad=false;
   async function load(refresh=false){
+    for(const [kind,selector] of [['overview','.usage-overview'],['trend','.usage-trend'],['table','.usage-data > .usage-table-scroll']]){
+      const height=dialog.querySelector?.(selector)?.getBoundingClientRect?.().height;if(height>0)loadingHeights[kind]=height;
+    }
     const version=++generation,context=contextGeneration;
     expanded.clear();roundReports.clear();
     if(mode==='cycles'&&selection.includes('all')){try{if(!await discoverHistory(true,false,()=>version===generation))return;}catch(e){if(version===generation){error=String(e);busy=false;render();}return;}}
@@ -608,38 +683,11 @@ export function createUsageView({invoke,nativeWindow}) {
     }}
   }
   async function refresh(){
+    if(tab==='cards'){await loadCards();return;}
     const version=contextGeneration;
     const resetIds=new Set([...expandedCycles,...visibleResetCycles]);
-    try{await invoke('get_live_rate_limits');if(!active||version!==contextGeneration||!await discoverHistory(false,true))return;if(tab==='consumption')await load(true);else{render();for(const id of resetIds){if(!active||version!==contextGeneration||tab!=='resets')break;await loadResetDetails(id,true,expandedCycles.has(id));}}}
+    try{await invoke('get_live_rate_limits');if(!active||version!==contextGeneration)return;await loadCards();if(!await discoverHistory(false,true))return;if(tab==='consumption')await load(true);else{render();for(const id of resetIds){if(!active||version!==contextGeneration||tab!=='resets')break;await loadResetDetails(id,true,expandedCycles.has(id));}}}
     catch(e){if(version===contextGeneration){error=String(e);render();}}
-  }
-  async function refreshChanged(threadIds){
-    const version=generation,context=contextGeneration,currentTab=tab;
-    ++indexRevision;
-    try{
-    if(tab==='consumption'&&report){
-      const selected=query();
-      const data=await invoke('get_usage_consumption',{query:{...selected,threadIds},refresh:true});
-      if(!active||version!==generation||context!==contextGeneration||tab!==currentTab)return;
-      report=data;
-      roundReports.clear();
-      cycleReports.clear();rememberCycleTotals(selected,data.totals);render();
-      for(const id of [...expanded]){
-        if(!active||version!==generation||context!==contextGeneration||tab!==currentTab)break;
-        await loadChatDetails(id);
-      }
-    }else if(tab==='resets'){
-      const needed=new Set([...visibleResetCycles,...expandedCycles]);
-      for(const id of cycleReports.keys())if(!needed.has(id))cycleReports.delete(id);
-      for(const id of needed){
-        if(!active||version!==generation||context!==contextGeneration||tab!==currentTab)break;
-        await loadResetDetails(id,true,expandedCycles.has(id),threadIds);
-      }
-    }
-    }finally{
-      // A view change discards presentation results, not the source changes that produced them.
-      if(context===contextGeneration&&(version!==generation||currentTab!==tab))updates.changed(threadIds);
-    }
   }
   dialog.addEventListener('click',async event=>{
     const target=event.target.closest('[data-usage-action]');
@@ -648,7 +696,7 @@ export function createUsageView({invoke,nativeWindow}) {
     if(name==='trend-metric'){trendMetric=key;render();return;}
     if(name==='overview-models'){showAllModels=!showAllModels;render();return;}
     if(name==='expand-group'){const id=target.dataset.id;if(!expandedGroups.delete(id))expandedGroups.add(id);render();return;}
-    if(name==='close'){active=false;++generation;updates.pause();clearTimeout(searchTimer);resetObserver?.disconnect();visibleResetCycles.clear();await nativeWindow?.close();return;}
+    if(name==='close'){active=false;++generation;clearTimeout(searchTimer);resetObserver?.disconnect();visibleResetCycles.clear();await nativeWindow?.close();return;}
     if(name==='minimize'){await nativeWindow?.minimize();return;}
     if(name==='maximize'){await nativeWindow?.toggleMaximize();return;}
     if(name==='cycle-picker'){draft=draft?null:[...selection];render();return;}
@@ -662,12 +710,24 @@ export function createUsageView({invoke,nativeWindow}) {
     }
     if(name==='cancel-cycles'){draft=null;render();return;}
     if(name==='resets'){tab='resets';draft=null;render();return;}
-    if(name==='consumption'){tab='consumption';render();if(!report&&!busy)await load();return;}
+    if(name==='consumption'){tab='consumption';render();if(!busy)await load(mode==='cycles'&&(selection.includes('current')||selection.includes('all')));return;}
+    if(name==='cards'){tab='cards';draft=null;await loadCards();return;}
+    if(name==='expand-five'){
+      const id=target.dataset.id;if(expandedFive.delete(id)){render();return;}
+      expandedFive.add(id);render();
+      if(!cycleReports.has(id)){
+        const version=contextGeneration,interval={from:Number(target.dataset.from),to:target.dataset.to?Number(target.dataset.to):null};
+        cycleReports.set(id,{loading:true});render();
+        try{await ensureIndexed(interval);const data=await invoke('get_usage_consumption',{query:{...interval,group:'model'},refresh:false});if(version===contextGeneration)cycleReports.set(id,{data});}
+        catch(e){if(version===contextGeneration)cycleReports.set(id,{error:String(e)});}
+        if(version===contextGeneration)render();
+      }return;
+    }
     if(name==='refresh'){await refresh();return;}
     if(name==='expand-reset'){
       const id=target.dataset.id;
       if(expandedCycles.delete(id)){render();return;}
-      expandedCycles.add(id);render();await loadResetDetails(id);return;
+      expandedCycles.add(id);render();await loadResetDetails(id,id==='current');return;
     }
     if(name==='sort'){direction=sort===key?-direction:-1;sort=key;render();return;}
     if(name==='expand-chat'){
@@ -713,17 +773,16 @@ export function createUsageView({invoke,nativeWindow}) {
     if(event.target.dataset.usageInput!=='search')return;search=event.target.value;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{void load();},250);
   });
   dialog.addEventListener('keydown',event=>{if(event.key==='Escape'&&draft){event.preventDefault();draft=null;render();}});
-  document.addEventListener?.('visibilitychange',()=>{if(document.hidden)updates.pause();else updates.resume();});
   const controller={
     changed(change){
-      if(change.full){loaded.length=0;++indexRevision;cycleReports.clear();if(active){if(tab==='consumption')void load(true);else render();}}
-      else updates.changed(change.threads||[]);
+      if(change.full){loaded.length=0;++indexRevision;}
     },
     async historyChanged(){
       if(!active)return;
       let previous;try{previous=JSON.stringify(range());}catch{}
       try{if(await readHistory()&&active&&tab==='consumption'&&mode==='cycles'&&previous!==JSON.stringify(range()))await load();}catch{}
     },
+    async cardsChanged(){if(active)await loadCards();},
     async pricesChanged(){
       if(!active)return;
       if(busy){repriceAfterLoad=true;return;}
@@ -748,8 +807,8 @@ export function createUsageView({invoke,nativeWindow}) {
         for(const id of expanded){if(!active||version!==generation||context!==contextGeneration)break;await loadChatDetails(id,true);}
       }catch{ /* Keep previously displayed totals. */ }
     },
-    async open(){const version=contextGeneration;active=true;dialog.show();render();try{if(!await readHistory()||!active)return;let initial;try{initial=JSON.stringify(range());}catch{}await Promise.all([discoverHistory(false,true),tab==='consumption'&&initial?load():Promise.resolve()]);if(active&&version===contextGeneration){if(mode==='cycles'&&!cycles().length){mode='calendar';unit='month';}if(tab==='consumption'&&initial!==JSON.stringify(range()))await load();}}catch(e){if(version===contextGeneration){error=String(e);render();}}},
-    async invalidate(){++contextGeneration;++generation;updates.invalidate();clearTimeout(searchTimer);busy=false;historyLoading=false;historyJobs=0;historyLimit=5;report=null;error='';history={cycles:[]};loaded.length=0;indexing.clear();historyReads.clear();expanded.clear();roundReports.clear();expandedGroups.clear();showAllModels=false;trendMetric='tokens';expandedCycles.clear();cycleReports.clear();choices={projects:[],models:[]};filters={};search='';selection=['current'];mode='cycles';unit='day';anchor=usageDate(new Date());draft=null;group='project';tab='resets';render();if(active)await this.open();},
+    async open(){const version=contextGeneration;active=true;dialog.show();render();try{if(!await readHistory()||!active)return;let initial;try{initial=JSON.stringify(range());}catch{}await Promise.all([discoverHistory(false,true),loadCards(),tab==='consumption'&&initial?load():Promise.resolve()]);if(active&&version===contextGeneration){if(mode==='cycles'&&!cycles().length){mode='calendar';unit='month';}if(tab==='consumption'&&initial!==JSON.stringify(range()))await load();}}catch(e){if(version===contextGeneration){error=String(e);render();}}},
+    async invalidate(){++contextGeneration;++generation;for(const entry of retryRanges.values())clearTimeout(entry.timer);retryRanges.clear();clearTimeout(searchTimer);busy=false;historyLoading=false;historyJobs=0;historyLimit=5;report=null;error='';history={cycles:[]};cardData=null;cardError='';expandedFive.clear();loaded.length=0;indexing.clear();historyReads.clear();expanded.clear();roundReports.clear();expandedGroups.clear();showAllModels=false;trendMetric='tokens';expandedCycles.clear();cycleReports.clear();choices={projects:[],models:[]};filters={};search='';selection=['current'];mode='cycles';unit='day';anchor=usageDate(new Date());draft=null;group='project';tab='resets';render();if(active)await this.open();},
     progress(value){progress=`${t('正在建立消耗索引…')} ${value.done}/${value.total}`;const el=document.getElementById('usage-progress');if(el&&busy)el.textContent=progress;}
   };
   return controller;

@@ -9,6 +9,14 @@ export function turnLatestRequest(data, turnId) {
   return turn?.latestRequest!==undefined?turn.latestRequest:turn&&turnId===data.latestTurnId?data.latestRequest:null;
 }
 
+export function tooltipRequestSpeeds(latest, previous) {
+  const valid = values => values.every(value => Number.isFinite(value) && value >= 0);
+  const current = [latest?.requestSpeed, latest?.tokenSpeed];
+  if (valid(current)) return current;
+  const prior = [previous?.latestRequestSpeed, previous?.latestTokenSpeed];
+  return valid(prior) ? prior : [null, null];
+}
+
 export function chatSpeedActive(chat) {
   return Boolean(chat.working && !['completed','failed','interrupted'].includes(chat.executionStatus)
     && !(chat.generation?.turnId===chat.turnId && chat.generation?.phase==='user'));

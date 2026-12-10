@@ -56,6 +56,6 @@ Click **Details** in the lower right of the notice to compare model usage or vie
 
 ## 5. Adjust the window and appearance
 
-Use the window mode button just left of Minimize to switch between **Normal**, **Show with Codex**, and **Always on top**. Switching to **Show with Codex** fits the pane to the chat list once. You can move or resize it afterward. To fit again, switch to another mode and back.
+Use the window mode button just left of Minimize to switch between **Normal**, **Show with Codex**, and **Always on top**. **Show with Codex** follows Codex visibility and keeps Pane fitted to its chat list. Switch to **Normal** to move or resize Pane independently.
 
 Open **Settings** from the app icon to change the theme, language, font size, or bold text. You can also show model labels in Recent activity and All chats. The label updates when a new turn starts and Pane receives its model and reasoning effort. Use the Windows system tray to quit Pane.

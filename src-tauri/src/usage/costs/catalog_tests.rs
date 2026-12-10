@@ -23,11 +23,11 @@ fn fixture() -> tempfile::TempDir {
     let db = database(dir.path()).unwrap();
     let stamp = serde_json::to_string(&signature(dir.path(), "chat", &log).unwrap()).unwrap();
     db.execute(
-        "INSERT INTO usage_threads VALUES('chat',?1,'Old name','known','Known project',NULL,NULL)",
+        "INSERT INTO scoped_usage_threads VALUES('chat',?1,'Old name','known','Known project',NULL,NULL)",
         [stamp],
     )
     .unwrap();
-    db.execute("INSERT INTO usage_requests VALUES('chat','request',1000,?1)", [r#"{"model":"gpt-5.4","tier":null,"input":100,"cached":90,"output":20,"reasoning":5,"writes":null}"#]).unwrap();
+    db.execute("INSERT INTO scoped_usage_requests VALUES('chat','request',1000,?1)", [r#"{"model":"gpt-5.4","tier":null,"input":100,"cached":90,"output":20,"reasoning":5,"writes":null}"#]).unwrap();
     dir
 }
 
@@ -38,7 +38,7 @@ fn index_without_catalog_preserves_known_project() {
     let db = database(dir.path()).unwrap();
     let project: (String, String) = db
         .query_row(
-            "SELECT project_id,project FROM usage_threads WHERE id='chat'",
+            "SELECT project_id,project FROM scoped_usage_threads WHERE id='chat'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -60,7 +60,7 @@ fn invalid_catalog_cannot_erase_known_project() {
         let db = database(dir.path()).unwrap();
         let project: String = db
             .query_row(
-                "SELECT project_id FROM usage_threads WHERE id='chat'",
+                "SELECT project_id FROM scoped_usage_threads WHERE id='chat'",
                 [],
                 |r| r.get(0),
             )
@@ -74,23 +74,14 @@ fn catalog_refresh_changes_groups_without_reindexing_requests() {
     let dir = fixture();
     let db = database(dir.path()).unwrap();
     let requests = || {
-        db.prepare("SELECT thread_id,response_id,at,data FROM usage_requests ORDER BY thread_id,response_id").unwrap()
+        db.prepare("SELECT thread_id,response_id,at,data FROM scoped_usage_requests ORDER BY thread_id,response_id").unwrap()
         .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).unwrap()
         .collect::<Result<Vec<_>,_>>().unwrap()
     };
-    let days = || {
-        db.prepare("SELECT day,revision FROM usage_days ORDER BY day")
-            .unwrap()
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-    };
     let before_requests = requests();
-    let before_days = days();
     let before_signature: String = db
         .query_row(
-            "SELECT signature FROM usage_threads WHERE id='chat'",
+            "SELECT signature FROM scoped_usage_threads WHERE id='chat'",
             [],
             |r| r.get(0),
         )
@@ -138,10 +129,9 @@ fn catalog_refresh_changes_groups_without_reindexing_requests() {
         serde_json::to_value(&after.totals).unwrap()
     );
     assert_eq!(requests(), before_requests);
-    assert_eq!(days(), before_days);
     let after_signature: String = db
         .query_row(
-            "SELECT signature FROM usage_threads WHERE id='chat'",
+            "SELECT signature FROM scoped_usage_threads WHERE id='chat'",
             [],
             |r| r.get(0),
         )
@@ -195,7 +185,7 @@ fn live_project_metadata_cache_refresh() {
     let fingerprint = |db: &Connection| {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let mut count = 0u64;
-        let mut statement=db.prepare("SELECT thread_id,response_id,at,data FROM usage_requests ORDER BY thread_id,response_id").unwrap();
+        let mut statement=db.prepare("SELECT thread_id,response_id,at,data FROM scoped_usage_requests ORDER BY thread_id,response_id").unwrap();
         for row in statement
             .query_map([], |r| {
                 Ok((
@@ -227,12 +217,12 @@ fn live_project_metadata_cache_refresh() {
         ("01a216c1-ab80-72c2-afc7-859ad2f3c279", "StockToolNew"),
     ] {
         let before: String = saved
-            .query_row("SELECT project FROM usage_threads WHERE id=?1", [id], |r| {
+            .query_row("SELECT project FROM scoped_usage_threads WHERE id=?1", [id], |r| {
                 r.get(0)
             })
             .unwrap();
         let after: String = db
-            .query_row("SELECT project FROM usage_threads WHERE id=?1", [id], |r| {
+            .query_row("SELECT project FROM scoped_usage_threads WHERE id=?1", [id], |r| {
                 r.get(0)
             })
             .unwrap();

@@ -18,9 +18,7 @@ impl Reads {
         missing: bool,
         result: &Result<Option<ThreadActivity>, String>,
     ) {
-        if path.as_os_str().is_empty() {
-            return;
-        }
+        if path.as_os_str().is_empty() { return; }
         let error = match result {
             Ok(_) if missing => Some("open kind=NotFound".into()),
             Ok(_) => None,
@@ -43,66 +41,35 @@ impl Reads {
                     None => logger.info(format!("activity_checkpoint batch={batch} operation=load result=recovered previous_attempts={attempts}")),
                 }
             } else if result.is_ok() {
-                logger.debug(format!(
-                    "activity_checkpoint batch={} operation=load result=used",
-                    json!(batch)
-                ));
+                logger.debug(format!("activity_checkpoint batch={} operation=load result=used", json!(batch)));
             }
         }
         let (mut failed, mut recovered) = (Vec::new(), Vec::new());
         for (id, source, error) in reads.rollouts {
             let key = format!("rollout:{id}");
-            let (turn, working, status) = if let Some(chat) =
-                snapshot.chats.iter().find(|chat| chat.id == id)
-            {
+            let (turn, working, status) = if let Some(chat) = snapshot.chats.iter().find(|chat| chat.id == id) {
                 (&chat.turn_id, chat.working, &chat.execution_status)
             } else if let Some(agent) = snapshot.agent_catalog.iter().find(|agent| agent.id == id) {
                 let activity = &agent.activity;
-                (
-                    &activity.turn_id,
-                    activity.working,
-                    &activity.execution_status,
-                )
+                (&activity.turn_id, activity.working, &activity.execution_status)
             } else {
                 continue;
             };
-            let fallback = if working {
-                "working"
-            } else {
-                status.as_deref().unwrap_or("no_work_evidence")
-            };
-            let signature = error
-                .as_ref()
-                .map(|error| json!([error, source, turn, fallback]).to_string());
-            let Some(attempts) = logger.issue(&key, signature.as_deref()) else {
-                continue;
-            };
+            let fallback = if working { "working" } else { status.as_deref().unwrap_or("no_work_evidence") };
+            let signature = error.as_ref().map(|error| json!([error, source, turn, fallback]).to_string());
+            let Some(attempts) = logger.issue(&key, signature.as_deref()) else { continue; };
             if let Some(error) = error {
-                failed.push(
-                    json!({"chat":id, "turn":turn, "source":source, "error":error,
+                failed.push(json!({"chat":id, "turn":turn, "source":source, "error":error,
                     "fallback":fallback,
-                    "previous_attempts":attempts}),
-                );
+                    "previous_attempts":attempts}));
             } else {
-                recovered.push(
-                    json!({"chat":id, "turn":turn, "source":source, "failed_attempts":attempts}),
-                );
+                recovered.push(json!({"chat":id, "turn":turn, "source":source, "failed_attempts":attempts}));
             }
         }
         for (rows, label) in [(failed, "failed"), (recovered, "recovered")] {
-            if rows.is_empty() {
-                continue;
-            }
-            let message = format!(
-                "rollout_read batch={} result={label} rows={}",
-                json!(batch),
-                Value::Array(rows)
-            );
-            if label == "failed" {
-                logger.warn(message);
-            } else {
-                logger.info(message);
-            }
+            if rows.is_empty() { continue; }
+            let message = format!("rollout_read batch={} result={label} rows={}", json!(batch), Value::Array(rows));
+            if label == "failed" { logger.warn(message); } else { logger.info(message); }
         }
     }
 }

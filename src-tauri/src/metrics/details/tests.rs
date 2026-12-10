@@ -33,11 +33,26 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn persisted_details_reopen_without_reparsing_and_rename_only_changes_the_label(){
+    let dir=fixture();let home=dir.path();crate::usage::context::confirm(home,Some("persisted")).unwrap();
+    let first=read(home,"main",0,None).unwrap();invalidate(home,"main");
+    crate::rollout_log::read_stats(true);
+    let second=read(home,"main",0,None).unwrap();
+    assert_eq!(first.summary.total_tokens,second.summary.total_tokens);
+    assert_eq!(crate::rollout_log::read_stats(false).bytes,0);
+    rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap().execute("UPDATE threads SET title='Renamed' WHERE id='main'",[]).unwrap();
+    assert_eq!(read(home,"main",0,None).unwrap().title,"Renamed");
+    assert_eq!(crate::rollout_log::read_stats(false).bytes,0);
+    crate::storage::results::invalidate_chat(home,"main").unwrap();
+    read(home,"main",0,None).unwrap();assert!(crate::rollout_log::read_stats(false).bytes>0,"a state-change invalidation catches same-second completion");
+}
+
+#[test]
 fn title_totals_match_own_consumption_and_hide_partial_prices() {
     use crate::usage::costs::chat_title_totals;
     let dir = fixture();
     let home = dir.path();
-    crate::usage::context::confirm(home, Some("title-test")).unwrap();
+    crate::usage::context::confirm(home,Some("title-test")).unwrap();
     let file_path = home.join("main.jsonl");
     let mut file = std::fs::File::create(&file_path).unwrap();
     writeln!(
@@ -47,6 +62,7 @@ fn title_totals_match_own_consumption_and_hide_partial_prices() {
     )
     .unwrap();
     let append_turn = |file: &mut std::fs::File, id, model, tier, input, cached, output| {
+        rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap().execute("UPDATE threads SET updated_at=updated_at+1 WHERE id='main'",[]).unwrap();
         for record in [
             json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"main","thread_settings":{"service_tier":tier}}}),
             json!({"type":"event_msg","payload":{"type":"task_started","thread_id":"main","turn_id":id,"turn_attribution":{"turn_trigger":"composer"}}}),
@@ -76,32 +92,15 @@ fn title_totals_match_own_consumption_and_hide_partial_prices() {
     let totals = chat_title_totals(home, "main").unwrap();
     assert_eq!(totals.turn_count, page.summary.turn_count);
     assert_eq!(totals.turn_count, 2);
-    let db = crate::usage::context::database(home).unwrap();
-    let saved: String = db
-        .query_row(
-            "SELECT data FROM usage_title_totals WHERE thread_id='main'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    for version in [None, Some(1), Some(2)] {
-        let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
-        if let Some(version) = version {
-            old[3] = version.into();
-        } else {
-            old.as_array_mut().unwrap().pop();
-        }
-        old[0]["turnCount"] = 999.into();
-        db.execute(
-            "UPDATE usage_title_totals SET data=?1 WHERE thread_id='main'",
-            [old.to_string()],
-        )
-        .unwrap();
-        assert_eq!(
-            chat_title_totals(home, "main").unwrap().turn_count,
-            2,
-            "old title totals must not retain the former counting rule"
-        );
+    let key=format!("title|{}|{}|main",crate::usage::pricing::POLICY_VERSION,crate::usage::live_memory::context(home).unwrap());
+    let saved=crate::usage::live_memory::totals_get(&key).unwrap();
+    let (signature,saved):(String,String)=serde_json::from_slice(&saved).unwrap();
+    for version in [None,Some(1),Some(2)] {
+        let mut old:serde_json::Value=serde_json::from_str(&saved).unwrap();
+        if let Some(version)=version {old[3]=version.into();} else {old.as_array_mut().unwrap().pop();}
+        old[0]["turnCount"]=999.into();
+        crate::usage::live_memory::totals_put(key.clone(),serde_json::to_vec(&(signature.clone(),old.to_string())).unwrap());
+        assert_eq!(chat_title_totals(home,"main").unwrap().turn_count,2,"old title totals must not retain the former counting rule");
     }
     assert_eq!(totals.total_tokens, Some(122_000));
     assert_eq!(
@@ -137,24 +136,13 @@ fn title_totals_match_own_consumption_and_hide_partial_prices() {
 
 #[test]
 fn title_details_and_usage_share_price_at_each_settlement() {
-    use crate::{
-        rollout_log::read_stats,
-        usage::{context, costs, pricing},
-    };
+    use crate::{rollout_log::read_stats, usage::{context, costs, pricing}};
     let dir = fixture();
     let home = dir.path();
     context::confirm(home, Some("pricing-test")).unwrap();
     let mut file = std::fs::File::create(home.join("main.jsonl")).unwrap();
-    writeln!(
-        file,
-        "{}",
-        json!({"type":"session_meta","payload":{"id":"main"}})
-    )
-    .unwrap();
-    for (index, time) in ["11:59:59.999", "12:00:00.000", "12:00:00.001"]
-        .iter()
-        .enumerate()
-    {
+    writeln!(file,"{}",json!({"type":"session_meta","payload":{"id":"main"}})).unwrap();
+    for (index, time) in ["11:59:59.999","12:00:00.000","12:00:00.001"].iter().enumerate() {
         let turn = format!("turn-{index}");
         let stamp = format!("2026-11-26T{time}Z");
         for record in [
@@ -163,85 +151,48 @@ fn title_details_and_usage_share_price_at_each_settlement() {
             json!({"type":"token_usage_record","timestamp":stamp,"payload":{"thread_id":"main","turn_id":turn,"response_id":format!("r-{index}"),"usage":{"input_tokens":100_000,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0}}}),
             json!({"type":"event_msg","timestamp":stamp,"payload":{"type":"task_complete","turn_id":turn}}),
         ] {
-            writeln!(file, "{record}").unwrap();
+            writeln!(file,"{record}").unwrap();
         }
     }
     drop(file);
     let scanned = std::time::Instant::now();
     read_stats(true);
-    let first_title = costs::chat_title_totals(home, "main").unwrap();
-    let cold = (scanned.elapsed(), read_stats(false).bytes);
+    let first_title = costs::chat_title_totals(home,"main").unwrap();
+    let cold = (scanned.elapsed(),read_stats(false).bytes);
     let cached = std::time::Instant::now();
     read_stats(true);
-    let warm_title = costs::chat_title_totals(home, "main").unwrap();
-    let warm = (cached.elapsed(), read_stats(false).bytes);
-    assert_eq!(warm.1, 0);
-    assert_eq!(first_title.api_usd, warm_title.api_usd);
+    let warm_title = costs::chat_title_totals(home,"main").unwrap();
+    let warm = (cached.elapsed(),read_stats(false).bytes);
+    assert_eq!(warm.1,0);
+    assert_eq!(first_title.api_usd,warm_title.api_usd);
     println!("three-request own totals: cold={cold:?}, warm={warm:?}");
-    let source = read(home, "main", 0, None).unwrap();
-    let summary = read_summary(home, "main").unwrap();
-    let price = |data: ChatMetrics| {
-        serde_json::to_value(data.consumption).unwrap()["totals"]["costUsd"]
-            .as_f64()
-            .unwrap()
-    };
-    let report = || {
-        serde_json::to_value(costs::report(home, Default::default()).unwrap()).unwrap()["totals"]
-            ["costUsd"]
-            .as_f64()
-            .unwrap()
-    };
-    let close = |value: f64, expected: f64| {
-        assert!((value - expected).abs() < 1e-10, "{value} vs {expected}")
-    };
-    for value in [
-        first_title.api_usd.unwrap(),
-        price(source.clone()),
-        price(summary),
-        report(),
-    ] {
-        close(value, 1.2);
-    }
+    let source = read(home,"main",0,None).unwrap();
+    let summary = read_summary(home,"main").unwrap();
+    let price = |data: ChatMetrics| serde_json::to_value(data.consumption).unwrap()["totals"]["costUsd"].as_f64().unwrap();
+    let report = || serde_json::to_value(costs::report(home, Default::default()).unwrap()).unwrap()["totals"]["costUsd"].as_f64().unwrap();
+    let close = |value: f64,expected: f64| assert!((value-expected).abs()<1e-10,"{value} vs {expected}");
+    for value in [first_title.api_usd.unwrap(), price(source.clone()),price(summary),report()] { close(value,1.2); }
 
     let table = |at: &str| {
         let mut text = format!("# Pricing\nPrices per 1M tokens.\n### Standard pricing data\n| Model | Input | Output | Cached input |\n| --- | --- | --- | --- |\n| gpt-5.6-sol{at} | $5 | $30 | $0.5 |\n");
-        for tier in ["Batch", "Flex", "Fast", "Ultrafast"] {
+        for tier in ["Batch","Flex","Fast","Ultrafast"] {
             text.push_str(&format!("### {tier} pricing data\n| Model | Input | Output | Cached input |\n| --- | --- | --- | --- |\n| gpt-fixture | $3 | $0 | - |\n"));
         }
         text
     };
-    let boundary = (time::OffsetDateTime::parse(
-        "2026-11-26T12:00:00Z",
-        &time::format_description::well_known::Rfc3339,
-    )
-    .unwrap()
-    .unix_timestamp_nanos()
-        / 1_000_000) as i64;
-    for (label, expected) in [("", 1.4), (" (effective 2026-11-26T11:59:59.999Z)", 1.5)] {
+    let boundary = (time::OffsetDateTime::parse("2026-11-26T12:00:00Z",
+        &time::format_description::well_known::Rfc3339).unwrap().unix_timestamp_nanos()/1_000_000) as i64;
+    for (label,expected) in [("",1.4),(" (effective 2026-11-26T11:59:59.999Z)",1.5)] {
         assert!(pricing::apply_test_prices(home, &table(label), boundary));
         read_stats(true);
-        close(
-            price(read(home, "main", 0, source.detail_revision.as_deref()).unwrap()),
-            expected,
-        );
-        close(price(read_summary(home, "main").unwrap()), expected);
-        close(report(), expected);
-        assert_eq!(
-            read_stats(false).bytes,
-            0,
-            "pricing changes reuse stored data for details and reports"
-        );
-        close(
-            costs::chat_title_totals(home, "main")
-                .unwrap()
-                .api_usd
-                .unwrap(),
-            expected,
-        );
-        assert!(
-            read_stats(false).bytes < 200,
-            "title repricing checks only its saved log guards"
-        );
+        close(price(read(home,"main",0,source.detail_revision.as_deref()).unwrap()),expected);
+        close(price(read_summary(home,"main").unwrap()),expected);
+        close(report(),expected);
+        assert_eq!(read_stats(false).bytes,0, "pricing changes reuse stored data for details and reports");
+        close(costs::chat_title_totals(home,"main").unwrap().api_usd.unwrap(),expected);
+        read_stats(true);
+        close(costs::chat_title_totals(home,"main").unwrap().api_usd.unwrap(),expected);
+        assert_eq!(read_stats(false).bytes,0,"after an on-demand price refresh the title cache is reused");
     }
 }
 
@@ -310,6 +261,7 @@ fn only_direct_children_are_listed_and_child_details_keep_normal_statistics() {
     ] {
         writeln!(file, "{value}").unwrap();
     }
+    db.execute("UPDATE threads SET updated_at=updated_at+1 WHERE id='child'",[]).unwrap();
     let summary = read_summary(home, "child").unwrap();
     assert_eq!(
         summary.summary.output_tokens,
@@ -431,6 +383,7 @@ fn compact_pages_retain_summary_counts_and_never_reparse_for_paging() {
         first.detail_revision,
         "an active log cannot change a frozen pagination snapshot"
     );
+    rusqlite::Connection::open(home.join("state_5.sqlite")).unwrap().execute("UPDATE threads SET updated_at=updated_at+1 WHERE id='main'",[]).unwrap();
     let reopened = read(home, "main", 0, None).unwrap();
     assert_ne!(reopened.detail_revision, first.detail_revision);
     crate::usage::context::confirm(home, Some("another")).unwrap();
@@ -461,6 +414,7 @@ fn ten_thousand_requests_and_activities_are_not_in_the_view_payload() {
         .iter()
         .all(|t| t.requests.capacity() == 0 && t.activities.capacity() == 0));
     let entry = Entry {
+        all_summary:data.summary.clone(),
         signature: String::new(),
         context: String::new(),
         revision: "test".into(),

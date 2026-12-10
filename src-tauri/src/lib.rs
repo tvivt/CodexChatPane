@@ -1,6 +1,6 @@
-mod chat_list_align;
 pub mod chat_tree;
 mod codex_app_mcp;
+mod chat_list_align;
 mod desktop_logs;
 mod diagnostics;
 mod metrics;
@@ -9,6 +9,7 @@ mod radar;
 mod rollout_log;
 mod source;
 mod source_watch;
+mod storage;
 mod usage;
 mod window_attach;
 
@@ -30,11 +31,7 @@ use tauri::{
 };
 
 #[derive(Default)]
-struct SnapshotState(
-    Mutex<Option<SourceSnapshot>>,
-    AtomicU64,
-    Mutex<source::backend_trace::Journal>,
-);
+struct SnapshotState(Mutex<Option<SourceSnapshot>>, AtomicU64, Mutex<source::backend_trace::Journal>);
 
 #[derive(Default)]
 struct ChatTreePicker(tauri::async_runtime::Mutex<Option<serde_json::Value>>);
@@ -42,6 +39,7 @@ struct ChatTreePicker(tauri::async_runtime::Mutex<Option<serde_json::Value>>);
 const CHAT_TREE_PICKER_LABEL: &str = "chat-tree-picker";
 
 struct RemoteDebuggingPort(u16);
+struct WebviewDataDir(PathBuf);
 
 #[derive(Clone, Deserialize, Serialize)]
 struct InternalTestEvent {
@@ -178,6 +176,7 @@ struct ToolConfig {
     codex_mcp_enabled: Option<bool>,
     #[serde(default)]
     log_level: diagnostics::Level,
+    quota_refresh_minutes: u8,
     remote_debugging_port: u16,
 }
 
@@ -210,6 +209,7 @@ impl Default for ToolConfig {
             codex_radar_enabled: false,
             codex_mcp_enabled: None,
             log_level: diagnostics::Level::default(),
+            quota_refresh_minutes: 3,
             remote_debugging_port: 0,
         }
     }
@@ -228,6 +228,7 @@ fn normalize_tool_config(mut config: ToolConfig) -> Result<ToolConfig, String> {
     config.font_tab = clamp_font(config.font_tab).ok_or("工具配置值无效")?;
     config.font_pane = clamp_font(config.font_pane).ok_or("工具配置值无效")?;
     config.font_row = clamp_font(config.font_row).ok_or("工具配置值无效")?;
+    config.quota_refresh_minutes = config.quota_refresh_minutes.clamp(1, 10);
     if let Some(width) = config.window_width {
         config.window_width = Some(clamp_window_width(width).ok_or("工具配置值无效")?);
     }
@@ -301,10 +302,7 @@ fn save_tool_config(
         config.codex_radar_enabled = saved.codex_radar_enabled;
     }
     write_tool_config(&app, &config)?;
-    if saved
-        .as_ref()
-        .is_none_or(|saved| saved.theme != config.theme)
-    {
+    if saved.as_ref().is_none_or(|saved| saved.theme != config.theme) {
         let _ = app.emit("pane-theme-changed", &config.theme);
     }
     logger.set_level(config.log_level);
@@ -325,11 +323,21 @@ async fn get_catalog_snapshot(app: tauri::AppHandle, batch_id: Option<u64>) -> S
     load_snapshot(app, true, batch_id).await
 }
 
-async fn load_snapshot(
-    app: tauri::AppHandle,
-    _catalog_only: bool,
-    batch_id: Option<u64>,
-) -> SourceSnapshot {
+#[tauri::command]
+async fn get_codex_chat_selection(window: tauri::WebviewWindow) -> Option<(String, String)> {
+    if window.label() != "main" {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let app = window.app_handle().clone();
+        return tauri::async_runtime::spawn_blocking(move || desktop_logs::selection::current(app)).await.ok().flatten();
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+async fn load_snapshot(app: tauri::AppHandle, _catalog_only: bool, batch_id: Option<u64>) -> SourceSnapshot {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<SnapshotState>();
         for _ in 0..2 {
@@ -448,9 +456,7 @@ async fn load_snapshot(
 async fn get_chat_tree() -> Result<chat_tree::View, serde_json::Value> {
     let home = source::codex_home()?;
     tauri::async_runtime::spawn_blocking(move || chat_tree::view(&home))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| serde_json::json!(error))
+        .await.map_err(|error| error.to_string())?.map_err(|error| serde_json::json!(error))
 }
 
 #[tauri::command]
@@ -470,20 +476,13 @@ async fn change_chat_tree(
             "chat-tree-root" => Operation::Top,
             "chat-tree-dissolve" | "chat-tree-dissolve-all" => Operation::Dissolve {
                 all: action == "chat-tree-dissolve-all",
-                revision: revision
-                    .ok_or_else(|| serde_json::json!("Expected a chat tree revision"))?,
+                revision: revision.ok_or_else(|| serde_json::json!("Expected a chat tree revision"))?,
             },
-            "prune" => {
-                return chat_tree::prune(&home, ids).map_err(|error| serde_json::json!(error))
-            }
+            "prune" => return chat_tree::prune(&home, ids).map_err(|error| serde_json::json!(error)),
             _ => return Err(serde_json::json!("Unknown chat-tree action")),
         };
-        chat_tree::change(&home, ids, operation)
-            .map(|(view, _, _)| view)
-            .map_err(|error| serde_json::json!(error))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+        chat_tree::change(&home, ids, operation).map(|(view, _, _)| view).map_err(|error| serde_json::json!(error))
+    }).await.map_err(|error| error.to_string())??;
     if window.label() == CHAT_TREE_PICKER_LABEL {
         let _ = app.emit_to("main", "pane-chat-tree-changed", ());
     }
@@ -491,19 +490,11 @@ async fn change_chat_tree(
 }
 
 #[tauri::command]
-async fn get_chat_tree_picker(
-    window: tauri::Window,
-    state: tauri::State<'_, ChatTreePicker>,
-) -> Result<serde_json::Value, String> {
+async fn get_chat_tree_picker(window: tauri::Window, state: tauri::State<'_, ChatTreePicker>) -> Result<serde_json::Value, String> {
     if window.label() != CHAT_TREE_PICKER_LABEL {
         return Err("Expected the chat tree picker window".into());
     }
-    state
-        .0
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| "No active chat tree picker".into())
+    state.0.lock().await.clone().ok_or_else(|| "No active chat tree picker".into())
 }
 
 #[tauri::command]
@@ -526,13 +517,10 @@ fn open_chat_tree_picker_window(app: &tauri::AppHandle) -> Result<(), String> {
         picker.show().map_err(|error| error.to_string())?;
         picker.unminimize().map_err(|error| error.to_string())?;
         picker.set_focus().map_err(|error| error.to_string())?;
-        return app
-            .emit_to(CHAT_TREE_PICKER_LABEL, "chat-tree-picker-open", ())
+        return app.emit_to(CHAT_TREE_PICKER_LABEL, "chat-tree-picker-open", ())
             .map_err(|error| error.to_string());
     }
-    let main = app
-        .get_webview_window("main")
-        .ok_or("Pane window unavailable")?;
+    let main = app.get_webview_window("main").ok_or("Pane window unavailable")?;
     let mut builder = WebviewWindowBuilder::new(
         app,
         CHAT_TREE_PICKER_LABEL,
@@ -546,7 +534,7 @@ fn open_chat_tree_picker_window(app: &tauri::AppHandle) -> Result<(), String> {
     .skip_taskbar(true)
     .visible(false)
     .center()
-    .data_directory(app_data_dir()?);
+    .data_directory(app.state::<WebviewDataDir>().0.clone());
     #[cfg(windows)]
     {
         builder = builder.owner(&main).map_err(|error| error.to_string())?;
@@ -555,12 +543,10 @@ fn open_chat_tree_picker_window(app: &tauri::AppHandle) -> Result<(), String> {
         builder = builder.additional_browser_args(&args);
     }
     let picker = builder.build().map_err(|error| error.to_string())?;
-    window_attach::hide_taskbar(&picker, &app.state::<diagnostics::Logger>());
-    if let (Ok(Some(monitor)), Ok(origin), Ok(main_size)) = (
-        main.current_monitor(),
-        main.outer_position(),
-        main.outer_size(),
-    ) {
+    window_attach::hide_taskbar(&picker,&app.state::<diagnostics::Logger>());
+    if let (Ok(Some(monitor)), Ok(origin), Ok(main_size)) =
+        (main.current_monitor(), main.outer_position(), main.outer_size())
+    {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
         let width = (420.0 * scale).round() as i32;
@@ -684,13 +670,7 @@ async fn get_chat_activity(
 }
 
 #[tauri::command]
-async fn get_chat_service_tiers(
-    app: tauri::AppHandle,
-    thread_ids: Vec<String>,
-    expected_turns: Option<std::collections::HashMap<String, Option<String>>>,
-    include_turn_details: Option<bool>,
-    include_tier: Option<bool>,
-) -> Result<Vec<source::ChatTurnConfigReply>, String> {
+async fn get_chat_service_tiers(app: tauri::AppHandle, thread_ids: Vec<String>, expected_turns: Option<std::collections::HashMap<String, Option<String>>>, include_turn_details: Option<bool>, include_tier: Option<bool>) -> Result<Vec<source::ChatTurnConfigReply>, String> {
     if thread_ids.iter().any(|id| !is_thread_id(id)) {
         return Err("Chat ID 格式无效".into());
     }
@@ -700,36 +680,16 @@ async fn get_chat_service_tiers(
         let chats = {
             let state = app.state::<SnapshotState>();
             let guard = state.0.lock().map_err(|error| error.to_string())?;
-            let snapshot = guard
-                .as_ref()
-                .filter(|snapshot| snapshot.source_identity.as_ref() == Some(&identity))
-                .ok_or("快照尚未加载或日志来源已切换")?;
-            snapshot
-                .chats
-                .iter()
-                .filter(|chat| {
-                    ids.contains(&chat.id)
-                        && expected_turns
-                            .as_ref()
-                            .and_then(|turns| turns.get(&chat.id))
-                            .is_none_or(|turn| turn == &chat.turn_id)
-                })
-                .map(|chat| chat.as_ref().clone())
-                .collect::<Vec<_>>()
+            let snapshot = guard.as_ref().filter(|snapshot| snapshot.source_identity.as_ref() == Some(&identity)).ok_or("快照尚未加载或日志来源已切换")?;
+            snapshot.chats.iter().filter(|chat| ids.contains(&chat.id) && expected_turns.as_ref()
+                .and_then(|turns| turns.get(&chat.id)).is_none_or(|turn| turn == &chat.turn_id)).map(|chat|chat.as_ref().clone()).collect::<Vec<_>>()
         };
-        let tiers = source::read_chat_turn_tiers(
-            &source::codex_home()?,
-            &chats,
-            include_turn_details.unwrap_or(false),
-            include_tier.unwrap_or(true),
-        );
+        let tiers = source::read_chat_turn_tiers(&source::codex_home()?, &chats, include_turn_details.unwrap_or(false), include_tier.unwrap_or(true));
         if identity != source::snapshot_identity()? {
             return Err("日志来源已切换，请重新读取目录".into());
         }
         Ok(tiers)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -836,14 +796,8 @@ async fn run_codex_action(
 }
 
 #[tauri::command]
-async fn mark_codex_threads_read(
-    mut targets: Vec<source::UnreadVersion>,
-) -> Result<Vec<(String, String)>, String> {
-    if targets.is_empty()
-        || targets
-            .iter()
-            .any(|target| !is_thread_id(&target.thread_id))
-    {
+async fn mark_codex_threads_read(mut targets: Vec<source::UnreadVersion>) -> Result<Vec<(String, String)>, String> {
+    if targets.is_empty() || targets.iter().any(|target| !is_thread_id(&target.thread_id)) {
         return Err("Chat ID 格式无效".into());
     }
     let mut seen = std::collections::HashSet::new();
@@ -903,13 +857,13 @@ async fn open_conversation_preview_window(
         .center()
         .visible(false)
         .focused(true)
-        .data_directory(app_data_dir()?);
+        .data_directory(app.state::<WebviewDataDir>().0.clone());
     if let Some(args) = debug_browser_args(app.state::<RemoteDebuggingPort>().0) {
         builder = builder.additional_browser_args(&args);
     }
-    let window = builder.build().map_err(|error| error.to_string())?;
-    window_attach::hide_taskbar(&window, &app.state::<diagnostics::Logger>());
-    window.show().map_err(|error| error.to_string())?;
+    let window=builder.build().map_err(|error| error.to_string())?;
+    window_attach::hide_taskbar(&window,&app.state::<diagnostics::Logger>());
+    window.show().map_err(|error|error.to_string())?;
     Ok(())
 }
 
@@ -940,13 +894,13 @@ async fn open_chat_metrics_window(app: tauri::AppHandle, thread_id: String) -> R
         .center()
         .visible(false)
         .focused(true)
-        .data_directory(app_data_dir()?);
+        .data_directory(app.state::<WebviewDataDir>().0.clone());
     if let Some(args) = debug_browser_args(app.state::<RemoteDebuggingPort>().0) {
         builder = builder.additional_browser_args(&args);
     }
-    let window = builder.build().map_err(|error| error.to_string())?;
-    window_attach::hide_taskbar(&window, &app.state::<diagnostics::Logger>());
-    window.show().map_err(|error| error.to_string())?;
+    let window=builder.build().map_err(|error| error.to_string())?;
+    window_attach::hide_taskbar(&window,&app.state::<diagnostics::Logger>());
+    window.show().map_err(|error|error.to_string())?;
     Ok(())
 }
 
@@ -972,13 +926,13 @@ async fn open_usage_window(app: tauri::AppHandle) -> Result<(), String> {
     .center()
     .visible(false)
     .focused(true)
-    .data_directory(app_data_dir()?);
+    .data_directory(app.state::<WebviewDataDir>().0.clone());
     if let Some(args) = debug_browser_args(app.state::<RemoteDebuggingPort>().0) {
         builder = builder.additional_browser_args(&args);
     }
-    let window = builder.build().map_err(|e| e.to_string())?;
-    window_attach::hide_taskbar(&window, &app.state::<diagnostics::Logger>());
-    window.show().map_err(|e| e.to_string())?;
+    let window=builder.build().map_err(|e| e.to_string())?;
+    window_attach::hide_taskbar(&window,&app.state::<diagnostics::Logger>());
+    window.show().map_err(|e|e.to_string())?;
     Ok(())
 }
 
@@ -1020,23 +974,16 @@ async fn dismiss_quota_notice(event_id: String) -> Result<(), String> {
 #[tauri::command]
 async fn get_quota_notices(catch_up: Option<bool>) -> Result<usage::ledger::Notices, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let home = source::codex_home()?;
-        if catch_up.unwrap_or(false) {
-            usage::ledger::catch_up_notices(&home)?;
-        }
+        let home=source::codex_home()?;
+        if catch_up.unwrap_or(false) { usage::ledger::catch_up_notices(&home)?; }
         usage::ledger::notices(&home)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
 async fn mark_quota_notices_seen(account: String, event_ids: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        usage::ledger::mark_notices_seen(&source::codex_home()?, &account, &event_ids)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || usage::ledger::mark_notices_seen(&source::codex_home()?, &account, &event_ids))
+        .await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -1056,6 +1003,7 @@ async fn get_usage_consumption(
         let home = source::codex_home()?;
         let identity = usage::context::identity(&home)?;
         if refresh.unwrap_or(false) {
+            return usage::jobs::run(format!("cycle|{identity}|{}",serde_json::to_string(&(query.from,query.to,&query.ranges)).map_err(|e|e.to_string())?),180,||{
             usage::costs::index(&home, snapshot.as_ref(), &query, |done, total| {
                 let _ = app.emit_to(
                     "usage-history",
@@ -1063,6 +1011,10 @@ async fn get_usage_consumption(
                     serde_json::json!({"done":done,"total":total}),
                 );
             })?;
+            let report=usage::costs::report(&home,query)?;
+            if usage::context::identity(&home)?!=identity{return Err("账号或日志来源已切换，请重新读取".into());}
+            Ok(report)
+            });
         } else {
             usage::costs::sync_catalog(&home, snapshot.as_ref())?;
         }
@@ -1074,6 +1026,20 @@ async fn get_usage_consumption(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_reset_cards()->Result<serde_json::Value,String>{
+    tauri::async_runtime::spawn_blocking(||{
+        let home=source::codex_home()?;
+        let account=usage::context::account(&home)?;
+        let identity=usage::context::identity(&home)?;
+        let db=storage::db::open(&home)?;
+        let mut stmt=db.prepare("SELECT card_id,status,granted_at,expires_at FROM quota_cards WHERE account=?1 ORDER BY granted_at DESC,card_id").map_err(|e|e.to_string())?;
+        let cards=stmt.query_map([&account],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"grantedAt":r.get::<_,Option<i64>>(2)?,"expiresAt":r.get::<_,Option<i64>>(3)?}))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        if usage::context::identity(&home)?!=identity{return Err("账号或日志来源已切换，请重新读取".into());}
+        Ok(serde_json::json!({"account":account,"cards":cards}))
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -1164,44 +1130,36 @@ async fn get_chat_metrics(
         return Err("Chat ID 格式无效".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let mut data = (|| {
-            let home = source::codex_home()?;
-            if summary_only.unwrap_or(false) {
-                return metrics::details::read_summary(&home, &thread_id);
-            }
-            if !latest_only.unwrap_or(false) {
-                return metrics::details::read(
-                    &home,
-                    &thread_id,
-                    turn_offset.unwrap_or(0),
-                    detail_revision.as_deref(),
-                );
-            }
-            let identity = usage::context::identity(&home).ok();
-            let mut data = metrics::read_latest(&home, &thread_id, turn_id.as_deref())?;
-            if data.usage_batches.is_empty() {
-                data.usage_batches = data
-                    .turns
-                    .iter()
-                    .map(|t| (t.model.clone(), t.service_tier.clone(), t.requests.clone()))
-                    .collect();
-            }
-            // Statistics remain available when quota identity or its optional disk cache is unavailable.
-            if identity.is_some() && identity == usage::context::identity(&home).ok() {
-                let _ = usage::costs::reuse(&home, &data);
-            }
-            metrics::details::strip(&mut data);
-            Ok(data)
+        let mut data=(|| {
+        let home = source::codex_home()?;
+        if summary_only.unwrap_or(false) {
+            return usage::jobs::run(format!("detail|{}|{thread_id}",usage::live_memory::context(&home)?),60,||metrics::details::read_summary(&home, &thread_id));
+        }
+        if !latest_only.unwrap_or(false) {
+            return usage::jobs::run(format!("detail|{}|{thread_id}",usage::live_memory::context(&home)?),60,||metrics::details::read(
+                &home,
+                &thread_id,
+                turn_offset.unwrap_or(0),
+                detail_revision.as_deref(),
+            ));
+        }
+        let identity = usage::context::identity(&home).ok();
+        let mut data = metrics::read_latest(&home, &thread_id, turn_id.as_deref())?;
+        if data.usage_batches.is_empty() {
+            data.usage_batches = data
+                .turns
+                .iter()
+                .map(|t| (t.model.clone(), t.service_tier.clone(), t.requests.clone()))
+                .collect();
+        }
+        // Statistics remain available when quota identity or its optional disk cache is unavailable.
+        if identity.is_some() && identity == usage::context::identity(&home).ok() {
+            let _ = usage::costs::reuse_current(&home, &data,identity.as_deref().unwrap());
+        }
+        metrics::details::strip(&mut data);
+        Ok(data)
         })()?;
-        data.last_activity_at = app
-            .state::<SnapshotState>()
-            .0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .and_then(|s| s.chats.iter().find(|c| c.id == thread_id))
-            .map(|c| c.last_activity_at)
-            .filter(|at| *at > 0);
+        data.last_activity_at=app.state::<SnapshotState>().0.lock().map_err(|e|e.to_string())?.as_ref().and_then(|s|s.chats.iter().find(|c|c.id==thread_id)).map(|c|c.last_activity_at).filter(|at|*at>0);
         Ok(data)
     })
     .await
@@ -1209,32 +1167,51 @@ async fn get_chat_metrics(
 }
 
 #[tauri::command]
-async fn get_chat_title_totals(thread_id: String) -> Result<usage::costs::ChatTitleTotals, String> {
-    if !is_thread_id(&thread_id) {
-        return Err("Chat ID 格式无效".into());
-    }
+async fn get_chat_title_totals(thread_id: String, force:Option<bool>) -> Result<usage::costs::ChatTitleTotals, String> {
+    if !is_thread_id(&thread_id) { return Err("Chat ID 格式无效".into()); }
     tauri::async_runtime::spawn_blocking(move || {
         let identity = source::snapshot_identity()?;
         let home = source::codex_home()?;
         let account = usage::context::identity(&home).ok();
+        if force.unwrap_or(false) {let _=storage::results::invalidate_chat(&home,&thread_id);}
         let totals = usage::costs::chat_title_totals(&home, &thread_id)?;
-        if identity != source::snapshot_identity()?
-            || account != usage::context::identity(&home).ok()
-        {
+        if identity != source::snapshot_identity()? || account != usage::context::identity(&home).ok() {
             return Err("账号或日志来源已切换，请重新读取".into());
         }
         Ok(totals)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn log_preview_event(
-    logger: tauri::State<'_, diagnostics::Logger>,
-    message: String,
-    scope: Option<String>,
-) {
+fn warm_chat_title_totals(app:tauri::AppHandle,batch:u32,requests:Vec<(String,String,bool)>)->Result<(),String>{
+    if requests.len()>2048||requests.iter().any(|(id,key,_)|!is_thread_id(id)||key.len()>4096){return Err("统计任务无效".into());}
+    let home=source::codex_home()?;
+    let context=usage::live_memory::context(&home)?;
+    std::thread::Builder::new().name("pane-usage-batch".into()).spawn(move||{
+        let queue=std::sync::Mutex::new(std::collections::VecDeque::from(requests));
+        std::thread::scope(|scope|{
+            for _ in 0..usage::live_memory::MAX_CONCURRENT_CHAT_PARSES {
+                scope.spawn(||loop{
+                    let Some((id,key,force))=queue.lock().ok().and_then(|mut q|q.pop_front()) else{break;};
+                    let result=usage::jobs::run(format!("chat|{context}|{id}"),60,||{
+                        if usage::live_memory::context(&home)?!=context{return Err("统计上下文已变化".to_string());}
+                        if force {let _=storage::results::invalidate_chat(&home,&id);}
+                        let data=usage::costs::chat_title_totals(&home,&id)?;
+                        metrics::details::read(&home,&id,0,None)?;
+                        if usage::live_memory::context(&home)?!=context{return Err("统计上下文已变化".to_string());}
+                        Ok(data)
+                    });
+                    let (data,error)=match result{Ok(data)=>(Some(data),None),Err(error)=>(None,Some(error))};
+                    let _=app.emit("chat-title-totals-ready",serde_json::json!({"batch":batch,"id":id,"key":key,"data":data,"error":error}));
+                });
+            }
+        });
+        let _=app.emit("chat-title-totals-finished",batch);
+    }).map(|_|()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+fn log_preview_event(logger: tauri::State<'_, diagnostics::Logger>, message: String, scope: Option<String>) {
     let message = message.replace('\r', " ").replace('\n', " ");
     let scope = match scope.as_deref() {
         Some("refresh") => "source_refresh",
@@ -1420,19 +1397,34 @@ fn request_close(window: tauri::Window) -> Result<&'static str, String> {
     Ok(handle_close_request(&window))
 }
 
-fn folder_layout_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    app_config_path(app, "folders.json")
+#[tauri::command]
+fn get_folder_layout(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    let _=app;
+    storage::prefs::read_layout(&storage::db::open(&source::codex_home()?)?)
 }
 
 #[tauri::command]
-fn get_folder_layout(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
-    let path = folder_layout_path(&app)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    serde_json::from_str(&fs::read_to_string(path).map_err(|error| error.to_string())?)
-        .map(Some)
-        .map_err(|error| error.to_string())
+fn get_ui_preferences()->Result<serde_json::Map<String,serde_json::Value>,String>{storage::prefs::get(&source::codex_home()?)}
+#[tauri::command]
+fn patch_ui_preferences(patch:serde_json::Map<String,serde_json::Value>)->Result<(),String>{storage::prefs::patch(&source::codex_home()?,&patch)}
+#[tauri::command]
+fn update_chat_pref(chat_id:String,patch:serde_json::Map<String,serde_json::Value>)->Result<(),String>{storage::prefs::patch_chat(&source::codex_home()?,&chat_id,&patch)}
+
+#[tauri::command]
+fn export_data_file()->Result<Option<String>,String>{
+    let Some(path)=rfd::FileDialog::new().set_title("导出数据").set_file_name("CodexChatPane.pane-data.json").add_filter("JSON",&["json"]).save_file() else{return Ok(None);};
+    storage::transfer::export(&source::codex_home()?,&path)?;Ok(Some(path.to_string_lossy().into()))
+}
+#[tauri::command]
+fn select_data_import()->Option<String>{rfd::FileDialog::new().set_title("导入数据").add_filter("JSON",&["json"]).pick_file().map(|p|p.to_string_lossy().into())}
+#[tauri::command]
+fn inspect_data_import(path:String)->Result<storage::transfer::Preview,String>{storage::transfer::inspect(&source::codex_home()?,std::path::Path::new(&path))}
+#[tauri::command]
+fn apply_data_import(app:tauri::AppHandle,path:String,expected_hash:String)->Result<storage::transfer::Summary,String>{
+    let home=source::codex_home()?;
+    let result=usage::context::replace_data(&home,||storage::transfer::apply(&home,std::path::Path::new(&path),&expected_hash))?;
+    usage::pricing::invalidate(&source::codex_home()?);
+    for event in ["pane-chat-tree-changed","pane-data-imported","quota-history-changed","usage-context-changed","pane-prices-changed"]{let _=app.emit(event,());}Ok(result)
 }
 
 fn json_to_toml(value: &serde_json::Value) -> Result<toml::Value, String> {
@@ -1565,7 +1557,7 @@ fn parse_exported_contents(contents: &str) -> Result<serde_json::Value, String> 
 
 #[tauri::command]
 fn export_config_file(payload: serde_json::Value) -> Result<Option<String>, String> {
-    let toml = exported_toml(&payload)?;
+    let toml = exported_toml(&storage::transfer::config_only(payload))?;
     if toml.len() > 5 * 1024 * 1024 {
         return Err("配置文件超过 5 MiB".into());
     }
@@ -1586,7 +1578,7 @@ fn export_config_file(payload: serde_json::Value) -> Result<Option<String>, Stri
 
 #[tauri::command]
 fn parse_exported_config(contents: String) -> Result<serde_json::Value, String> {
-    parse_exported_contents(&contents)
+    parse_exported_contents(&contents).map(storage::transfer::config_only)
 }
 
 #[tauri::command]
@@ -1594,9 +1586,11 @@ fn save_folder_layout(app: tauri::AppHandle, layout: serde_json::Value) -> Resul
     if !layout.is_object() {
         return Err("文件夹布局无效".into());
     }
-    write_folder_layout(&folder_layout_path(&app)?, &layout)
+    let _=app;
+    storage::prefs::save_layout(&source::codex_home()?,&layout)
 }
 
+#[cfg(test)]
 fn write_folder_layout(path: &std::path::Path, layout: &serde_json::Value) -> Result<(), String> {
     if fs::read(path)
         .ok()
@@ -1715,7 +1709,11 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app_data_dir().map_err(std::io::Error::other)?;
             let isolated_test=app.config().identifier=="com.codexchatpane.isolated-test";
-            let log_path = data_dir.join("logs").join("window-attach.log");
+            storage::paths::set_isolated(isolated_test);
+            let home=source::codex_home().map_err(std::io::Error::other)?;
+            let webview_dir=storage::paths::webview_data_dir(&home).map_err(std::io::Error::other)?;
+            app.manage(WebviewDataDir(webview_dir.clone()));
+            let log_path = storage::paths::runtime_dir(&home).join("logs/window-attach.log");
             let logger = diagnostics::Logger::new(log_path.clone(), diagnostics::Level::default());
             let mut debug_port = 0;
             match read_tool_config(app.handle()) {
@@ -1728,6 +1726,7 @@ pub fn run() {
             }
             app.manage(RemoteDebuggingPort(debug_port));
             app.manage(logger.clone());
+            usage::jobs::set_logger(logger.clone());
             let mut builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("CodexChatPane")
@@ -1741,7 +1740,7 @@ pub fn run() {
                     .disable_drag_drop_handler()
                     .visible(false)
                     .focused(!isolated_test)
-                    .data_directory(data_dir.clone());
+                    .data_directory(webview_dir);
             if isolated_test {
                 builder=builder.initialization_script(format!("window.__PANE_TEST_INSTANCE__={};",serde_json::json!({"identifier":app.config().identifier,"pid":std::process::id(),"dataDirectory":data_dir,"token":std::env::var("PANE_TEST_TOKEN").unwrap_or_default()})));
             }
@@ -1805,6 +1804,7 @@ pub fn run() {
             radar::hide_codex_radar,
             get_snapshot,
             get_catalog_snapshot,
+            get_codex_chat_selection,
             get_chat_tree,
             change_chat_tree,
             get_chat_tree_picker,
@@ -1832,6 +1832,8 @@ pub fn run() {
             preview_attachment,
             get_chat_metrics,
             get_chat_title_totals,
+            get_reset_cards,
+            warm_chat_title_totals,
             log_preview_event,
             report_internal_test_event,
             open_project_directory,
@@ -1842,11 +1844,25 @@ pub fn run() {
             minimize_to_tray,
             get_folder_layout,
             save_folder_layout,
+            get_ui_preferences,
+            patch_ui_preferences,
+            update_chat_pref,
+            export_data_file,
+            select_data_import,
+            inspect_data_import,
+            apply_data_import,
             export_config_file,
             parse_exported_config
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running CodexChatPane");
+        .build(tauri::generate_context!())
+        .expect("error while building CodexChatPane")
+        .run(|app,event| {
+            if matches!(event,tauri::RunEvent::Exit) {
+                if let Ok(home)=source::codex_home() {
+                    if let Err(error)=storage::db::checkpoint(&home) {app.state::<diagnostics::Logger>().warn(format!("storage checkpoint failed: {error}"));}
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1964,11 +1980,13 @@ mod tests {
         assert!(parsed.preview_enabled);
         assert_eq!(parsed.codex_mcp_enabled, Some(true));
         assert_eq!(parsed.log_level, diagnostics::Level::Info);
+        assert_eq!(parsed.quota_refresh_minutes, 3);
         let serialized = toml::to_string(&parsed).unwrap();
         assert!(serialized.contains("codexMcpEnabled = true"));
         assert!(serialized.contains("previewEnabled = true"));
         assert!(!serialized.contains("closeToTray"));
         assert!(serialized.contains("logLevel = \"info\""));
+        assert!(serialized.contains("quotaRefreshMinutes = 3"));
         let legacy = toml::from_str::<ToolConfig>(
             "language = \"zh\"\ntheme = \"dark\"\nthemeFamily = \"tokyo\"\nwindowPinned = true\n",
         )
@@ -1983,6 +2001,7 @@ mod tests {
         assert!(!legacy.preview_enabled);
         assert_eq!(legacy.codex_mcp_enabled, None);
         assert_eq!(legacy.log_level, diagnostics::Level::Info);
+        assert_eq!(legacy.quota_refresh_minutes, 3);
         assert!(!toml::to_string(&legacy)
             .unwrap()
             .contains("codexMcpEnabled"));
@@ -2027,6 +2046,7 @@ mod tests {
             font_pane: 21.0,
             font_row: 11.25,
             window_width: Some(252.0),
+            quota_refresh_minutes: 0,
             show_date_bars: true,
             codex_mcp_enabled: None,
             ..ToolConfig::default()
@@ -2036,6 +2056,7 @@ mod tests {
         assert_eq!(config.font_pane, 20.0);
         assert_eq!(config.font_row, 11.5);
         assert_eq!(config.window_width, Some(320.0));
+        assert_eq!(config.quota_refresh_minutes, 1);
         let wide = normalize_tool_config(ToolConfig {
             language: "en".into(),
             theme: "light".into(),
@@ -2046,23 +2067,17 @@ mod tests {
             font_pane: 13.0,
             font_row: 11.5,
             window_width: Some(5120.0),
+            quota_refresh_minutes: 255,
             show_date_bars: true,
             codex_mcp_enabled: None,
             ..ToolConfig::default()
         })
         .unwrap();
         assert_eq!(wide.window_width, Some(4000.0));
+        assert_eq!(wide.quota_refresh_minutes, 10);
         assert_eq!(wide.theme, "light");
         assert_eq!(wide.theme_family, "tokyo");
-        assert_eq!(
-            normalize_tool_config(ToolConfig {
-                theme: "system".into(),
-                ..ToolConfig::default()
-            })
-            .unwrap()
-            .theme,
-            "system"
-        );
+        assert_eq!(normalize_tool_config(ToolConfig {theme:"system".into(),..ToolConfig::default()}).unwrap().theme,"system");
         assert!(normalize_tool_config(ToolConfig {
             language: "".into(),
             theme: "dark".into(),

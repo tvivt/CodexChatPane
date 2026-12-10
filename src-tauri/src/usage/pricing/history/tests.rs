@@ -9,6 +9,30 @@ fn document(standard: &str) -> String {
 }
 
 #[test]
+fn fallback_tracks_standard_and_rechecks_when_official_tier_arrives() {
+    let mut book = Book::default();
+    let mut deps = Dependencies::default();
+    let cost = |book: &Book, at, deps: &mut Dependencies| book.estimate(
+        Some("gpt-6.1-terra"), Some("ultrafast"), 100_000, 0, 0, None, Some(at), deps
+    );
+    assert!((cost(&book, 1000, &mut deps).unwrap() - 0.6).abs() < 1e-10);
+    assert!(deps.missing);
+    let old_stamp = deps.stamp(&book);
+    let rows = vec![official::Row {
+        key: Key { model: "gpt-6.1-terra".into(), tier: "ultrafast".into(), long: false },
+        rates: Rates { input: Some(4.0), output: Some(20.0), cached: Some(0.2), write_30m: None, write_12h: None },
+        effective: None, expires: None,
+    }];
+    assert!(book.apply(rows, 2000));
+    assert!((cost(&book, 1000, &mut Dependencies::default()).unwrap() - 0.6).abs() < 1e-10);
+    assert!((cost(&book, 2000, &mut Dependencies::default()).unwrap() - 0.4).abs() < 1e-10);
+    let mut later = Dependencies::default();
+    cost(&Book::default(), 2000, &mut later);
+    assert_ne!(later.stamp(&book), later.stamp(&Book::default()));
+    assert_eq!(old_stamp, deps.stamp(&book));
+}
+
+#[test]
 fn prices_each_settlement_and_corrects_only_the_affected_span() {
     let mut book = Book::default();
     let estimate = |book: &Book, model: &str, at, deps: &mut Dependencies| {

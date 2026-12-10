@@ -45,6 +45,7 @@ assert.equal(noticeRange(localAt(currentYear,11,25),localAt(currentYear,12,2),{r
 const combined=quotaNoticeMarkup([{...cycle,noticeId:'3'},{...cycle,id:'2-300',minutes:300,noticeId:'3'}]);
 assert.equal((combined.match(/<section>/g)||[]).length,1,'one reset affecting both windows produces one notification');
 assert.ok(combined.includes('data-quota-dismiss="3"') && !combined.includes('W / 5h'), 'window labels are omitted');
+assert.match(quotaNoticeMarkup([{...cycle,id:'5h-only',minutes:300}]), /暂无额度通知/);
 
 const earlier={...cycle,id:'old',startedAt:start-2*86400000,observedStart:start-2*86400000,endedAt:start-86400000,startResetType:null,resetType:null};
 const current={...cycle,id:'live',startedAt:end,observedStart:end,endedAt:null,startResetType:'early'};
@@ -94,11 +95,14 @@ assert.match(mixedNotice,/quota-notice-total.*>60.0%<\/span>/s,'the total cache 
 assert.match(mixedNotice,/quota-notice-total.*>100.0%<\/span>/s,'the total uses the same share column');
 const unpricedNotice=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,totals:{...totals,unpricedRequests:1}}}]]));
 assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includes('>—</span>'), 'unknown prices are not shown as free');
+const unpricedDetails=quotaNoticeMarkup([cycle],new Map([[cycle.id,{data:{...sample,unpricedModels:[{label:'unknown<model>',key:'ultrafast'},{label:'other',key:'priority'}]}}]]));
+assert.ok(unpricedDetails.includes('unknown&lt;model&gt; · Ultrafast')&&unpricedDetails.includes('other · Fast'),'unpriced models and speeds appear below the table with escaped labels');
 {
   const current={...cycle,id:'current-week',startedAt:Date.now()-25*3600000,endedAt:null,resetType:null,remaining:35};
   const markup=quotaNoticeMarkup([cycle,current]);
   assert.equal(noticeTimeText(markup),'进行中');
   assert.ok(markup.includes('(1d1h)')&&markup.includes('quota-notice-type">进行中')&&!markup.includes('重置前剩余'),'current-period header uses elapsed time and its own ongoing label');
+  assert.ok(markup.includes('data-quota-action="refresh-current"')&&!quotaNoticeMarkup([cycle]).includes('refresh-current'),'only an ongoing cycle offers a refresh action');
   assert.ok(quotaNoticeMarkup([{...current,startedAt:null}]).includes('(—)'),'missing starts keep an unknown elapsed time');
   const element={innerHTML:'',hidden:true},calls=[];
   let report=sample,account='current-account',savedCurrent=current;
@@ -119,7 +123,10 @@ assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includ
   assert.ok(element.innerHTML.includes('$0.0200'),'returning to the current period refreshes its model consumption');
   report={...sample,totals:{...totals,costUsd:.03}};
   await view.refresh(true);await new Promise(setImmediate);
-  assert.ok(element.innerHTML.includes('$0.0300'),'quota source updates refresh the visible ongoing model totals');
+  assert.ok(element.innerHTML.includes('$0.0200'),'quota percentage refreshes reuse current totals until the page is opened again');
+  calls.length=0;view.refreshCurrent();await new Promise(setImmediate);
+  assert.ok(calls.some(call=>call.command==='get_usage_consumption'&&call.args.refresh===true),'manual cycle refresh requests a full usage recomputation');
+  assert.ok(element.innerHTML.includes('$0.0300'),'manual refresh replaces the saved current-cycle report with the recomputed result');
   view.close();await view.refresh(true);assert.ok(element.hidden,'ongoing periods stay closed after a manual dismissal');
   account='another-account';savedCurrent=null;await view.refresh();await view.open();
   assert.ok(!element.innerHTML.includes('current-week')&&!element.innerHTML.includes('$0.0300'),'account changes discard the previous current-period report');
@@ -167,7 +174,7 @@ assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includ
 {
   const element={innerHTML:'',hidden:true},calls=[],seen=new Set(),pending=[];
   let account='alpha';
-  let cycles=[{...cycle,id:'10',endedAt:end-1000,resetType:'natural'},{...cycle,id:'20',resetType:'natural_pending'},{...cycle,id:'30',endedAt:end+1000,resetType:'card'}];
+  let cycles=[{...cycle,id:'10',endedAt:end-1000,resetType:'natural'},{...cycle,id:'20',resetType:'natural_pending'},{...cycle,id:'30',endedAt:end+1000,resetType:'card'},{...cycle,id:'40',minutes:300,endedAt:end+2000,resetType:'natural'}];
   const invoke=async(command,args)=>{
     calls.push({command,args});
     if(command==='get_quota_notices')return {account,cycles:cycles.map(c=>({...c,acknowledged:seen.has(account+':'+c.id)}))};
@@ -178,7 +185,9 @@ assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includ
   let view=createQuotaNoticeView({element:()=>element,invoke});
   await view.refresh(false);assert.ok(element.hidden,'startup waits for catch-up before automatically showing old or partial events');
   await view.refresh();await new Promise(setImmediate);
-  assert.equal(calls.filter(x=>x.command==='get_usage_consumption').length,2,'only the displayed event is indexed');
+  assert.equal(calls.filter(x=>x.command==='get_usage_consumption').length,3,'missed Week periods are saved in the background without recalculating complete reports');
+  assert.deepEqual(calls.filter(x=>x.command==='get_usage_consumption').map(x=>[x.args.query.from,x.args.query.to]),
+    [[start,end-1000],[start,end],[start,end+1000]],'only real Week periods are prepared; a newer five-hour reset does not create a popup');
   assert.ok(element.innerHTML.includes('重置卡重置')&&element.innerHTML.includes('$0.0100'));
   assert.match(element.innerHTML,/data-quota-action="prev"[^>]*>‹.*data-quota-action="next"[^>]*disabled.*data-quota-dismiss="30".*quota-notice-footer.*data-quota-action="details"/s);
   assert.deepEqual([...seen],['alpha:10','alpha:20','alpha:30'],'the recovered batch is marked once after presenting its newest row');
@@ -188,7 +197,7 @@ assert.ok(unpricedNotice.includes('quota-notice-total') && unpricedNotice.includ
   view.step(1);view.close();assert.ok(element.hidden);
   cycles=cycles.map(c=>c.id==='20'?{...c,resetType:'card',endedAt:end-1}:c);
   await view.refresh();assert.ok(element.hidden,'a late type or time correction keeps the original notice dismissed');
-  pending[0](sample);await new Promise(setImmediate);assert.ok(element.hidden,'late usage cannot reopen the notice');
+  pending[0]?.(sample);await new Promise(setImmediate);assert.ok(element.hidden,'late usage cannot reopen the notice');
   view=createQuotaNoticeView({element:()=>element,invoke});await view.refresh();assert.ok(element.hidden,'seen history stays closed after restart');
   view.open();assert.ok(element.innerHTML.includes('data-quota-dismiss="30"'));view.step(-1);
   assert.ok(element.innerHTML.includes('重置卡重置')&&noticeTimeText(element.innerHTML)==='2026-10-23 09:59','manual history displays the corrected cycle ending');
@@ -323,7 +332,7 @@ try{
   await view.open();
   assert.ok(dialog.open);
   assert.ok(dialog.innerHTML.indexOf('data-usage-action="resets"')<dialog.innerHTML.indexOf('data-usage-action="consumption"'),'reset history is the first tab');
-  assert.ok(dialog.innerHTML.includes('W 额度重置历史'),'quota details opens on reset history by default');
+  assert.ok(dialog.innerHTML.includes('Week 额度重置历史'),'quota details opens on reset history by default');
   assert.ok(dialog.innerHTML.includes('<th>总 Token</th><th>API 等价</th><th>详情</th>'),'cycle cost appears immediately before details');
   const resetRow=id=>dialog.innerHTML.match(new RegExp(`<tr data-usage-cycle="${id}">(.*?)</tr>`))?.[1];
   assert.ok(resetRow(cycle.id).includes('<td>提前重置</td>')&&!resetRow(cycle.id).includes('<td>重置卡</td>'),'a historical row labels the event that ended it');
@@ -435,7 +444,7 @@ try{
   await click('filter',{field:'projectId',key:''});assert.equal(calls.at(-1).args.query.projectId,'','no project is distinct from all projects');
   await click('clear');assert.equal(calls.at(-1).args.query.projectId,undefined);
   const beforeReset=calls.length;await click('resets');assert.equal(calls.length,beforeReset);
-  assert.ok(dialog.innerHTML.includes('W 额度重置历史')&&!dialog.innerHTML.includes('data-usage-cycle="short"'));
+  assert.ok(dialog.innerHTML.includes('Week 额度重置历史')&&!dialog.innerHTML.includes('data-usage-cycle="short"'));
   assert.ok(!dialog.innerHTML.includes('结束情况')&&!dialog.innerHTML.includes('～'),'reset rows show one compact period without the reset observation range');
   assert.ok(dialog.innerHTML.includes('2026年 10-22 10:00 - 10-23 10:00 (1d0h)'));
   await click('expand-reset',{id:cycle.id});
@@ -522,12 +531,10 @@ try{
   resetPending[1](sample);await newReset;
   assert.ok(!dialog.innerHTML.includes('STALE ACCOUNT MODEL'));
 
-  const updateCalls=[],updatesPending=[],waitUpdates=()=>new Promise(resolve=>setTimeout(resolve,350));
-  let holdUpdates=false;
+  const updateCalls=[],waitUpdates=()=>new Promise(resolve=>setTimeout(resolve,350));
   const updating=createUsageView({invoke:async(command,args)=>{
     updateCalls.push({command,args});
     if(command==='get_quota_history')return {cycles:allCycles};
-    if(args?.query?.threadIds&&holdUpdates)return new Promise(resolve=>updatesPending.push(resolve));
     return {...sample,indexed:true};
   },nativeWindow:{close(){}}});
   const targeted=since=>updateCalls.slice(since).filter(c=>c.args?.refresh&&c.args.query.threadIds);
@@ -536,46 +543,34 @@ try{
     const since=updateCalls.length;
     updating.changed({threads:['changed-thread']});
     await click(action,extra);await waitUpdates();
-    assert.equal(targeted(since).length,1,`${action} preserves the delayed source change`);
-    assert.deepEqual(targeted(since)[0].args.query.threadIds,['changed-thread']);
-    assert.equal(updateCalls.slice(since).filter(c=>c.args?.refresh).length,1,'display changes never fall back to full-range indexing');
+    assert.equal(targeted(since).length,0,`${action} does not recalculate cycle usage on conversation events`);
+    assert.equal(updateCalls.slice(since).filter(c=>c.args?.refresh).length,0,'display changes reuse stored results');
   }
   await click('select-cycle',{id:'old'});await click('select-cycle',{id:'current'});
   let since=updateCalls.length;
   updating.changed({threads:['changed-range']});await click('select-cycle',{id:'old'});await waitUpdates();
-  assert.deepEqual(targeted(since)[0].args.query.ranges,[{from:earlier.startedAt,to:earlier.endedAt}],'pending changes use the newly selected range');
-  assert.equal(updateCalls.slice(since).filter(c=>c.args?.refresh).length,1,'an already covered range needs only the changed thread');
-
-  since=updateCalls.length;holdUpdates=true;
-  updating.changed({threads:['during-read']});await waitUpdates();
-  assert.equal(updatesPending.length,1);
-  await click('group',{key:'project'});
-  holdUpdates=false;updatesPending.shift()({...sample,rows:[{...row,label:'STALE VIEW UPDATE'}]});await new Promise(setImmediate);
-  assert.ok(!dialog.innerHTML.includes('STALE VIEW UPDATE'),'in-flight results do not overwrite a different view');
-  await waitUpdates();
-  assert.equal(targeted(since).length,2,'a change discarded during a view switch is replayed for the current query');
-  assert.equal(updateCalls.slice(since).filter(c=>c.args?.refresh).length,2,'an in-flight view switch also avoids a full-range scan');
+  assert.equal(targeted(since).length,0,'selecting a stored completed period does not stream conversation updates');
+  assert.equal(updateCalls.slice(since).filter(c=>c.args?.refresh).length,0,'covered periods use persisted requests and reports');
 
   since=updateCalls.length;
   updating.changed({threads:['while-closed']});await click('close');await waitUpdates();
   assert.equal(targeted(since).length,0,'closing cancels the delayed queue');
   await updating.open();await waitUpdates();
-  assert.deepEqual(targeted(since)[0].args.query.threadIds,['while-closed'],'reopening preserves changes deferred during close');
+  assert.equal(targeted(since).length,0,'reopening does not replay per-message cycle refreshes');
   since=updateCalls.length;
   updating.changed({threads:['while-reset-hidden']});await click('resets');await waitUpdates();
   assert.equal(targeted(since).length,0,'a reset tab without visible or expanded rows has no Token consumer');
   await click('consumption');await waitUpdates();
-  assert.deepEqual(targeted(since)[0].args.query.threadIds,['while-reset-hidden'],'a tab without a consumer cannot silently consume the change');
+  assert.equal(targeted(since).length,0,'entering details uses its normal range calculation, not per-thread streaming');
 
   since=updateCalls.length;
   updating.changed({threads:['old-account-queued']});await updating.invalidate();await click('consumption');await waitUpdates();
   assert.equal(targeted(since).length,0,'account invalidation discards queued IDs');
-  holdUpdates=true;updating.changed({threads:['old-account-running']});await waitUpdates();
+  updating.changed({threads:['old-account-running']});await waitUpdates();
   await updating.invalidate();await click('consumption');
-  updating.changed({threads:['new-account']});holdUpdates=false;
-  updatesPending.shift()({...sample,rows:[{...row,label:'STALE ACCOUNT UPDATE'}]});await new Promise(setImmediate);await waitUpdates();
+  updating.changed({threads:['new-account']});await new Promise(setImmediate);await waitUpdates();
   assert.ok(!dialog.innerHTML.includes('STALE ACCOUNT UPDATE'),'old-account source results cannot return');
-  assert.deepEqual(targeted(since).map(c=>c.args.query.threadIds),[['old-account-running'],['new-account']],'old-account work is never replayed into the new context');
+  assert.deepEqual(targeted(since),[],'neither account starts per-conversation cycle polling');
   await click('close');
 
   const dashboardCalls=[];
@@ -590,7 +585,7 @@ try{
   await familyUpdating.open();await click('consumption');await click('group',{key:'chat'});await click('expand-chat',{id:'chat-1'});
   assert.ok(dialog.innerHTML.includes('Old worker'));
   refreshedFamily=true;familyUpdating.changed({threads:['chat-1']});await waitUpdates();
-  assert.ok(dialog.innerHTML.includes('Updated worker')&&!dialog.innerHTML.includes('Old worker'),'source changes refresh already expanded child details');
+  assert.ok(dialog.innerHTML.includes('Old worker')&&!dialog.innerHTML.includes('Updated worker'),'expanded cycle details remain stable until an explicit entry or refresh');
   await click('close');
 
   const dashboardModels=Array.from({length:7},(_,i)=>({model:`model-${i}`,totals:{...totals,input:(i+1)*100,output:(i+1)*10,cached:i===0?100:0,costUsd:i===6?0:(7-i)*.01,unpricedRequests:i===6?1:0}}));
@@ -742,3 +737,26 @@ try{
   assert.ok(dialog.innerHTML.includes('含待确认周期，按预计截止统计'),'consumption does not present an estimated range as a confirmed end');
   await click('close');
 }finally{globalThis.document=previousDocument;globalThis.IntersectionObserver=previousObserver;}
+
+{
+  const prior=globalThis.document,listeners=new Map(),dialog={innerHTML:'',show(){},addEventListener(name,fn){listeners.set(name,fn);}};
+  globalThis.document={getElementById:()=>dialog};
+  const requests=[];
+  const five={...cycle,id:'five',minutes:300,startedAt:end-2*3600000,endedAt:end+3*3600000};
+  const view=createUsageView({invoke:async(command,args)=>{
+    if(command==='get_quota_history')return {cycles:[cycle,five]};
+    if(command==='get_reset_cards')return {cards:[{id:'card',status:'available',grantedAt:start,expiresAt:end}],events:[{id:'use',kind:'used',at:end-1000}]};
+    requests.push(args);return {...sample,indexed:true};
+  },nativeWindow:{}});
+  const click=async(action,extra={})=>listeners.get('click')({preventDefault(){},target:{closest:()=>({dataset:{usageAction:action,...extra}})}});
+  try{
+    await view.open();await click('expand-reset',{id:cycle.id});
+    assert.ok(dialog.innerHTML.includes('5h 周期明细'));
+    await click('expand-five',{id:`five:${cycle.id}:five`,from:String(five.startedAt),to:String(end)});
+    assert.ok(requests.some(r=>r.query.from===five.startedAt&&r.query.to===end),'5h usage is clipped to its parent Week instead of being counted twice');
+    await click('cards');
+    assert.ok(dialog.innerHTML.indexOf('data-usage-action="cards"')>dialog.innerHTML.indexOf('data-usage-action="consumption"'),'reset cards are the last tab');
+    assert.ok(dialog.innerHTML.includes('<th>ID</th>')&&dialog.innerHTML.includes('收到时间')&&dialog.innerHTML.includes('到期时间')&&dialog.innerHTML.includes('是否使用'),'the single reset-card table shows its saved fields');
+    assert.ok(!dialog.innerHTML.includes('使用与发放记录'),'the obsolete card-event table is removed');
+  }finally{globalThis.document=prior;}
+}

@@ -68,6 +68,12 @@ struct Sample {
 pub fn record(home: &Path, value: &RateLimits) -> Result<(), String> {
     let db = database(home)?;
     let account = value.account_id.as_deref().unwrap_or("unknown");
+    if account!="unknown" {
+        for card in value.reset_credits.as_ref().and_then(|v|v.credits.as_ref()).into_iter().flatten(){
+            let card_time = |seconds: Option<i64>| seconds.filter(|at| *at > 0).and_then(|at| at.checked_mul(1000));
+            db.execute("INSERT INTO quota_cards VALUES(?1,?2,?3,?4,?5) ON CONFLICT(account,card_id) DO UPDATE SET status=excluded.status,granted_at=COALESCE(excluded.granted_at,quota_cards.granted_at),expires_at=COALESCE(excluded.expires_at,quota_cards.expires_at)",params![account,card.id,card.status,card_time(card.granted_at),card_time(card.expires_at)]).map_err(|e|e.to_string())?;
+        }
+    }
     let data = serde_json::to_string(value).map_err(|e| e.to_string())?;
     let mut db = db;
     let tx = db.transaction().map_err(|e| e.to_string())?;
@@ -124,91 +130,43 @@ pub fn catch_up_notices(home: &Path) -> Result<(), String> {
     let account = super::context::account(home)?;
     let identity = super::context::identity(home)?;
     let db = database(home)?;
-    let from: i64 = db
-        .query_row(
-            "SELECT through FROM quota_notice_scan WHERE account=?1",
-            [&account],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let from: i64 = db.query_row("SELECT through FROM quota_notice_scan WHERE account=?1", [&account], |row| row.get(0))
+        .map_err(|e|e.to_string())?;
     let to = now();
     if from < to && logs::index_range(home, from, to, &identity)? {
-        if super::context::identity(home)? != identity {
-            return Err("账号或日志来源已切换".into());
-        }
-        db.execute(
-            "UPDATE quota_notice_scan SET through=MAX(through,?2) WHERE account=?1",
-            params![account, to],
-        )
-        .map_err(|e| e.to_string())?;
+        if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
+        db.execute("UPDATE quota_notice_scan SET through=MAX(through,?2) WHERE account=?1",params![account,to])
+            .map_err(|e|e.to_string())?;
     }
     Ok(())
 }
 
 pub fn notices(home: &Path) -> Result<Notices, String> {
-    let Ok(account) = super::context::account(home) else {
-        return Ok(Notices {
-            account: None,
-            cycles: vec![],
-            current: None,
-        });
-    };
+    let Ok(account) = super::context::account(home) else { return Ok(Notices { account: None, cycles: vec![], current: None }); };
     let identity = super::context::identity(home)?;
-    let started = database(home)?
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM quota_notice_scan WHERE account=?1)",
-            [&account],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let history = if started {
-        history_cached(home, true, true)?.cycles
-    } else {
-        vec![]
-    };
-    let current = history
-        .iter()
-        .filter(|cycle| cycle.minutes == 10080 && cycle.ended_at.is_none())
-        .max_by_key(|cycle| cycle.observed_start)
-        .cloned();
-    let cycles = history
-        .into_iter()
-        .filter(|cycle| {
-            cycle.ended_at.is_some()
-                && matches!(
-                    cycle.reset_type.as_deref(),
-                    Some("early" | "natural" | "natural_pending" | "card")
-                )
-        })
-        .collect();
-    if super::context::identity(home)? != identity {
-        return Err("账号或日志来源已切换".into());
-    }
-    Ok(Notices {
-        account: Some(account),
-        cycles,
-        current,
-    })
+    let started = database(home)?.query_row("SELECT EXISTS(SELECT 1 FROM quota_notice_scan WHERE account=?1)",[&account],|row|row.get::<_,bool>(0))
+        .map_err(|e|e.to_string())?;
+    let history = if started { history_cached(home, true, true)?.cycles } else { vec![] };
+    let current = history.iter().filter(|cycle|cycle.minutes==10080 && cycle.ended_at.is_none())
+        .max_by_key(|cycle|cycle.observed_start).cloned();
+    let cycles = history.into_iter().filter(|cycle| {
+        cycle.minutes == 10080 && cycle.ended_at.is_some()
+            && matches!(cycle.reset_type.as_deref(), Some("early"|"natural"|"natural_pending"|"card"))
+    }).collect();
+    if super::context::identity(home)? != identity { return Err("账号或日志来源已切换".into()); }
+    Ok(Notices { account: Some(account), cycles, current })
 }
 
 pub fn mark_notices_seen(home: &Path, account: &str, ids: &[String]) -> Result<(), String> {
-    if super::context::account(home)? != account
-        || ids.iter().any(|id| {
-            id.is_empty() || id.len() > 100 || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-        })
-    {
+    if super::context::account(home)? != account || ids.iter().any(|id|id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_digit()||b==b'-')) {
         return Err("额度通知账号或 ID 无效".into());
     }
-    let mut db = database(home)?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let mut db=database(home)?;
+    let tx=db.transaction().map_err(|e|e.to_string())?;
     for id in ids {
-        tx.execute(
-            "INSERT OR IGNORE INTO quota_notice_seen VALUES(?1,?2)",
-            params![account, id],
-        )
-        .map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO quota_notice_seen VALUES(?1,?2)",params![account,id]).map_err(|e|e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e|e.to_string())
 }
 
 fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<History, String> {
@@ -227,15 +185,7 @@ fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<Hist
         None
     };
     let ack: i64 = db
-        .query_row(
-            if notices {
-                "SELECT (SELECT COUNT(*) FROM quota_ack)+(SELECT COUNT(*) FROM quota_notice_seen)"
-            } else {
-                "SELECT COUNT(*) FROM quota_ack"
-            },
-            [],
-            |r| r.get(0),
-        )
+        .query_row(if notices {"SELECT (SELECT COUNT(*) FROM quota_ack)+(SELECT COUNT(*) FROM quota_notice_seen)"} else {"SELECT COUNT(*) FROM quota_ack"}, [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let cutoff = logs
         .as_ref()
@@ -287,6 +237,16 @@ fn history_cached(home: &Path, include_logs: bool, notices: bool) -> Result<Hist
     Ok(result)
 }
 
+fn keep_weekly_windows(samples: &mut [Sample]) {
+    for sample in samples {
+        for window in [&mut sample.value.primary, &mut sample.value.secondary] {
+            if window.as_ref().is_some_and(|window| window.window_minutes != 10080) {
+                *window = None;
+            }
+        }
+    }
+}
+
 fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<History, String> {
     let db = database(home)?;
     let account: Option<String> = db
@@ -297,15 +257,11 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let account = if notices {
-        Some(super::context::account(home)?)
-    } else {
-        super::context::account(home).ok().or(account)
-    };
+    let account = if notices { Some(super::context::account(home)?) } else { super::context::account(home).ok().or(account) };
     let mut samples = vec![];
     if let Some(account) = &account {
         let mut statement = db
-            .prepare("SELECT id,at,until,data,account FROM quota_samples ORDER BY id")
+            .prepare("SELECT id,at,until,data,account FROM quota_samples ORDER BY at,id")
             .map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([], |r| {
@@ -345,12 +301,14 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         }
     }
     let account = account.as_deref().unwrap_or("unknown");
-    let identity = super::context::identity(home).unwrap_or_else(|_| "unconfirmed".into());
     let cards = reset_cards::used(home)?;
+    if notices {
+        keep_weekly_windows(&mut samples);
+    }
     let live = recognizer::resolve(
         &db,
         account,
-        &format!("{identity}|live"),
+        if notices { "live-weekly-notices" } else { "live" },
         &samples,
         None,
         &cards,
@@ -362,12 +320,15 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
     } else {
         (None, vec![])
     };
+    if notices {
+        keep_weekly_windows(&mut samples);
+    }
     samples.sort_by_key(|s| (s.at, std::cmp::Reverse(s.id)));
     let resolved = if include_logs {
         recognizer::resolve(
             &db,
             account,
-            &format!("{identity}|{}", if notices { "notices" } else { "history" }),
+            if notices {"notices"} else {"history"},
             &samples,
             Some(&live),
             &cards,
@@ -380,21 +341,14 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
         warnings.push("额度账号未知，观察不能证明跨账号周期连续".into());
     }
     let mut cycles = resolved.cycles();
-    let notice_floor: Option<i64> = if notices {
-        db.query_row(
-            "SELECT since FROM quota_notice_scan WHERE account=?1",
-            [account],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-    } else {
-        None
-    };
+    if notices {
+        cycles.retain(|cycle| cycle.minutes == 10080);
+    }
+    let notice_floor: Option<i64> = if notices { db.query_row("SELECT since FROM quota_notice_scan WHERE account=?1",[account],|row|row.get(0)).optional().map_err(|e|e.to_string())? } else { None };
     let seen_sql = "SELECT EXISTS(SELECT 1 FROM quota_notice_seen WHERE account=?2 AND (event_id=?1 OR event_id IN (SELECT old_id FROM quota_event_alias WHERE account=?2 AND minutes=?3 AND event_id=?1)))";
     for cycle in &mut cycles {
         cycle.incomplete |= account == "unknown";
-        let historical = cycle.acknowledged || recognizer::historical(&resolved, cycle);
+        let historical=cycle.acknowledged || recognizer::historical(&resolved,cycle);
         cycle.acknowledged = historical && (!notices || cycle.boundary_to.or(cycle.ended_at).zip(notice_floor).is_some_and(|(detected,floor)|detected<=floor))
             || db
                 .query_row(
@@ -404,17 +358,7 @@ fn read_history(home: &Path, include_logs: bool, notices: bool) -> Result<Histor
                 )
                 .map_err(|e| e.to_string())?;
         if notices && !cycle.acknowledged {
-            cycle.acknowledged = db
-                .query_row(
-                    seen_sql,
-                    params![
-                        cycle.notice_id.as_ref().unwrap_or(&cycle.id),
-                        account,
-                        cycle.minutes
-                    ],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())?;
+            cycle.acknowledged = db.query_row(seen_sql,params![cycle.notice_id.as_ref().unwrap_or(&cycle.id),account,cycle.minutes],|r|r.get(0)).map_err(|e|e.to_string())?;
         }
     }
     Ok(History {
@@ -499,6 +443,26 @@ mod tests {
     fn sample(id: i64, at: i64, used: f64, reset: i64) -> Sample {
         Sample {account_boundary:false,id,at:at*1000,until:at*1000,value:serde_json::from_value(json!({"limit_id":"codex","account_id":"test","plan_type":"plus","primary":{"used_percent":used,"window_minutes":300,"resets_at":reset}})).unwrap()}
     }
+    #[test]
+    fn notice_recognition_keeps_the_week_open_across_a_five_hour_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path()).unwrap();
+        let mut rows = vec![sample(1, 100, 35.0, 18100), sample(2, 18100, 0.0, 36100)];
+        for (row, used) in rows.iter_mut().zip([12.0, 22.0]) {
+            let mut week = row.value.primary.clone().unwrap();
+            week.window_minutes = 10080;
+            week.resets_at = Some(604900);
+            week.used_percent = used;
+            row.value.secondary = Some(week);
+        }
+        keep_weekly_windows(&mut rows);
+        let state = recognizer::resolve(&db, "test", "weekly-notice", &rows, None, &[]).unwrap();
+        let cycles = state.cycles();
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].minutes, 10080);
+        assert_eq!(cycles[0].ended_at, None);
+        assert_eq!(cycles[0].remaining, 78.0);
+    }
     fn drifting_idle_samples() -> Vec<Sample> {
         [
             (444,1793169180894,1793169300778,100.0,1793600228),
@@ -527,7 +491,7 @@ mod tests {
             "59/61/65 second shifts must not split an unused recovered period"
         );
         let ended = rows.iter().find(|c| c.ended_at.is_some()).unwrap();
-        assert_eq!(ended.notice_id.as_deref(), Some("445"));
+        assert_eq!(ended.notice_id.as_deref(), Some("1793169361156"));
         assert_eq!(ended.reset_type.as_deref(), Some("early"));
         assert_eq!(ended.boundary_from, Some(1793169300778));
         assert_eq!(ended.ended_at, Some(1793169300778));
@@ -550,7 +514,7 @@ mod tests {
             2,
             "a stable deadline and first consumption continue the same period"
         );
-        assert_eq!(rows[0].id, "445-10080");
+        assert_eq!(rows[0].id, "1793169361156-10080");
         assert_eq!(rows[0].started_at, Some(1793169300778));
         assert_eq!(rows[0].observed_consumed, 8.0);
         assert_eq!(rows[0].remaining, 92.0);
@@ -567,7 +531,7 @@ mod tests {
         let rows = build(&merged);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].started_at, Some(1793169300778));
-        assert_eq!(rows[1].notice_id.as_deref(), Some("445"));
+        assert_eq!(rows[1].notice_id.as_deref(), Some("1793169361156"));
         assert_eq!(rows[1].remaining, 0.0);
     }
     #[test]
@@ -591,12 +555,12 @@ mod tests {
             "a sampling gap must not invent a second reset"
         );
         let current = rows.iter().find(|c| c.ended_at.is_none()).unwrap();
-        assert_eq!(current.id, "445-10080");
+        assert_eq!(current.id, "1793169361156-10080");
         assert_eq!(current.started_at, Some(1793169300778));
         assert_eq!(current.observed_consumed, 1.0);
         assert_eq!(current.remaining, 99.0);
         let ended = rows.iter().find(|c| c.ended_at.is_some()).unwrap();
-        assert_eq!(ended.notice_id.as_deref(), Some("445"));
+        assert_eq!(ended.notice_id.as_deref(), Some("1793169361156"));
         assert_eq!(ended.remaining, 0.0);
     }
     #[test]
@@ -726,7 +690,7 @@ mod tests {
             )
             .unwrap();
         }
-        for id in ["445", "447", "448"] {
+        for id in ["1793169361156", "447", "448"] {
             acknowledge(home, id).unwrap();
         }
         let live = history_live(home).unwrap();
@@ -734,7 +698,7 @@ mod tests {
         assert!(live
             .cycles
             .iter()
-            .any(|c| c.notice_id.as_deref() == Some("445") && c.acknowledged));
+            .any(|c| c.notice_id.as_deref() == Some("1793169361156") && c.acknowledged));
         let observations:Vec<logs::Observation>=serde_json::from_value(json!([{"at":1793168921803i64,"until":1793168921803i64,"account":"test","value":samples[0].value}])).unwrap();
         logs::reuse(home, "earlier-observation", "fixture-v1", &observations).unwrap();
         for recovered in [
@@ -752,7 +716,7 @@ mod tests {
                 .iter()
                 .find(|c| c.ended_at.is_some())
                 .unwrap();
-            assert_eq!(ended.notice_id.as_deref(), Some("445"));
+            assert_eq!(ended.notice_id.as_deref(), Some("1793169361156"));
             assert!(ended.acknowledged);
             assert_eq!(ended.remaining, 0.0);
         }
@@ -764,7 +728,7 @@ mod tests {
         );
         assert_eq!(
             db.query_row(
-                "SELECT COUNT(*) FROM quota_ack WHERE event_id IN ('445','447','448')",
+                "SELECT COUNT(*) FROM quota_ack WHERE event_id IN ('1793169361156','447','448')",
                 [],
                 |r| r.get::<_, i64>(0)
             )
@@ -918,7 +882,7 @@ mod tests {
                 .iter()
                 .find(|c| c.ended_at.is_some())
                 .unwrap();
-            assert_eq!(ended.notice_id.as_deref(), Some("445"));
+            assert_eq!(ended.notice_id.as_deref(), Some("1793169361156"));
             assert!(ended.acknowledged);
         }
         assert_eq!(
@@ -959,7 +923,7 @@ mod tests {
         let confirmed = history_live(dir.path()).unwrap();
         assert_eq!(confirmed.cycles.len(), 2);
         assert_eq!(confirmed.cycles[0].started_at, Some(10_000));
-        assert_eq!(confirmed.cycles[1].notice_id.as_deref(), Some("2-300"));
+        assert_eq!(confirmed.cycles[1].notice_id.as_deref(), Some("30000-300"));
     }
     #[test]
     #[ignore = "replays selected live quota samples read-only; never writes source snapshots or acknowledgements"]
@@ -1003,7 +967,7 @@ mod tests {
                 .filter(|c| c.ended_at.is_some() && c.minutes == 10080)
                 .collect::<Vec<_>>();
             assert_eq!(resets.len(), 1);
-            assert_eq!(resets[0].notice_id.as_deref(), Some("445"));
+            assert_eq!(resets[0].notice_id.as_deref(), Some("1793169361156"));
             assert_eq!(resets[0].remaining, 0.0);
             println!(
                 "case={name} samples={} ended_periods={} notice={} boundary_from={:?} remaining={}",
@@ -1119,7 +1083,7 @@ mod tests {
             .filter(|c| c.minutes == 10080 && c.ended_at.is_some())
             .map(|c| c.notice_id.clone().unwrap())
             .collect();
-        assert!(ids.iter().any(|id| id == "445"));
+        assert!(ids.iter().any(|id| id == "1793169361156"));
         for id in &ids {
             assert!(
                 merged

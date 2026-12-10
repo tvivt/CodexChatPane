@@ -533,48 +533,30 @@ mod windows {
         }
     }
 
-    type TaskbarProc = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
-    #[link(name = "comctl32")]
+    type TaskbarProc=unsafe extern "system" fn(Hwnd,u32,usize,isize,usize,usize)->isize;
+    #[link(name="comctl32")]
     extern "system" {
-        fn SetWindowSubclass(hwnd: Hwnd, proc: TaskbarProc, id: usize, data: usize) -> i32;
-        fn RemoveWindowSubclass(hwnd: Hwnd, proc: TaskbarProc, id: usize) -> i32;
-        fn DefSubclassProc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
+        fn SetWindowSubclass(hwnd:Hwnd,proc:TaskbarProc,id:usize,data:usize)->i32;
+        fn RemoveWindowSubclass(hwnd:Hwnd,proc:TaskbarProc,id:usize)->i32;
+        fn DefSubclassProc(hwnd:Hwnd,msg:u32,w:usize,l:isize)->isize;
     }
     #[repr(C)]
-    struct WindowStyles {
-        old: u32,
-        new: u32,
-    }
-    unsafe extern "system" fn keep_off_taskbar(
-        hwnd: Hwnd,
-        msg: u32,
-        w: usize,
-        l: isize,
-        id: usize,
-        _: usize,
-    ) -> isize {
-        if msg == 0x007c && w as i32 == GWL_EXSTYLE && l != 0 {
-            // WM_STYLECHANGING
+    struct WindowStyles { old:u32,new:u32 }
+    unsafe extern "system" fn keep_off_taskbar(hwnd:Hwnd,msg:u32,w:usize,l:isize,id:usize,_:usize)->isize {
+        if msg==0x007c && w as i32==GWL_EXSTYLE && l!=0 { // WM_STYLECHANGING
             // Tao rebuilds extended styles on show/restore; keep the tray policy in that write.
-            let styles = &mut *(l as *mut WindowStyles);
-            styles.new = (styles.new & !(WS_EX_APPWINDOW as u32)) | WS_EX_TOOLWINDOW as u32;
-        } else if msg == 0x0082 {
-            RemoveWindowSubclass(hwnd, keep_off_taskbar, id);
-        } // WM_NCDESTROY
-        DefSubclassProc(hwnd, msg, w, l)
+            let styles=&mut *(l as *mut WindowStyles);
+            styles.new=(styles.new & !(WS_EX_APPWINDOW as u32)) | WS_EX_TOOLWINDOW as u32;
+        }else if msg==0x0082 {RemoveWindowSubclass(hwnd,keep_off_taskbar,id);} // WM_NCDESTROY
+        DefSubclassProc(hwnd,msg,w,l)
     }
     pub fn hide_taskbar(window: &tauri::WebviewWindow, logger: &Logger) {
-        if let Ok(hwnd) = window.hwnd() {
-            let hwnd = hwnd.0 as usize;
-            let log = logger.clone();
-            if let Err(error) = window.run_on_main_thread(move || unsafe {
-                if SetWindowSubclass(hwnd as Hwnd, keep_off_taskbar, 0x50435442, 0) == 0 {
-                    log.warn("taskbar style guard unavailable");
-                }
-                set_taskbar_visibility(hwnd as Hwnd, false, &log);
-            }) {
-                logger.warn(format!("taskbar initialization failed: {error}"));
-            }
+        if let Ok(hwnd)=window.hwnd() {
+            let hwnd=hwnd.0 as usize;let log=logger.clone();
+            if let Err(error)=window.run_on_main_thread(move || unsafe {
+                if SetWindowSubclass(hwnd as Hwnd,keep_off_taskbar,0x50435442,0)==0 {log.warn("taskbar style guard unavailable");}
+                set_taskbar_visibility(hwnd as Hwnd,false,&log);
+            }) {logger.warn(format!("taskbar initialization failed: {error}"));}
         }
     }
 

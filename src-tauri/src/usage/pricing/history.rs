@@ -2,7 +2,6 @@ use super::{
     baseline, model_id, official, tier_id, valid_usage, zero_policy, Key, Rates, BASE_MODELS,
     PRICE_DATE, ULTRAFAST_LIST_PRICE_START_MS,
 };
-use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -112,10 +111,21 @@ impl Book {
             tier: tier_id(tier).into(),
             long: input > 272_000,
         };
-        let cost = self
-            .rates(&key, at)
-            .and_then(|rates| rates.cost(input, cached, output, writes));
-        deps.missing |= cost.is_none()
+        let rates = self.rates(&key, at);
+        let multiplier = match key.tier.as_str() {
+            "fast" => 2.0,
+            "ultrafast" => 6.0,
+            _ => 0.0,
+        };
+        let fallback = (rates.is_none() && multiplier > 0.0 && (at.is_some() || !self.0.contains_key(&key))).then(|| Key {
+            tier: "standard".into(), ..key.clone()
+        });
+        let cost = rates.and_then(|r| r.cost(input, cached, output, writes)).or_else(|| {
+            fallback.as_ref().and_then(|standard| {
+                self.rates(standard, at).and_then(|r| r.cost(input, cached, output, writes)).map(|cost| cost * multiplier)
+            })
+        });
+        deps.missing |= (rates.is_none() || cost.is_none())
             && at.is_some_and(|at| at > 0)
             && matches!(
                 key.tier.as_str(),
@@ -126,6 +136,7 @@ impl Book {
                 .get(&key)
                 .is_none_or(|versions| versions.first().is_none_or(|v| v.at <= at.unwrap()));
         deps.track(key, at);
+        if let Some(standard) = fallback { deps.track(standard, at); }
         cost
     }
 
@@ -300,12 +311,8 @@ fn listener() -> &'static OnceLock<Box<dyn Fn() + Send + Sync>> {
     &LISTENER
 }
 
-fn path(home: &Path) -> PathBuf {
-    home.join(".codex-chat-pane/pricing.sqlite")
-}
-
 fn read(home: &Path) -> Option<State> {
-    let db = Connection::open_with_flags(path(home), OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let db = crate::storage::db::open(home).ok()?;
     let (body, attempted): (String, Option<i64>) = db
         .query_row(
             "SELECT history,attempted FROM price_history WHERE id=1",
@@ -322,9 +329,7 @@ fn read(home: &Path) -> Option<State> {
 }
 
 fn save(home: &Path, book: &Book, attempted: i64) -> Result<(), String> {
-    let file = path(home);
-    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    let db = Connection::open(file).map_err(|e| e.to_string())?;
+    let db = crate::storage::db::open(home)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS price_history(id INTEGER PRIMARY KEY,history TEXT NOT NULL,attempted INTEGER)")
         .map_err(|e| e.to_string())?;
     let body =
@@ -346,6 +351,8 @@ pub(crate) fn book(home: &Path) -> Arc<Book> {
         .book
         .clone()
 }
+
+pub(crate) fn invalidate(home:&Path){if let Ok(mut state)=state().lock(){state.remove(home);}}
 
 impl State {
     fn begin(&mut self, now: i64) -> bool {
