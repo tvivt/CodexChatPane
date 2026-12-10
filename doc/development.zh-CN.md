@@ -92,11 +92,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
 ## 4. GitHub Actions
 
-开发检出不含发布工作流；公开发布检出保留 `Windows portable build`，只由 `v*` 标签或手动触发。与包版本匹配的标签会发布 `CodexChatPane-v<version>.exe`，手动运行只上传 `CodexChatPane-windows-portable` artifact。在 `doc/releases/` 维护对应版本说明，CI 成功后同步到 GitHub Release。本地构建、备份提交与公开发布是独立步骤；更新功能或文档不自动提交、推送、改版本或发版。
+开发检出不含发布工作流；公开发布检出保留 `Windows portable build`，只由 `v*` 标签或手动触发。与包版本匹配的标签会构建 `CodexChatPane-v<version>.exe`，并用 `doc/releases/v<version>.md` 自动创建 GitHub Release；手动运行只上传 `CodexChatPane-windows-portable` artifact。在 `doc/releases/` 维护对应版本说明。本地构建、备份提交与公开发布是独立步骤；更新功能或文档不自动提交、推送、改版本或发版。
 
 开发仓库是文档的唯一维护处。公开的 `README.md`、`README.zh-CN.md`、`doc/` 和截图同步到发布仓库；内部设计文档只保留在开发仓库。发布前在开发仓库更新一次，再同步公开子集。
 
-应用与 CLI 的本地源码版本为 0.10.0。版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，锁文件中的本包版本也需一致。固定本地入口保留 `CodexChatPane.exe`。本地 v0.10.0 尚未发布；公开附件和标签另行处理。[版本说明](releases/v0.10.0.md)
+应用的源码与公开版本为 0.10.1。版本字段位于 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json`，锁文件中的本包版本也需一致。固定本地入口保留 `CodexChatPane.exe`。[版本说明](releases/v0.10.1.md)
 
 ## 5. 修改检查表
 
@@ -128,7 +128,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
 ## 7. 本次验证记录
 
-以下是早期版本的历史验证记录，不代表 v0.10.0 已完成这些验证。当前本地版本和发布状态见 [v0.10.0 版本说明](releases/v0.10.0.md) 与[文档总览](README.md)。
+以下是早期版本的历史验证记录，不代表 v0.10.1 已完成这些验证。当前公开版本见 [v0.10.1 版本说明](releases/v0.10.1.md) 与[文档总览](README.md)。
 
 2026-11-07 两边同步验证：release 本地检出通过默认 Rust 151 passed、27 ignored，前端、动态列表、额度及预加载检查，Rust 格式和前端生产构建。两边各 163 个文档相对文件链接、6 处版本字段及 `git diff --check` 通过；release 专用构建脚本和 CI 配置保留。本次未提交、推送、打标签、构建公开附件或替换运行程序。
 

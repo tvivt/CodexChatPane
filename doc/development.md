@@ -62,15 +62,15 @@ The development checkout's script does not run the full validation commands abov
 
 ## 4. GitHub Actions
 
-The development checkout has no publishing workflow. The public release checkout retains `Windows portable build`, triggered only by `v*` tags or a manual run. A tag matching the package version publishes `CodexChatPane-v<version>.exe`; a manual run only uploads the portable artifact. Maintain versioned notes under `doc/releases/`, then apply them to the GitHub Release after its CI build succeeds. A local build or backup commit is not a release. Feature/documentation updates do not automatically change versions, commit, push or publish.
+The development checkout has no publishing workflow. The public release checkout retains `Windows portable build`, triggered only by `v*` tags or a manual run. A matching `v<version>` tag builds `CodexChatPane-v<version>.exe` and creates a GitHub Release from `doc/releases/v<version>.md`; a manual run only uploads the portable artifact. A local build or backup commit is not a release. Feature/documentation updates do not automatically change versions, commit, push or publish.
 
 The development repository is the source of truth for documentation. Its public `README.md`, `README.zh-CN.md`, `doc/`, and screenshots are copied to the release repository; internal design notes remain in the development repository. Update public documentation there once, then sync it for release.
 
-Version fields are `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (currently 0.10.0, prepared locally; see [release notes](releases/v0.10.0.md)). Preserve the fixed local entry name CodexChatPane.exe. Generic output is `.runtime/bin/CodexChatPane.exe`; `D:\AI\CodexChatPane\CodexChatPane.exe` is this machine's deployment convention, not a general default. Before replacement, query and confirm the running executable path with Get-Process and CIM, exit that exact process, build, copy, and restart. Record new build/installed SHA256 equality, file time, new PID, path, StartTime and Responding. Equal hashes of two old binaries do not prove new code is deployed.
+Version fields are `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (currently 0.10.1; see [release notes](releases/v0.10.1.md)). Preserve the fixed local entry name CodexChatPane.exe. Generic output is `.runtime/bin/CodexChatPane.exe`; `D:\AI\CodexChatPane\CodexChatPane.exe` is this machine's deployment convention, not a general default. Before replacement, query and confirm the running executable path with Get-Process and CIM, exit that exact process, build, copy, and restart. Record new build/installed SHA256 equality, file time, new PID, path, StartTime and Responding. Equal hashes of two old binaries do not prove new code is deployed.
 
 ## Historical verification
 
-The dated results below describe earlier releases and are not verification of v0.10.0. The current local version is documented in [v0.10.0 notes](releases/v0.10.0.md); it remains unpublished until a tag/release is created.
+The dated results below are historical and do not describe v0.10.1. The current published build is [v0.10.1](releases/v0.10.1.md); its CI and public asset are recorded by the corresponding GitHub run and release.
 
 On 2026-11-07, the local release checkout was synchronized from development. It passed 151 default Rust tests (27 ignored), frontend, dynamic-list, usage and preload checks, Rust formatting and the frontend production build. Both checkouts passed 163 relative documentation file links, six matching version fields and `git diff --check`. Release-specific build and CI files were preserved. No commit, push, tag, public asset build or program replacement was performed for this synchronization.
 
