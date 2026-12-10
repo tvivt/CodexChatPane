@@ -27,6 +27,11 @@ jobs:
         with:
           components: rustfmt
 
+      - name: Fetch Rust dependencies
+        env:
+          CARGO_HOME: ${{ github.workspace }}\.runtime\cargo-home
+        run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+
       - name: Check and build portable executable
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-app.ps1
 
